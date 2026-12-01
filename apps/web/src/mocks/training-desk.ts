@@ -48,12 +48,16 @@ function policyOf(data: Data) {
   }
   data.basicModules ??= [];
   data.basicQuestions ??= [];
+  data.courseQuestions ??= [];
   data.basicProgress ??= [];
   data.basicAttempts ??= [];
   data.userBasicTrainings ??= [];
   data.companyTrainingRequests ??= [];
   data.trainingCertificates ??= [];
-  return data.trainingPolicy;
+  const policy = data.trainingPolicy!;
+  if (policy.courseQuizDrawCount == null) policy.courseQuizDrawCount = DEFAULT_TRAINING_POLICY.courseQuizDrawCount;
+  if (policy.courseQuizPassCount == null) policy.courseQuizPassCount = DEFAULT_TRAINING_POLICY.courseQuizPassCount;
+  return policy;
 }
 
 function migrateTrainingShape(data: Data) {
@@ -117,6 +121,8 @@ function presentPolicy(data: Data) {
     requireBasicBeforeApply: policy.requireBasicBeforeApply,
     quizDrawCount: policy.quizDrawCount,
     quizPassCount: policy.quizPassCount,
+    courseQuizDrawCount: policy.courseQuizDrawCount,
+    courseQuizPassCount: policy.courseQuizPassCount,
     privateRequestMinHeadcount: policy.privateRequestMinHeadcount,
     version: policy.version,
     updatedAt: policy.updatedAt,
@@ -273,10 +279,22 @@ export function ensureTrainingData(data: Data) {
   }
 }
 
-export function assertCanApply(data: Data, actor: Actor, platform?: { payments?: Array<{ organizationId: string; status?: string }> }) {
-  if (platform && actor.organizationId) {
-    const unlocked = (platform.payments ?? []).some((item) => item.organizationId === actor.organizationId && item.status === "PAID");
+export function assertCanApply(
+  data: Data,
+  actor: Actor,
+  platform?: {
+    payments?: Array<{ organizationId: string; status?: string; kind?: string }>;
+    contracts?: Array<{ organizationId: string; status?: string }>;
+  },
+) {
+  if (!actor.organizationId) return;
+  if (platform?.payments) {
+    const unlocked = platform.payments.some((item) => item.organizationId === actor.organizationId && item.status === "PAID" && (item.kind ?? "VERIFICATION") === "VERIFICATION");
     if (!unlocked) throw new ClientError("請先完成方案付款與核帳後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
+  }
+  if (platform?.contracts) {
+    const signed = platform.contracts.some((item) => item.organizationId === actor.organizationId && (item.status === "SIGNED" || item.status === "RENEWED"));
+    if (!signed) throw new ClientError("請先完成合約簽署後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
   }
   const policy = policyOf(data);
   const passed = Boolean(data.userBasicTrainings.find((item) => item.userId === actor.id)?.passedAt);
@@ -421,15 +439,49 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
       const issues = validateTrainingPolicy(parsed);
       if (issues[0]) throw new ClientError(issues[0].message, { fieldErrors: issues });
       const bankCount = data.basicQuestions.filter((item) => item.isActive).length;
-      if (parsed.quizDrawCount > bankCount) throw new ClientError(`抽題數不可大於目前題庫（${bankCount} 題）`);
+      if (parsed.quizDrawCount > bankCount) throw new ClientError(`基礎礎課抽題數不可大於目前基礎題庫（${bankCount} 題）`);
+      const courseBankCount = (data.courseQuestions ?? []).filter((item) => item.isActive).length;
+      if (parsed.courseQuizDrawCount > courseBankCount) throw new ClientError(`一般課抽題數不可大於目前一般課題庫（${courseBankCount} 題）`);
       policy.requireBasicBeforeApply = parsed.requireBasicBeforeApply;
       policy.quizDrawCount = parsed.quizDrawCount;
       policy.quizPassCount = parsed.quizPassCount;
+      policy.courseQuizDrawCount = parsed.courseQuizDrawCount;
+      policy.courseQuizPassCount = parsed.courseQuizPassCount;
       policy.privateRequestMinHeadcount = parsed.privateRequestMinHeadcount;
       policy.updatedById = actor.id;
       policy.version += 1;
       policy.updatedAt = new Date().toISOString();
       return presentPolicy(data);
+    },
+    async saveBasicTrainingPolicy(input: unknown) {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      const policy = policyOf(data);
+      const parsed = input as { requireBasicBeforeApply: boolean; quizDrawCount: number; quizPassCount: number; expectedVersion: number };
+      if (policy.version !== parsed.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+      return this.saveTrainingPolicy({
+        requireBasicBeforeApply: parsed.requireBasicBeforeApply,
+        quizDrawCount: parsed.quizDrawCount,
+        quizPassCount: parsed.quizPassCount,
+        courseQuizDrawCount: policy.courseQuizDrawCount,
+        courseQuizPassCount: policy.courseQuizPassCount,
+        privateRequestMinHeadcount: policy.privateRequestMinHeadcount,
+        expectedVersion: parsed.expectedVersion,
+      });
+    },
+    async saveCourseTrainingPolicy(input: unknown) {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      const policy = policyOf(data);
+      const parsed = input as { courseQuizDrawCount: number; courseQuizPassCount: number; expectedVersion: number };
+      if (policy.version !== parsed.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+      return this.saveTrainingPolicy({
+        requireBasicBeforeApply: policy.requireBasicBeforeApply,
+        quizDrawCount: policy.quizDrawCount,
+        quizPassCount: policy.quizPassCount,
+        courseQuizDrawCount: parsed.courseQuizDrawCount,
+        courseQuizPassCount: parsed.courseQuizPassCount,
+        privateRequestMinHeadcount: policy.privateRequestMinHeadcount,
+        expectedVersion: parsed.expectedVersion,
+      });
     },
     async adminBasicModules() {
       if (!canManage) throw new ClientError("沒有權限", { status: 403 });
@@ -549,6 +601,71 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
       if (!data.basicQuestions.some((item) => item.id === id)) throw new ClientError("找不到題目", { status: 404 });
       data.basicQuestions = data.basicQuestions.filter((item) => item.id !== id);
       return data.basicQuestions.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => questionDto(item, true));
+    },
+    async adminCourseQuestionBank() {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      data.courseQuestions ??= [];
+      return data.courseQuestions.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => questionDto(item, true));
+    },
+    async replaceCourseQuestionBank(input: unknown) {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      const parsed = basicQuestionBankReplaceSchema.parse(input);
+      const now = new Date().toISOString();
+      data.courseQuestions = parsed.questions.map((question, index) => ({
+        id: crypto.randomUUID(),
+        prompt: question.prompt,
+        options: question.options,
+        correctIndex: question.correctIndex,
+        sortOrder: index + 1,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      }));
+      return data.courseQuestions.map((item) => questionDto(item, true));
+    },
+    async uploadCourseQuestionBank(file: File) {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      const raw = decodeUploadedText(new Uint8Array(await file.arrayBuffer()));
+      const parsed = parseQuestionBankUpload(raw);
+      if (parsed.error) throw new ClientError(parsed.error);
+      return this.replaceCourseQuestionBank({ questions: parsed.rows });
+    },
+    async saveCourseQuestion(input: unknown, id?: string) {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      data.courseQuestions ??= [];
+      const parsed = basicQuestionWriteSchema.parse(input);
+      if (parsed.correctIndex >= parsed.options.length) throw new ClientError("正解索引超出選項範圍");
+      const now = new Date().toISOString();
+      if (id) {
+        const current = data.courseQuestions.find((item) => item.id === id);
+        if (!current) throw new ClientError("找不到題目", { status: 404 });
+        current.prompt = parsed.prompt;
+        current.options = parsed.options;
+        current.correctIndex = parsed.correctIndex;
+        current.sortOrder = parsed.sortOrder ?? current.sortOrder;
+        current.isActive = parsed.isActive;
+        current.updatedAt = now;
+      } else {
+        const last = [...data.courseQuestions].sort((a, b) => b.sortOrder - a.sortOrder)[0];
+        data.courseQuestions.push({
+          id: crypto.randomUUID(),
+          prompt: parsed.prompt,
+          options: parsed.options,
+          correctIndex: parsed.correctIndex,
+          sortOrder: parsed.sortOrder ?? ((last?.sortOrder ?? 0) + 1),
+          isActive: parsed.isActive,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return data.courseQuestions.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => questionDto(item, true));
+    },
+    async deleteCourseQuestion(id: string) {
+      if (!canManage) throw new ClientError("沒有權限", { status: 403 });
+      data.courseQuestions ??= [];
+      if (!data.courseQuestions.some((item) => item.id === id)) throw new ClientError("找不到題目", { status: 404 });
+      data.courseQuestions = data.courseQuestions.filter((item) => item.id !== id);
+      return data.courseQuestions.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => questionDto(item, true));
     },
     async myCompanyTrainingRequests() {
       if (actor.role !== UserRole.APPLICANT || !actor.organizationId) throw new ClientError("只有業者可查看", { status: 403 });

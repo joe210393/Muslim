@@ -52,6 +52,13 @@ export const issueContractSchema = z.object({
   templateId: z.string().uuid(),
   /** 對應業者尚未完成合約的申請；有多筆時必選 */
   applicationId: z.string().uuid().optional().nullable(),
+  /**
+   * 從「核帳並發約」帶入。有值時：送出合約當下才把該筆未核付款改為已核帳；
+   * 未送出前付款仍留在未核付款。
+   */
+  paymentId: z.string().uuid().optional().nullable(),
+  /** 核帳時選填的匯款備註（配合 paymentId）。 */
+  reconcileNote: z.string().trim().max(200).optional(),
   /** 黃底欄位：管理員發出前填寫 */
   siteName: z.string().trim().min(1, "請填驗證場域名稱").max(200),
   feeAmount: z.string().trim().min(1, "請填費用總金額").max(40),

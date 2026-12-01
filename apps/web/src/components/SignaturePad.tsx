@@ -1,0 +1,228 @@
+import { useEffect, useRef, useState } from "react";
+import { Button } from "./ui";
+
+type Point = { x: number; y: number };
+
+function isPrimaryPenOrTouch(event: PointerEvent) {
+  if (event.isPrimary === false) return false;
+  return event.pointerType === "touch" || event.pointerType === "pen" || event.pointerType === "mouse";
+}
+
+export function SignaturePad({
+  onChange,
+  height = 220,
+}: {
+  onChange: (dataUrl: string | null) => void;
+  height?: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawing = useRef(false);
+  const last = useRef<Point | null>(null);
+  const hasStrokeRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+  const snapshotRef = useRef<string | null>(null);
+  const [hasStroke, setHasStroke] = useState(false);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    const node = canvasRef.current;
+    if (!node) return;
+    const canvas: HTMLCanvasElement = node;
+
+    function paintBlank(ctx: CanvasRenderingContext2D, cssWidth: number, cssHeight: number) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      const ratio = Math.max(window.devicePixelRatio || 1, 1);
+      canvas.width = Math.floor(cssWidth * ratio);
+      canvas.height = Math.floor(cssHeight * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#102033";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, cssWidth, cssHeight);
+    }
+
+    function layout(preserve: boolean) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const cssWidth = Math.max(canvas.clientWidth || 320, 160);
+      const cssHeight = height;
+      const previous = preserve ? snapshotRef.current : null;
+      paintBlank(ctx, cssWidth, cssHeight);
+      if (previous) {
+        const image = new Image();
+        image.onload = () => {
+          ctx.drawImage(image, 0, 0, cssWidth, cssHeight);
+        };
+        image.src = previous;
+      } else if (!preserve) {
+        hasStrokeRef.current = false;
+        snapshotRef.current = null;
+        setHasStroke(false);
+        onChangeRef.current(null);
+      }
+    }
+
+    layout(false);
+
+    const observer = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          if (drawing.current) return;
+          layout(hasStrokeRef.current);
+        })
+      : null;
+    observer?.observe(canvas);
+
+    function pointFromEvent(event: PointerEvent): Point {
+      const rect = canvas.getBoundingClientRect();
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    }
+
+    function strokeTo(from: Point, to: Point) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    }
+
+    function markStroke() {
+      if (hasStrokeRef.current) return;
+      hasStrokeRef.current = true;
+      setHasStroke(true);
+    }
+
+    function emit() {
+      if (!hasStrokeRef.current) {
+        snapshotRef.current = null;
+        onChangeRef.current(null);
+        return;
+      }
+      const dataUrl = canvas.toDataURL("image/png");
+      snapshotRef.current = dataUrl;
+      onChangeRef.current(dataUrl);
+    }
+
+    function onPointerDown(event: PointerEvent) {
+      if (!isPrimaryPenOrTouch(event)) return;
+      event.preventDefault();
+      canvas.setPointerCapture(event.pointerId);
+      drawing.current = true;
+      const point = pointFromEvent(event);
+      last.current = point;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.beginPath();
+        ctx.fillStyle = "#102033";
+        ctx.arc(point.x, point.y, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#102033";
+        ctx.lineWidth = 3;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+      }
+      markStroke();
+    }
+
+    function onPointerMove(event: PointerEvent) {
+      if (!drawing.current || !last.current) return;
+      if (!isPrimaryPenOrTouch(event)) return;
+      event.preventDefault();
+      const points = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : [event];
+      for (const item of points) {
+        const next = pointFromEvent(item);
+        strokeTo(last.current, next);
+        last.current = next;
+      }
+      markStroke();
+    }
+
+    function endStroke(event: PointerEvent) {
+      if (!drawing.current) return;
+      event.preventDefault();
+      drawing.current = false;
+      last.current = null;
+      try {
+        canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        /* already released */
+      }
+      emit();
+    }
+
+    function onClick(event: MouseEvent) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+
+    canvas.addEventListener("pointerdown", onPointerDown, { passive: false });
+    canvas.addEventListener("pointermove", onPointerMove, { passive: false });
+    canvas.addEventListener("pointerup", endStroke, { passive: false });
+    canvas.addEventListener("pointercancel", endStroke, { passive: false });
+    canvas.addEventListener("click", onClick);
+
+    return () => {
+      observer?.disconnect();
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", endStroke);
+      canvas.removeEventListener("pointercancel", endStroke);
+      canvas.removeEventListener("click", onClick);
+    };
+  }, [height]);
+
+  function clear() {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const ratio = Math.max(window.devicePixelRatio || 1, 1);
+    const cssWidth = canvas.clientWidth || 320;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cssWidth, height);
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#102033";
+    hasStrokeRef.current = false;
+    snapshotRef.current = null;
+    setHasStroke(false);
+    last.current = null;
+    onChangeRef.current(null);
+  }
+
+  return (
+    <div className="space-y-2">
+      <canvas
+        ref={canvasRef}
+        className="block w-full touch-none rounded-md border border-[var(--line)] bg-white"
+        style={{ height, touchAction: "none", WebkitUserSelect: "none", userSelect: "none" }}
+        role="img"
+        aria-label="簽名板，可用手指、觸控筆或滑鼠書寫"
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-[var(--muted)]">
+          {hasStroke ? "已擷取簽名。" : "請用手指、觸控筆或滑鼠在上方簽名。"}
+        </p>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={(event) => {
+            event.preventDefault();
+            clear();
+          }}
+        >
+          清除重簽
+        </Button>
+      </div>
+    </div>
+  );
+}

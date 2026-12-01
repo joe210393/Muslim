@@ -1,9 +1,9 @@
-import { applicationStatusLabels, attachmentIsVisible, fieldIsVisible, reviewTargets, type ApplicationDetail, type FieldReview } from "@mf/contracts";
+import { applicationStatusLabels, attachmentIsVisible, fieldIsVisible, formatSiteReviewSchedule, reviewTargets, siteCheckAcknowledged, type ApplicationDetail, type FieldReview, type SiteReviewSlot } from "@mf/contracts";
 import { AttachmentImages } from "../../components/AttachmentImages";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServices, useSession } from "../../app/session";
-import { Badge, Button, Card, ErrorText, Field, SelectInput, SuccessText, TextArea } from "../../components/ui";
+import { Badge, Button, Card, ErrorText, Field, SelectInput, SuccessText, TextArea, TextInput } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { ClientError } from "../../services/types";
 import { CaseFacts, CaseLayout, type CaseJump } from "./CaseLayout";
@@ -42,6 +42,8 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
   const canDecide = session.user?.featureKeys?.includes("applications.decide") ?? false;
   const users = useQuery({ queryKey: ["admin-users"], queryFn: () => services.users(), enabled: canDecide });
   const [siteReviewerId, setSiteReviewerId] = useState("");
+  const [siteReviewDate, setSiteReviewDate] = useState("");
+  const [siteReviewSlot, setSiteReviewSlot] = useState<SiteReviewSlot | "">("");
   const [marks, setMarks] = useState<Record<string, Mark>>(() => marksFrom(item));
   const [note, setNote] = useState("");
   const [decisionComment, setDecisionComment] = useState("");
@@ -113,6 +115,16 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
       setError("請指定複審人員");
       return;
     }
+    if (action === "PASS_INITIAL") {
+      if (!siteReviewDate.trim()) {
+        setError("請選擇複審日期");
+        return;
+      }
+      if (!siteReviewSlot) {
+        setError("請選擇上午或下午");
+        return;
+      }
+    }
     try {
       await services.review(item.id, {
         action,
@@ -122,6 +134,8 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
         internalNote: note.trim() || (action === "PASS_INITIAL" ? "初審通過" : note),
         fieldReviews: currentReviews(),
         siteReviewerId: action === "PASS_INITIAL" ? siteReviewerId : undefined,
+        siteReviewDate: action === "PASS_INITIAL" ? siteReviewDate : undefined,
+        siteReviewSlot: action === "PASS_INITIAL" ? siteReviewSlot || undefined : undefined,
       });
       setError(null);
       const done = `${availableActions(item.status, true).find((entry) => entry.code === action)?.label ?? "開始初審"}：已完成`;
@@ -163,12 +177,25 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
             </>
           ) : null}
           {actions.some((action) => action.code === "PASS_INITIAL") ? (
-            <Field label="複審人員" required>
-              <SelectInput value={siteReviewerId} onChange={(event) => setSiteReviewerId(event.target.value)}>
-                <option value="">選擇現場複審人員</option>
-                {(reviewers.data ?? []).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
-              </SelectInput>
-            </Field>
+            <div className="space-y-3 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
+              <p className="text-sm font-medium">初審通過時請同時指定複審人員與時間</p>
+              <Field label="複審人員" required>
+                <SelectInput value={siteReviewerId} onChange={(event) => setSiteReviewerId(event.target.value)}>
+                  <option value="">選擇現場複審人員</option>
+                  {(reviewers.data ?? []).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
+                </SelectInput>
+              </Field>
+              <Field label="複審日期" required hint="之後在複審頁仍可調整。">
+                <TextInput type="date" value={siteReviewDate} onChange={(event) => setSiteReviewDate(event.target.value)} required />
+              </Field>
+              <Field label="時段" required>
+                <SelectInput value={siteReviewSlot} onChange={(event) => setSiteReviewSlot(event.target.value as SiteReviewSlot | "")} required>
+                  <option value="">選擇上午或下午</option>
+                  <option value="MORNING">上午</option>
+                  <option value="AFTERNOON">下午</option>
+                </SelectInput>
+              </Field>
+            </div>
           ) : null}
           <div className="grid gap-2">
             {actions.map((action) => (
@@ -190,6 +217,13 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
       {error ? <ErrorText message={error} /> : null}
     </>
   );
+  const siteCheckRows = item.definition.attachmentRequirements
+    .filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, item.formData))
+    .map((requirement) => {
+      const check = item.siteChecks.find((row) => row.key === requirement.key);
+      return { requirement, check };
+    })
+    .filter((row) => row.check);
   const main = (
     <>
       {leadMain}
@@ -229,10 +263,40 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
           })}
         </Card>
       ))}
+      {siteCheckRows.length > 0 ? (
+        <Card id="site-check-record" className="space-y-4">
+          <h2 className="text-lg font-semibold">複審檢查與簽名告知</h2>
+          <p className="text-sm text-[var(--muted)]">現場複審時業者對每項結果的簽名紀錄。僅內部可見。</p>
+          {siteCheckRows.map(({ requirement, check }) => (
+            <div key={requirement.key} className="space-y-2 border-t border-[var(--line)] pt-3">
+              <p className="text-sm font-medium">{requirement.label}</p>
+              <p className="text-sm">
+                結果：{check?.result === "pass" ? "通過" : "沒通過"}
+                {siteCheckAcknowledged(check) ? ` · 簽名人 ${check?.acknowledgerName}` : " · 尚未簽名告知"}
+                {check?.acknowledgedAt ? ` · ${formatTaipei(check.acknowledgedAt)}` : ""}
+              </p>
+              {check?.signatureDataUrl ? (
+                <img src={check.signatureDataUrl} alt={`${requirement.label}業者簽名`} className="max-h-28 rounded border border-[var(--line)] bg-white" />
+              ) : null}
+            </div>
+          ))}
+        </Card>
+      ) : null}
       {extraMain}
     </>
   );
-  return <CaseLayout main={main} panel={panel} jumps={[...leadJumps, ...sections.map((section, index) => ({ id: `review-section-${index}`, label: section })), ...extraJumps]} />;
+  return (
+    <CaseLayout
+      main={main}
+      panel={panel}
+      jumps={[
+        ...leadJumps,
+        ...sections.map((section, index) => ({ id: `review-section-${index}`, label: section })),
+        ...(siteCheckRows.length > 0 ? [{ id: "site-check-record", label: "複審簽名" }] : []),
+        ...extraJumps,
+      ]}
+    />
+  );
 }
 
 export function caseFactRows(item: ApplicationDetail): Array<[string, ReactNode]> {
@@ -240,6 +304,7 @@ export function caseFactRows(item: ApplicationDetail): Array<[string, ReactNode]
     ["狀態", <Badge key="status" tone={applicationStatusLabels[item.status].tone}>{applicationStatusLabels[item.status].label}</Badge>],
     ["承辦", item.assignedToName ?? "未派案"],
     ...(item.siteReviewerName ? [["複審人員", item.siteReviewerName] as [string, ReactNode]] : []),
+    ...(item.siteReviewScheduledAt ? [["複審時間", formatSiteReviewSchedule(item.siteReviewScheduledAt)] as [string, ReactNode]] : []),
     ["送件時間", item.submittedAt ? formatTaipei(item.submittedAt) : "—"],
     ...(item.certificateNo ? [["證書編號", item.certificateNo] as [string, ReactNode]] : []),
     ...(item.issuedOnDate ? [["核發日", item.issuedOnDate] as [string, ReactNode]] : []),

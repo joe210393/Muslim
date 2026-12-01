@@ -36,6 +36,8 @@ function summary(row: {
   id: string;
   contractNo: string;
   organizationId: string;
+  applicationId?: string | null;
+  paymentId?: string | null;
   title: string;
   status: ContractStatus;
   signerName: string | null;
@@ -52,6 +54,8 @@ function summary(row: {
     id: row.id,
     contractNo: row.contractNo,
     organizationId: row.organizationId,
+    applicationId: row.applicationId ?? null,
+    paymentId: row.paymentId ?? null,
     organizationName: row.organization.organizationName,
     title: row.title,
     status: row.status,
@@ -219,8 +223,22 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
   await assertFeature(actor, "contracts.issue");
   await ensureContent();
   const { organizationServiceUnlocked } = await import("../payments/service");
-  const unlocked = await organizationServiceUnlocked(input.organizationId);
-  if (!unlocked) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此業者尚未核帳完成，不能發出合約");
+  const paymentId = input.paymentId ?? null;
+  const reconcileNote = input.reconcileNote?.trim();
+  let pendingPaymentPaidAt: Date | null = null;
+  if (paymentId) {
+    const payment = await prisma.paymentRecord.findUnique({ where: { id: paymentId } });
+    if (!payment || payment.organizationId !== input.organizationId) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "找不到對應的未核付款");
+    }
+    if (payment.status !== "PAID_PENDING") {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這筆付款已處理，請回到未核付款重新整理");
+    }
+    pendingPaymentPaidAt = payment.paidAt;
+  } else {
+    const unlocked = await organizationServiceUnlocked(input.organizationId);
+    if (!unlocked) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此業者尚未核帳完成，不能發出合約");
+  }
   const [organization, template] = await Promise.all([
     prisma.organization.findUnique({ where: { id: input.organizationId } }),
     prisma.contractTemplate.findUnique({ where: { id: input.templateId } }),
@@ -237,6 +255,15 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
     });
     if (linked) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這筆申請已有合約，請選其他尚未完成的申請");
   }
+  if (paymentId) {
+    const existingForPayment = await prisma.contractRecord.findFirst({
+      where: { paymentId, status: { not: ContractStatus.VOID } },
+      select: { id: true },
+    });
+    if (existingForPayment) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這筆方案付款已有合約，請勿重複發出");
+    }
+  }
   const rows = await prisma.$queryRawUnsafe<Array<{ nextval: number }>>(`SELECT nextval('contract_no_seq')::int AS nextval`);
   const contractNo = formatContractNo(taipeiYear(), rows[0]?.nextval ?? 0);
   const fill = fillOf({
@@ -246,29 +273,55 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
     partyBOwner: input.partyBOwner || organization.contactName || "",
     partyBTaxId: input.partyBTaxId || organization.taxId || "",
   }, taipeiDateLabel());
-  const created = await prisma.contractRecord.create({
-    data: {
-      contractNo,
-      organizationId: organization.id,
-      applicationId,
-      templateId: template.id,
-      title: template.title,
-      bodySnapshot: renderedBody(template.body, organization, contractNo, fill),
-      fillSnapshot: fill as Prisma.InputJsonValue,
-      status: ContractStatus.ISSUED,
-      issuedById: actor.id,
-    },
-    include: { organization: true },
-  });
-  await prisma.auditLog.create({
-    data: {
-      actorId: actor.id,
-      action: "CONTRACT_ISSUE",
-      entityType: "ContractRecord",
-      entityId: created.id,
-      requestId: crypto.randomUUID(),
-      safeChanges: { contractNo },
-    },
+  const created = await prisma.$transaction(async (tx) => {
+    if (paymentId) {
+      const changed = await tx.paymentRecord.updateMany({
+        where: { id: paymentId, status: "PAID_PENDING", organizationId: organization.id },
+        data: {
+          status: "PAID",
+          accountingConfirmedAt: new Date(),
+          paidAt: pendingPaymentPaidAt ?? new Date(),
+          ...(reconcileNote ? { note: reconcileNote.slice(0, 200) } : {}),
+        },
+      });
+      if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "這筆付款已處理，請重新整理");
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.id,
+          action: "RECONCILIATION_CONFIRM",
+          entityType: "PaymentRecord",
+          entityId: paymentId,
+          requestId: crypto.randomUUID(),
+          safeChanges: { organizationId: organization.id, note: reconcileNote || undefined, withContract: true },
+        },
+      });
+    }
+    const row = await tx.contractRecord.create({
+      data: {
+        contractNo,
+        organizationId: organization.id,
+        applicationId,
+        paymentId,
+        templateId: template.id,
+        title: template.title,
+        bodySnapshot: renderedBody(template.body, organization, contractNo, fill),
+        fillSnapshot: fill as Prisma.InputJsonValue,
+        status: ContractStatus.ISSUED,
+        issuedById: actor.id,
+      },
+      include: { organization: true },
+    });
+    await tx.auditLog.create({
+      data: {
+        actorId: actor.id,
+        action: "CONTRACT_ISSUE",
+        entityType: "ContractRecord",
+        entityId: row.id,
+        requestId: crypto.randomUUID(),
+        safeChanges: { contractNo, paymentId: paymentId || undefined },
+      },
+    });
+    return row;
   });
   return summary(created);
 }

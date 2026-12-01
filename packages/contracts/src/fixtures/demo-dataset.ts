@@ -47,6 +47,7 @@ export type DemoOrganization = {
   contactPhone: string;
   contactEmail: string;
   address: string;
+  muslimTeam: Array<{ name: string; title: string; phone: string; email: string }>;
   createdAt: string;
   updatedAt: string;
 };
@@ -80,7 +81,14 @@ export type DemoApplication = {
   resumeStatus: ApplicationStatus | null;
   assignedToId: string | null;
   siteReviewerId: string | null;
-  siteChecks: Array<{ key: string; result: "pass" | "fail" }>;
+  siteReviewScheduledAt: string | null;
+  siteChecks: Array<{
+    key: string;
+    result: "pass" | "fail";
+    acknowledgedAt?: string;
+    acknowledgerName?: string;
+    signatureDataUrl?: string;
+  }>;
   version: number;
   organizationNameSnapshot: string | null;
   taxIdSnapshot: string | null;
@@ -208,6 +216,39 @@ export type DemoDataset = {
     submittedAt: string | null;
     createdAt: string;
   }[];
+  courseQuizInvites: {
+    id: string;
+    token: string;
+    enrollmentId: string;
+    userId: string;
+    drawCount: number;
+    passCountSnapshot: number;
+    expiresAt: string;
+    usedAt: string | null;
+    createdById: string;
+    createdAt: string;
+  }[];
+  quizMailInvites: {
+    id: string;
+    token: string;
+    purpose: "OFFLINE" | "ONLINE";
+    organizationId: string | null;
+    recipientEmail: string;
+    drawCount: number;
+    passCountSnapshot: number;
+    expiresAt: string;
+    nameZh: string;
+    nameEn: string;
+    drawnQuestionIds: string[];
+    answers: { questionId: string; selectedIndex: number }[] | null;
+    correctCount: number;
+    passed: boolean;
+    enteredAt: string | null;
+    startedAt: string | null;
+    submittedAt: string | null;
+    createdById: string;
+    createdAt: string;
+  }[];
   certifications: {
     id: string;
     applicationId: string;
@@ -225,6 +266,8 @@ export type DemoDataset = {
     requireBasicBeforeApply: boolean;
     quizDrawCount: number;
     quizPassCount: number;
+    courseQuizDrawCount: number;
+    courseQuizPassCount: number;
     privateRequestMinHeadcount: number;
     updatedById: string | null;
     version: number;
@@ -247,6 +290,17 @@ export type DemoDataset = {
     updatedAt: string;
   }[];
   basicQuestions: {
+    id: string;
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    sortOrder: number;
+    isActive: boolean;
+    createdAt: string;
+    updatedAt: string;
+  }[];
+  /** 一般課測驗題庫（與 basicQuestions 分開） */
+  courseQuestions: {
     id: string;
     prompt: string;
     options: string[];
@@ -406,6 +460,12 @@ export function buildDemoDataset(): DemoDataset {
     contactPhone: `091200000${index + 1}`,
     contactEmail: `org${index + 1}@example.test`,
     address,
+    muslimTeam: Array.from({ length: 5 }, (_, member) => ({
+      name: `示範組員${index + 1}-${member + 1}`,
+      title: member === 0 ? "驗證監督主管（示範）" : `組員職稱${member + 1}（示範）`,
+      phone: `0912${String(index + 1).padStart(2, "0")}${String(member + 1).padStart(4, "0")}`,
+      email: `team${index + 1}m${member + 1}@example.test`,
+    })),
     createdAt: isoDaysBefore(40 - index),
     updatedAt: isoDaysBefore(3),
   }));
@@ -594,6 +654,7 @@ export function buildDemoDataset(): DemoDataset {
       resumeStatus,
       assignedToId: assignee?.id ?? null,
       siteReviewerId: siteReviewer?.id ?? null,
+      siteReviewScheduledAt: siteReviewer ? isoDaysBefore(5) : null,
       siteChecks: [],
       version: status === ApplicationStatus.DRAFT ? 1 : 2,
       organizationNameSnapshot: incomplete ? org.organizationName : org.organizationName,
@@ -873,7 +934,7 @@ export function buildDemoDataset(): DemoDataset {
   courses.push({
     id: demoUuid(0x510),
     title: "線上示範：穆斯林友善接待",
-    description: "示範用線上課程。看完影片並通過測驗後，才把這一門的時數計入證明。",
+    description: "示範用線上課程。",
     location: "",
     startsAt: "2026-11-01T01:00:00.000Z",
     endsAt: "2026-12-31T15:59:00.000Z",
@@ -1104,6 +1165,7 @@ export function buildDemoDataset(): DemoDataset {
       resumeStatus: null,
       assignedToId: assignee.id,
       siteReviewerId: siteReviewer.id,
+      siteReviewScheduledAt: isoDaysBefore(4),
       siteChecks: [],
       version: 4,
       organizationNameSnapshot: org.organizationName,
@@ -1232,6 +1294,8 @@ export function buildDemoDataset(): DemoDataset {
     requireBasicBeforeApply: DEFAULT_TRAINING_POLICY.requireBasicBeforeApply,
     quizDrawCount: DEFAULT_TRAINING_POLICY.quizDrawCount,
     quizPassCount: DEFAULT_TRAINING_POLICY.quizPassCount,
+    courseQuizDrawCount: DEFAULT_TRAINING_POLICY.courseQuizDrawCount,
+    courseQuizPassCount: DEFAULT_TRAINING_POLICY.courseQuizPassCount,
     privateRequestMinHeadcount: DEFAULT_TRAINING_POLICY.privateRequestMinHeadcount,
     updatedById: admin.id,
     version: 1,
@@ -1325,6 +1389,40 @@ export function buildDemoDataset(): DemoDataset {
     },
   ];
 
+  const courseQuestionPrompts: Array<{ prompt: string; options: string[]; correctIndex: number }> = [
+    { prompt: "示範題：穆斯林友善場域應如何標示祈禱空間？", options: ["不必標示", "清楚標示位置與使用規則", "只寫在合約", "只口頭說明"], correctIndex: 1 },
+    { prompt: "示範題：廚房若同時處理非 Halal 食材，應注意什麼？", options: ["無須區隔", "器具與動線應避免交叉污染", "只要分時段即可不用清洗", "只需更換砧板"], correctIndex: 1 },
+    { prompt: "示範題：提供穆斯林旅客資訊時，哪個做法較適當？", options: ["只給英文菜單", "提供朝拜方向、祈禱空間與友善餐飲資訊", "只給旅遊地圖", "不提供任何宗教相關資訊"], correctIndex: 1 },
+    { prompt: "示範題：Halal 認證肉品採購應保留什麼？", options: ["只留發票抬頭", "有效證書與採購追溯資料", "廚師簽名即可", "社群貼文截圖"], correctIndex: 1 },
+    { prompt: "示範題：酒精飲品與 Halal 餐點如何安排較合適？", options: ["同櫃並陳無妨", "明確區隔並避免混淆", "只放冰箱上層", "標示「可混用」即可"], correctIndex: 1 },
+    { prompt: "示範題：現場複審時業者應準備什麼？", options: ["只準備名片", "送件附件與現場可核對的證明", "只準備現金", "只準備社群帳號"], correctIndex: 1 },
+    { prompt: "示範題：員工教育訓練紀錄建議如何處理？", options: ["不必留存", "留存名單、時數與通過紀錄以供查核", "只存個人手機", "只貼公告欄"], correctIndex: 1 },
+    { prompt: "示範題：祈禱空間清潔應注意什麼？", options: ["可與菸品區共用", "保持乾淨並避免異味與干擾", "每週清潔一次即可", "不必特別管理"], correctIndex: 1 },
+    { prompt: "示範題：菜單標示 Halal 選項時應如何？", options: ["隨意標示", "標示須與實際供應及證明一致", "全部餐點都標 Halal", "只標價位"], correctIndex: 1 },
+    { prompt: "示範題：若暫時無法供應 Halal 肉品，較適當的做法是？", options: ["仍宣稱全部 Halal", "清楚說明替代方案與限制", "不告知旅客", "改標示為素食即可"], correctIndex: 1 },
+    { prompt: "示範題：驗證申請補件通知後應怎麼做？", options: ["忽略即可", "依期限補齊指定資料並再送件", "只打電話說明", "重新註冊帳號"], correctIndex: 1 },
+    { prompt: "示範題：朝拜方向（Qibla）資訊提供的目的是？", options: ["裝飾牆面", "協助穆斯林旅客正確朝向麥加祈禱", "計算電費", "取代地圖 App"], correctIndex: 1 },
+    { prompt: "示範題：共用冰箱存放食材時，較好的做法是？", options: ["隨意混放", "分區標示並避免交叉污染", "只放上層", "以顏色貼紙代替清潔"], correctIndex: 1 },
+    { prompt: "示範題：對外宣傳「穆斯林友善」時應注意？", options: ["可誇大服務範圍", "宣傳內容須與實際提供的服務一致", "只放外國國旗", "不必與現場一致"], correctIndex: 1 },
+    { prompt: "示範題：證書效期屆滿前建議怎麼做？", options: ["到期再說", "提前依規定辦理展延或更新", "自行延長效期貼紙", "改用舊證書影本"], correctIndex: 1 },
+    { prompt: "示範題：訪客詢問豬油／酒精成分時，服務人員應？", options: ["猜測回答", "依正確產品資訊說明或查證後回覆", "說沒關係", "拒絕理會"], correctIndex: 1 },
+    { prompt: "示範題：線上測驗邀請信箱核對的目的是？", options: ["增加手續", "確認是收件學員本人入場", "取代實名制身份證", "方便寄廣告"], correctIndex: 1 },
+    { prompt: "示範題：訓練時數證明應反映什麼？", options: ["報名即給時數", "實際通過課程／測驗後認可的時數", "只算交通時間", "主管簽名即可任意填"], correctIndex: 1 },
+    { prompt: "示範題：場域若有游泳池／溫泉等設施，對穆斯林旅客較友善的做法是？", options: ["無須說明", "提供開放時段、更衣與隱私相關資訊", "禁止使用", "只給兒童說明"], correctIndex: 1 },
+    { prompt: "示範題：文件審核與現場複審的關係是？", options: ["有文件就不必現場", "文件與現場應可相互對應核實", "現場可完全忽略文件", "只看照片即可"], correctIndex: 1 },
+  ];
+
+  const courseQuestions: DemoDataset["courseQuestions"] = courseQuestionPrompts.map((item, index) => ({
+    id: demoUuid(0x930 + index),
+    prompt: item.prompt,
+    options: item.options,
+    correctIndex: item.correctIndex,
+    sortOrder: index + 1,
+    isActive: true,
+    createdAt: isoDaysBefore(30),
+    updatedAt: isoDaysBefore(1),
+  }));
+
   return {
     generatedAt: NOW,
     organizations,
@@ -1339,10 +1437,13 @@ export function buildDemoDataset(): DemoDataset {
     courses,
     enrollments,
     courseQuizAttempts: [],
+    courseQuizInvites: [],
+    quizMailInvites: [],
     certifications,
     trainingPolicy,
     basicModules,
     basicQuestions,
+    courseQuestions,
     basicProgress: [],
     basicAttempts: [],
     userBasicTrainings: [],

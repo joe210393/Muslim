@@ -2,6 +2,8 @@ export type TrainingPolicyInput = {
   requireBasicBeforeApply: boolean;
   quizDrawCount: number;
   quizPassCount: number;
+  courseQuizDrawCount: number;
+  courseQuizPassCount: number;
   privateRequestMinHeadcount: number;
 };
 
@@ -17,18 +19,28 @@ export const DEFAULT_TRAINING_POLICY: TrainingPolicyInput = {
   requireBasicBeforeApply: true,
   quizDrawCount: 5,
   quizPassCount: 4,
+  courseQuizDrawCount: 5,
+  courseQuizPassCount: 4,
   privateRequestMinHeadcount: 20,
 };
 
 export function validateTrainingPolicy(input: TrainingPolicyInput): { path: string; message: string }[] {
   const issues: { path: string; message: string }[] = [];
   if (!Number.isInteger(input.quizDrawCount) || input.quizDrawCount < 1 || input.quizDrawCount > 100) {
-    issues.push({ path: "quizDrawCount", message: "抽題數須為 1 到 100 的整數" });
+    issues.push({ path: "quizDrawCount", message: "基礎課抽題數須為 1 到 100 的整數" });
   }
   if (!Number.isInteger(input.quizPassCount) || input.quizPassCount < 1 || input.quizPassCount > 100) {
-    issues.push({ path: "quizPassCount", message: "及格題數須為 1 到 100 的整數" });
+    issues.push({ path: "quizPassCount", message: "基礎課及格題數須為 1 到 100 的整數" });
   } else if (Number.isInteger(input.quizDrawCount) && input.quizPassCount > input.quizDrawCount) {
-    issues.push({ path: "quizPassCount", message: "及格題數不可大於抽題數" });
+    issues.push({ path: "quizPassCount", message: "基礎課及格題數不可大於抽題數" });
+  }
+  if (!Number.isInteger(input.courseQuizDrawCount) || input.courseQuizDrawCount < 1 || input.courseQuizDrawCount > 100) {
+    issues.push({ path: "courseQuizDrawCount", message: "一般課抽題數須為 1 到 100 的整數" });
+  }
+  if (!Number.isInteger(input.courseQuizPassCount) || input.courseQuizPassCount < 1 || input.courseQuizPassCount > 100) {
+    issues.push({ path: "courseQuizPassCount", message: "一般課及格題數須為 1 到 100 的整數" });
+  } else if (Number.isInteger(input.courseQuizDrawCount) && input.courseQuizPassCount > input.courseQuizDrawCount) {
+    issues.push({ path: "courseQuizPassCount", message: "一般課及格題數不可大於抽題數" });
   }
   if (!Number.isInteger(input.privateRequestMinHeadcount) || input.privateRequestMinHeadcount < 1) {
     issues.push({ path: "privateRequestMinHeadcount", message: "專班最低人數須為正整數" });

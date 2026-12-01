@@ -174,7 +174,28 @@ export function buildLearningRecord(input: {
   return { completion: "NOT_COMPLETED", countsTowardTotal: false };
 }
 
-/** 課程內容看完才能測驗。通過後才把課程分鐘數計入時數證明。 */
+/** 一般課 Email 測驗連結可選抽題數（與門檻預設分開；寄送時勾選）。 */
+export const COURSE_QUIZ_INVITE_DRAW_OPTIONS = [10, 20] as const;
+export type CourseQuizInviteDrawCount = (typeof COURSE_QUIZ_INVITE_DRAW_OPTIONS)[number];
+
+export function isCourseQuizInviteDrawCount(value: number): value is CourseQuizInviteDrawCount {
+  return (COURSE_QUIZ_INVITE_DRAW_OPTIONS as readonly number[]).includes(value);
+}
+
+/** 依邀請抽題數，按現行門檻比例推算及格題數。 */
+export function courseQuizPassCountForDraw(drawCount: number, policyDraw: number, policyPass: number): number {
+  if (!Number.isInteger(drawCount) || drawCount < 1) return 1;
+  if (!Number.isInteger(policyDraw) || policyDraw < 1 || !Number.isInteger(policyPass) || policyPass < 1) {
+    return Math.max(1, Math.ceil(drawCount * 0.8));
+  }
+  return Math.max(1, Math.min(drawCount, Math.round((drawCount * policyPass) / policyDraw)));
+}
+
+/**
+ * 一般線上課採信任制：已報名即可測驗，不強制觀看進度。
+ * 線下課仍須課程結束且非缺席。通過後才把課程分鐘數計入時數證明。
+ * 基礎課門檻不走此函式。
+ */
 export function courseQuizState(input: {
   enrollmentStatus: EnrollmentStatus;
   attendanceStatus: AttendanceStatus;
@@ -193,9 +214,6 @@ export function courseQuizState(input: {
     return { quizReady: false, quizBlockedReason: "請先報名這門課", quizPassed: false, recognizedMinutes: 0 };
   }
   if (input.delivery === "ONLINE") {
-    const needed = onlinePassSeconds(input.videoDurationSeconds ?? 0);
-    if (!Number.isFinite(needed)) return { quizReady: false, quizBlockedReason: "這門課還沒有影片，看完才能測驗", quizPassed: false, recognizedMinutes: 0 };
-    if ((input.watchedSeconds ?? 0) < needed) return { quizReady: false, quizBlockedReason: "請先看完課程影片", quizPassed: false, recognizedMinutes: 0 };
     return { quizReady: true, quizBlockedReason: "", quizPassed: false, recognizedMinutes: 0 };
   }
   if (input.attendanceStatus === AttendanceStatus.ABSENT) {

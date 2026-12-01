@@ -1,15 +1,29 @@
 /**
- * 尚未改由內容管理儲存的占位文案。
- * 公開頁面版面改在頁面編輯；這裡只留品牌名稱與少數仍寫在畫面裡的說明。
+ * 品牌與前台顯示名稱。
+ * 公開頁文案以公司官網驗證介紹與甲方提供資料為準。
  */
-export const contentStatus = {
-  label: "待甲方確認",
-  note: "這是依 HALAL 驗證網站需求分析簡報推論的初稿。金額、法律文字、檢查標準與正式文案都以甲方日後提供的版本為準。",
-} as const;
-
 export const brand = {
-  name: "HALAL 驗證",
-};
+  /** 系統全名（前台最上方） */
+  name: "穆斯林友善驗證數位化系統",
+  shortName: "穆斯林友善驗證",
+  /** 業者登入後頂欄後綴 */
+  portalArea: "驗證業者專區",
+  /** 內部人員登入後頂欄後綴 */
+  adminArea: "內部後臺",
+  /** 業者專區頂欄全文 */
+  portalTitle: "穆斯林友善驗證數位化系統驗證業者專區",
+  /** 營運後臺頂欄全文 */
+  adminTitle: "穆斯林友善驗證數位化系統內部後臺",
+  /** 公開頁標題 */
+  publicTitle: "穆斯林友善驗證數位化系統",
+  logoSrc: "/brand-logo.webp",
+  logoAlt: "伊斯蘭商務發展有限公司",
+  companyName: "伊斯蘭商務發展有限公司",
+  contactPhone: "+886-3-935-1581",
+  contactPhoneAlt: "+886-3-936-0800",
+  contactEmail: "service@icdhalal.com",
+  contactHours: "09:00–18:00（週一至週五）",
+} as const;
 
 export const renewalRules = [
   "到期前兩個月是否發信提醒，待通知文案核定後才啟用。",

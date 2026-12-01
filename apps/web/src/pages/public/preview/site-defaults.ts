@@ -1,4 +1,4 @@
-import { EditorialKind, type SiteBuiltinSlug, type SiteSectionStyle, type SiteWidgetStyle } from "@mf/contracts";
+import { EditorialKind, VERIFICATION_CATEGORY_INTROS, VERIFICATION_INTRO, VERIFICATION_PROCESS_STEPS, type SiteBuiltinSlug, type SiteSectionStyle, type SiteWidgetStyle } from "@mf/contracts";
 import type { EditorialEntry, PublicSite, SiteSlot } from "../../../services/types";
 import type { ListItem, Section, Widget, WidgetKind, Width } from "./preview-pages";
 
@@ -32,22 +32,14 @@ function builder(slug: string) {
   return { w, s };
 }
 
-const slides = [
-  { image: "/preview/hero-welcome.jpg", title: "Welcome to MuslimTW，台北 101 夜景主視覺" },
-  { image: "/preview/hero-food.jpg", title: "Halal 餐食與共餐的主視覺" },
-  { image: "/preview/hero-tour.jpg", title: "禮拜、旅行與體驗活動的主視覺" },
-  { image: "/preview/hero-eid.png", title: "2026 開齋節主視覺" },
-];
-
-const categories = [
-  { title: "穆斯林友善餐廳", body: "Halal 廚房、Halal 餐廳與穆斯林友善餐廳，依餐點種類準備附件。", image: "/preview/food-hotpot.jpg", badge: "/preview/seal-dining.png" },
-  { title: "穆斯林友善旅宿", body: "含早餐或不含早餐。含早餐才需要廚房與菜單資料。", image: "/preview/stay-room.jpg", badge: "/preview/seal-stay.png" },
-  { title: "穆斯林友善環境", body: "祈禱室、洗手間與指引指標，讓旅客找得到禮拜的地方。", image: "/preview/mosque-taichung.jpg", badge: "/preview/seal-place.png" },
-  { title: "穆斯林友善體驗活動", body: "價格、器具食材與活動照片，一起放進申請。", image: "/preview/act-onion.jpg", badge: "/preview/seal-activity.png" },
-  { title: "穆斯林友善商店", body: "Halal 商品一覽與陳列照片。", image: "/preview/shop-vigor.jpg", badge: "/preview/seal-shop.png" },
-  { title: "穆斯林友善旅行社", body: "中英文行程，以及從業人員在職證明。", image: "/preview/group-tour.jpg", badge: "/preview/seal-travel.png" },
-  { title: "穆斯林友善產品", body: "產品清單、產線與清真小組等固定附件。", image: "/preview/shop-rice.jpg", badge: "" },
-];
+const verificationCards = VERIFICATION_CATEGORY_INTROS.map((item) => ({
+  title: item.title,
+  kicker: item.titleEn,
+  body: `${item.summary}\n\n驗證內容 (Certification Guidelines)\n${item.guidelines.map((row, index) => `${index + 1}. ${row.zh}`).join("\n")}`,
+  image: `/home/${item.key}-banner.webp`,
+  badge: item.sealSrc,
+  link: "/login",
+}));
 
 const places = [
   ["/preview/jiufen.jpg", "九份", "山城夜色與海面燈火。"],
@@ -118,8 +110,6 @@ const regions = [
   ["金門", "/preview/region-kinmen.jpg"],
 ] as const;
 
-const applySteps = ["註冊報價", "繳費及開發票", "設施改善", "申請書及簽約", "現場查核", "教育訓練", "審核通過", "核發證書"];
-
 function photos(rows: ReadonlyArray<readonly [string, string, string]>) {
   return rows.map(([image, title, body]) => ({ image, title, body }));
 }
@@ -164,68 +154,74 @@ export function defaultSections(slug: SiteBuiltinSlug, site?: PublicSite): Secti
   const { w, s } = b;
   const banner = (image: string, kicker: string, title: string, body: string) => s("頁首大圖", [["1/1", [w("banner", { image, kicker, title, body })]]], "full");
   switch (slug) {
-    case "home":
+    case "home": {
+      const faqs = byKind(site, EditorialKind.FAQ);
       return [
-        s("輪播", [["1/1", [w("carousel", { items: slides })]]], "full"),
-        s("開場", [
-          ["2/3", [
-            w("heading", { kicker: "MUSLIM FRIENDLY TAIWAN", title: "把台灣，做成看得懂的穆斯林友善。" }),
-            w("text", { title: "開場", body: "風景、餐廳、旅宿、商店、旅行社、體驗與禮拜環境，收在同一套驗證裡。旅客先看畫面，業者再進來申請。" }),
-            w("button", { title: "看七類驗證", link: "/verification" }),
-            w("button", { title: "先看台灣", link: "/places", style: "ghost" }),
-          ]],
-          ["1/3", [w("text", { style: "callout", title: "七類，一條路。", body: "從註冊報價、繳費，到設施改善、申請書及簽約、現場查核、教育訓練與核發證書。" })]],
-        ]),
-        s("七類驗證", [["1/1", [
-          w("heading", { kicker: "CERTIFICATION", title: "七類驗證" }),
-          w("cards", { style: "bento", items: categories.map((item) => ({ ...item, link: "/verification" })) }),
-          w("button", { title: "整頁說明", link: "/verification", style: "ghost" }),
-        ]]]),
-        s("風景", [
-          ["1/2", [w("image", { title: "九份夜景", image: "/preview/jiufen.jpg" })]],
-          ["1/2", [
-            w("heading", { kicker: "TAIWAN", title: "先讓人想留下。" }),
-            w("text", { title: "說明", body: "九份、日月潭、夜市、海岸與離島。風景頁把全景、有人的景點，和各縣市照片放在一起。" }),
-            w("button", { title: "進入風景", link: "/places" }),
-          ]],
-        ], "band"),
-        s("用餐", [
-          ["1/2", [
-            w("heading", { kicker: "TABLE", title: "餐桌上的放心。" }),
-            w("text", { title: "說明", body: "火鍋、南洋料理、蔬食與共餐。餐廳驗證看的是廚房、餐點種類和附件，畫面先讓人知道台灣吃得到什麼。" }),
-            w("button", { title: "看用餐", link: "/dining" }),
-          ]],
-          ["1/2", [w("image", { title: "熱騰騰的鍋物", image: "/preview/food-hotpot.jpg" })]],
-        ], "band"),
-        s("旅宿與禮拜", [["1/1", [
-          w("heading", { kicker: "STAY AND PRAYER", title: "住下來，也找得到禮拜的方向。" }),
-          w("cards", {
-            style: "mosaic",
-            items: [
-              { image: "/preview/mosque-taichung.jpg", title: "台中清真寺", body: "圓頂與邦克樓。", link: "/stay" },
-              { image: "/preview/stay-room.jpg", title: "客房", link: "/stay" },
-              { image: "/preview/stay-prayer.jpg", title: "禮拜方向", link: "/stay" },
-              { image: "/preview/mosque-taipei.jpg", title: "台北文化清真寺", link: "/stay" },
-              { image: "/preview/easycard.jpg", title: "移動", body: "悠遊卡素材。", link: "/stay" },
-            ],
+        s("主視覺", [["1/1", [w("image", { title: "主視覺", image: "/home/hero.webp", style: "natural" })]]], "full"),
+        s("驗證好處", [["1/1", [
+          w("heading", { kicker: "The Benefits of Muslim-friendly Certification", title: "穆斯林友善驗證的好處" }),
+          w("text", {
+            title: "說明",
+            body: "伊斯蘭教是全世界第二大宗教，穆斯林族群占全世界人口的四分之一。此外，每年來台遊玩的穆斯林逐年上升，有人、就有消費、就有金流。Halal友善驗證能方便穆斯林在採買上找到符合伊斯蘭飲食要求的用品，提升商品競爭力，成功接軌國際穆斯林市場。\n\nIslam is the second largest religion in the world, with over 1.9 billion Muslims, making up a quarter of the global population. Additionally, the number of Muslims visiting Taiwan has been steadily increasing. Tourists influx leads to consumption and cash flow. Muslim-friendly certification helps Muslims to find products that meet Islamic dietary requirements, enhancing the competitiveness of products and successfully connecting with the global Muslim market.",
           }),
-          w("button", { title: "旅宿與清真寺", link: "/stay", style: "ghost" }),
+          w("button", { title: "驗證申請", link: "/login" }),
+          w("button", { title: "報名課程", link: "/courses", style: "ghost" }),
         ]]]),
-        s("申請流程", [["1/1", [
-          w("heading", { kicker: "HOW TO APPLY", title: "業者申請的八個站。" }),
-          w("text", { title: "說明", body: "八個站依案件生命週期規格排列。下圖是舊版流程說明，新版流程圖待單位提供；金額、電話與正式文案仍待確認。" }),
-          w("image", { title: "Halal 友善驗證申請流程，從加入 LINE 到核發證書", image: "/preview/process.jpg", style: "natural" }),
-          w("steps", { items: applySteps.map((title) => ({ title })) }),
-          w("button", { title: "我是業者，去登入", link: "/login" }),
-          w("button", { title: "先看類別", link: "/verification", style: "ghost" }),
+        s("驗證類別", [["1/1", [
+          w("heading", { kicker: VERIFICATION_INTRO.titleEn, title: VERIFICATION_INTRO.title, body: `${VERIFICATION_INTRO.lead}\n${VERIFICATION_INTRO.leadEn}` }),
+          w("cards", {
+            style: "points",
+            items: VERIFICATION_CATEGORY_INTROS.map((item) => ({
+              title: item.title,
+              kicker: item.titleEn,
+              body: `${item.summary}\n\n驗證內容 (Certification Guidelines)\n${item.guidelines.map((row, index) => `${index + 1}. ${row.zh}`).join("\n")}`,
+              image: `/home/${item.key}-banner.webp`,
+              badge: item.sealSrc,
+              link: `/#cat-${item.key}`,
+            })),
+          }),
+        ]]]),
+        s("驗證流程", [["1/1", [
+          w("heading", { kicker: "Certification Process", title: "驗證流程" }),
+          w("steps", { items: VERIFICATION_PROCESS_STEPS.map((item) => ({ title: item.title, body: item.body })) }),
+          w("button", { title: "開始申請", link: "/login" }),
         ]]], "box"),
-        s("縣市", [["1/1", [
-          w("heading", { kicker: "ISLAND", title: "業者所在的地方" }),
-          w("cards", { style: "place", items: regions.slice(0, 8).map(([title, image]) => ({ title, image, link: "/places" })) }),
+        s("教育訓練", [["1/1", [
+          w("heading", { kicker: "Training", title: "教育訓練" }),
+          w("text", {
+            title: "說明",
+            body: "協助業者與從業人員建立穆斯林友善接待與驗證實務知識。完成課程並通過線上測驗，即可取得時數證明；非驗證業者與專案學員也能報名教育訓練。",
+          }),
+          w("courses", { title: "課程清單" }),
+          w("button", { title: "報名課程入口", link: "/courses" }),
         ]]]),
-        ...oldSlot(b, "舊版首頁文字", site?.hero, entryCards(b, byKind(site, EditorialKind.HOME_POINT))),
-        ...oldSlot(b, "舊版首頁橫幅", site?.banner),
+        s("常見問題", [["1/1", [
+          w("heading", { kicker: "FAQ", title: "常見問題" }),
+          w("faq", {
+            items: (faqs.length
+              ? faqs
+              : [
+                  { title: "哪些類別可以申請穆斯林友善驗證？", body: "不僅是食品及用品類產品，各類型服務或場所皆可申請。", groupLabel: "申請" },
+                  { title: "一定要參加教育訓練嗎？", body: "需要。無論一般或專案驗證業者，皆須完成線上課程並通過線上測驗。", groupLabel: "訓練" },
+                  { title: "證書有效期多久？如何續約？", body: "證書有效期為二年。到期前系統會提醒續約。", groupLabel: "證書" },
+                ]).map((item) => ({
+              kicker: "groupLabel" in item ? item.groupLabel : "",
+              title: item.title,
+              body: item.body,
+            })),
+          }),
+          w("button", { title: "申請驗證", link: "/login" }),
+        ]]]),
+        s("聯絡我們", [["1/1", [
+          w("heading", { kicker: "Contact Us", title: "聯絡我們" }),
+          w("text", {
+            title: "窗口",
+            body: "伊斯蘭商務發展有限公司 Islamic Commercial Development Ltd.\n+886-3-935-1581 / +886-3-936-0800\nservice@icdhalal.com\n09:00–18:00（週一至週五）",
+          }),
+          w("button", { title: "業者登入", link: "/login" }),
+        ]]]),
       ];
+    }
     case "verification": {
       const fees = byKind(site, EditorialKind.FEE);
       const steps = byKind(site, EditorialKind.VERIFICATION_STEP);
@@ -234,11 +230,14 @@ export function defaultSections(slug: SiteBuiltinSlug, site?: PublicSite): Secti
         ...(fees.length ? [w("table", { title: "費用", table: [["項目", "計費", "金額", "退費"], ...fees.map((fee) => [fee.title, fee.summary, fee.body, fee.note])] })] : []),
       ];
       return [
-        banner("/preview/mosque-taichung.jpg", "CERTIFICATION", "七類驗證", "同一套申請，依類別準備不同的照片、清單與證明。"),
-        s("七類", [["1/1", [w("cards", { style: "gallery", items: categories })]]]),
-        s("申請路徑", [["1/1", [
-          w("heading", { title: "申請路徑" }),
-          w("image", { title: "申請驗證流程", image: "/preview/process.jpg", style: "natural" }),
+        banner("/preview/mosque-taichung.jpg", "CERTIFICATION", VERIFICATION_INTRO.title, VERIFICATION_INTRO.lead),
+        s("類別說明", [["1/1", [
+          w("heading", { kicker: VERIFICATION_INTRO.titleEn, title: VERIFICATION_INTRO.title, body: `${VERIFICATION_INTRO.lead}\n${VERIFICATION_INTRO.leadEn}` }),
+          w("cards", { style: "points", items: verificationCards }),
+        ]]]),
+        s("驗證流程", [["1/1", [
+          w("heading", { kicker: "Certification Process", title: "驗證流程" }),
+          w("steps", { items: VERIFICATION_PROCESS_STEPS.map((item) => ({ title: item.title, body: item.body })) }),
           w("button", { title: "登入後建立申請", link: "/login" }),
         ]]], "box"),
         ...oldSlot(b, "舊版驗證介紹", site?.verification, oldExtra),
@@ -299,8 +298,9 @@ export function defaultSections(slug: SiteBuiltinSlug, site?: PublicSite): Secti
     }
     case "contact":
       return [
-        banner("/preview/fulong.jpg", "CONTACT", "聯絡", "正式電話、地址與收件信箱尚未公布。"),
+        banner("/home/hero.webp", "CONTACT", "聯絡我們", "伊斯蘭商務發展有限公司 Islamic Commercial Development Ltd."),
         s("聯絡", [["1/1", [
+          w("text", { title: "窗口", body: "+886-3-935-1581 / +886-3-936-0800\nservice@icdhalal.com\n09:00–18:00（週一至週五）" }),
           w("button", { title: "看常見問題", link: "/faq" }),
           w("button", { title: "業者登入", link: "/login", style: "ghost" }),
         ]]]),

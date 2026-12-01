@@ -28,7 +28,7 @@ function mailErrorHint(code: string | null | undefined) {
 
 function NoticeList({ rows, loading, emptyBody, casePath, showRecipient }: { rows: CustomerNoticeItem[] | undefined; loading: boolean; emptyBody: string; casePath: (id: string) => string; showRecipient: boolean }) {
   if (loading) return <p>載入中…</p>;
-  if (!rows?.length) return <Empty title="還沒有通知信" body={emptyBody} />;
+  if (!rows?.length) return <Empty title="還沒有訊息通知" body={emptyBody} />;
   return (
     <div className="space-y-3">
       {rows.map((item) => {
@@ -62,7 +62,7 @@ export function PortalNoticesPage() {
   const rows = useQuery({ queryKey: ["notices"], queryFn: () => services.notices() });
   return (
     <div className="space-y-3">
-      <h1 className="text-2xl font-semibold">通知信</h1>
+      <h1 className="text-2xl font-semibold">訊息通知</h1>
       <p className="text-sm text-[var(--muted)]">補件、案件下一步和續約提醒會出現在這裡。</p>
       <NoticeList rows={rows.data} loading={rows.isLoading} emptyBody="有新的步驟或續約提醒時，信會出現在這裡。" casePath={(id) => `/portal/applications/${id}`} showRecipient={false} />
     </div>
@@ -214,10 +214,18 @@ export function AdminNoticesPage() {
     setDraftBody(fallback.body);
   }
   const lookup = <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/organizations">到會員管理查信</Link>;
+  const noticeTabs = (
+    <div className="flex flex-wrap gap-2">
+      <Link className={`btn rounded-md px-3 py-2 text-sm no-underline${part === "one" ? " is-primary" : ""}`} to="/admin/notifications">寫信給客戶</Link>
+      <Link className={`btn rounded-md px-3 py-2 text-sm no-underline${part === "all" ? " is-primary" : ""}`} to="/admin/notifications/all">全部業者</Link>
+      <Link className={`btn rounded-md px-3 py-2 text-sm no-underline${part === "templates" ? " is-primary" : ""}`} to="/admin/notifications/templates">自動通知</Link>
+      {lookup}
+    </div>
+  );
   if (part === "templates") {
     return (
       <div className="space-y-4">
-        <AdminPageHeader title="自動通知" description="補件、每一個流程下一步、續約提醒都會用這裡的文字。改完按儲存，只影響之後的信。已經寄出的不會改。" actions={lookup} />
+        <AdminPageHeader title="訊息通知｜自動通知" description="補件、流程下一步、續約提醒的自動信文案。改完按儲存，只影響之後的信；已寄出的不會改。也可切到「寫信給客戶」手動寄信。" actions={noticeTabs} />
         <Field label="哪一種信">
           <SelectInput value={templateKey} onChange={(event) => setTemplateKey(event.target.value)} aria-label="通知種類">
             {(templates.data ?? DEFAULT_MAIL_TEMPLATES).map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
@@ -237,9 +245,9 @@ export function AdminNoticesPage() {
   return (
     <div className="space-y-4">
       <AdminPageHeader
-        title={part === "one" ? "指定一位" : "全部業者"}
-        description={part === "one" ? "只寄給這一位業者的登入 Email。寄出後若收件匣沒有，先看垃圾郵件。" : "啟用中的業者每人一封。送出前會再確認。寄出後若收件匣沒有，先看垃圾郵件。"}
-        actions={lookup}
+        title={part === "one" ? "訊息通知｜寫信給客戶" : "訊息通知｜全部業者"}
+        description={part === "one" ? "手動寫信給指定業者的登入 Email。寄出後若收件匣沒有，先看垃圾郵件。" : "啟用中的業者每人一封手動信。送出前會再確認。寄出後若收件匣沒有，先看垃圾郵件。"}
+        actions={noticeTabs}
       />
       {part === "one" ? (
         <ApplicantPicker applicants={applicants} taxByName={taxByName} userId={userId} onChange={setUserId} />

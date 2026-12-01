@@ -2,7 +2,7 @@ import { loginRequestSchema, registerRequestSchema, courseStatusLabels } from "@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { useServices, useSession } from "../../app/session";
 import { CourseCalendar } from "../../components/CourseCalendar";
 import { Badge, Button, Card, ErrorText, Field, PageHeader, PageMedia, PasswordInput, TextInput } from "../../components/ui";
@@ -92,64 +92,126 @@ function alertCompleted(message: string) {
   if (node) node.textContent = message;
 }
 
+function AuthSwitchLink({ to, label }: { to: string; label: string }) {
+  return (
+    <p className="auth-switch">
+      <Link to={to}>{label}</Link>
+    </p>
+  );
+}
+
 export function LoginPage() {
   const services = useServices();
   const session = useSession();
   const navigate = useNavigate();
-  const form = useForm({ resolver: zodResolver(loginRequestSchema) });
+  const [params, setParams] = useSearchParams();
+  const entry = params.get("entry") === "admin" ? "admin" : "portal";
+  const tab = entry === "portal" && params.get("tab") === "register" ? "register" : "login";
+  const nextPath = (() => {
+    const raw = params.get("next");
+    if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
+    return raw;
+  })();
+  const loginForm = useForm({ resolver: zodResolver(loginRequestSchema) });
+  const registerForm = useForm({ resolver: zodResolver(registerRequestSchema) });
   const [error, setError] = useState<string | null>(null);
+
+  const setTab = (next: "login" | "register") => {
+    setError(null);
+    if (next === "register") setParams({ tab: "register" });
+    else setParams(nextPath ? { next: nextPath } : {});
+  };
+
+  if (entry === "admin") {
+    return (
+      <div className="auth-card space-y-3">
+        <h1 className="auth-title">內部後臺登入</h1>
+        <p className="auth-sub">限本公司同仁使用</p>
+        <form className="space-y-3" onSubmit={loginForm.handleSubmit(async (values) => {
+          try {
+            const user = await services.login(values.email, values.password);
+            await session.setUser(user);
+            if (user.role === "APPLICANT") {
+              setError("這個帳號是業者，請改用一般業者登入。");
+              return;
+            }
+            navigate("/admin");
+          } catch (reason) {
+            setError(reason instanceof ClientError ? reason.message : "登入失敗");
+          }
+        })}>
+          <Field label="員工帳號（Email）" error={loginForm.formState.errors.email?.message}><TextInput type="email" autoComplete="username" {...loginForm.register("email")} /></Field>
+          <Field label="密碼" error={loginForm.formState.errors.password?.message}><PasswordInput autoComplete="current-password" {...loginForm.register("password")} /></Field>
+          <p className="auth-sub" style={{ textAlign: "left" }}>連續登入失敗 5 次將鎖定 15 分鐘。</p>
+          {error ? <ErrorText message={error} /> : null}
+          <Button type="submit" className="auth-submit">登入內部後臺</Button>
+        </form>
+        <p className="auth-links"><Link to="/forgot-password">忘記帳號、密碼？</Link></p>
+        <AuthSwitchLink to="/login" label="切換為一般業者登入" />
+        {services.mode === "mock" ? <p className="text-xs text-[var(--muted)]">展示：officer.lin@example.test、admin@example.test，密碼 Demo1234!。</p> : null}
+      </div>
+    );
+  }
+
   return (
-    <Card className="mx-auto max-w-md space-y-3">
-      <h1 className="text-xl font-semibold">登入</h1>
-      <form className="space-y-3" onSubmit={form.handleSubmit(async (values) => {
-        try {
-          const user = await services.login(values.email, values.password);
-          await session.setUser(user);
-          navigate(user.role === "APPLICANT" ? "/portal" : "/admin");
-        } catch (reason) {
-          setError(reason instanceof ClientError ? reason.message : "登入失敗");
-        }
-      })}>
-        <Field label="Email" error={form.formState.errors.email?.message}><TextInput type="email" {...form.register("email")} /></Field>
-        <Field label="密碼" error={form.formState.errors.password?.message}><PasswordInput {...form.register("password")} /></Field>
-        {error ? <ErrorText message={error} /> : null}
-        <Button type="submit">登入</Button>
-      </form>
-      <div className="flex justify-between text-sm"><Link to="/forgot-password">忘記密碼</Link><Link to="/register">註冊業者帳號</Link></div>
-      {services.mode === "mock" ? <p className="text-xs text-[var(--muted)]">展示帳號 applicant01@example.test、officer.lin@example.test、admin@example.test，密碼為本地示範用 Demo1234!。正式環境不會顯示這段。</p> : null}
-    </Card>
+    <div className="auth-card space-y-3">
+      <h1 className="auth-title">一般業者登入／註冊</h1>
+      <div className="auth-chips" role="tablist" aria-label="業者登入或註冊">
+        <button type="button" className={`auth-chip ${tab === "login" ? "is-on" : ""}`} aria-pressed={tab === "login"} onClick={() => setTab("login")}>業者登入</button>
+        <button type="button" className={`auth-chip ${tab === "register" ? "is-on" : ""}`} aria-pressed={tab === "register"} onClick={() => setTab("register")}>新業者註冊</button>
+      </div>
+
+      {tab === "login" ? (
+        <form className="space-y-3" onSubmit={loginForm.handleSubmit(async (values) => {
+          try {
+            const user = await services.login(values.email, values.password);
+            await session.setUser(user);
+            if (user.role !== "APPLICANT") {
+              setError("內部帳號請改用內部後臺登入。");
+              return;
+            }
+            navigate(nextPath ?? "/portal");
+          } catch (reason) {
+            setError(reason instanceof ClientError ? reason.message : "登入失敗");
+          }
+        })}>
+          <Field label="Email" error={loginForm.formState.errors.email?.message}><TextInput type="email" autoComplete="username" {...loginForm.register("email")} /></Field>
+          <Field label="密碼" error={loginForm.formState.errors.password?.message}><PasswordInput autoComplete="current-password" {...loginForm.register("password")} /></Field>
+          <p className="auth-sub" style={{ textAlign: "left" }}>連續登入失敗 5 次將鎖定 15 分鐘。</p>
+          {error ? <ErrorText message={error} /> : null}
+          <Button type="submit" className="auth-submit">登入業者專區</Button>
+        </form>
+      ) : (
+        <form className="space-y-3" onSubmit={registerForm.handleSubmit(async (values) => {
+          try {
+            const user = await services.register(values);
+            await session.setUser(user);
+            navigate(nextPath ?? "/portal");
+          } catch (reason) {
+            setError(reason instanceof ClientError ? reason.message : "註冊失敗");
+          }
+        })}>
+          <Field label="公司／單位名稱" error={registerForm.formState.errors.organizationName?.message}><TextInput {...registerForm.register("organizationName")} /></Field>
+          <Field label="統一編號（8 碼）" hint="暫定 8 位數字，海外規則待確認" error={registerForm.formState.errors.taxId?.message}><TextInput {...registerForm.register("taxId")} /></Field>
+          <Field label="聯絡人" error={registerForm.formState.errors.displayName?.message}><TextInput {...registerForm.register("displayName")} /></Field>
+          <Field label="電子信箱" error={registerForm.formState.errors.email?.message}><TextInput type="email" {...registerForm.register("email")} /></Field>
+          <Field label="設定密碼" error={registerForm.formState.errors.password?.message}><PasswordInput {...registerForm.register("password")} /></Field>
+          <Field label="確認密碼" error={registerForm.formState.errors.confirmPassword?.message}><PasswordInput {...registerForm.register("confirmPassword")} /></Field>
+          {error ? <ErrorText message={error} /> : null}
+          <Button type="submit" className="auth-submit">送出註冊</Button>
+        </form>
+      )}
+
+      {tab === "login" ? <p className="auth-links"><Link to="/forgot-password">忘記帳號、密碼？</Link></p> : null}
+      <AuthSwitchLink to="/login?entry=admin" label="切換為內部後臺登入" />
+      {services.mode === "mock" ? <p className="text-xs text-[var(--muted)]">展示：applicant01@example.test，密碼 Demo1234!。</p> : null}
+    </div>
   );
 }
 
 export function RegisterPage() {
-  const services = useServices();
-  const session = useSession();
-  const navigate = useNavigate();
-  const form = useForm({ resolver: zodResolver(registerRequestSchema) });
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <Card className="mx-auto max-w-lg space-y-3">
-      <h1 className="text-xl font-semibold">註冊業者</h1>
-      <form className="space-y-3" onSubmit={form.handleSubmit(async (values) => {
-        try {
-          const user = await services.register(values);
-          await session.setUser(user);
-          navigate("/portal");
-        } catch (reason) {
-          setError(reason instanceof ClientError ? reason.message : "註冊失敗");
-        }
-      })}>
-        <Field label="聯絡人" error={form.formState.errors.displayName?.message}><TextInput {...form.register("displayName")} /></Field>
-        <Field label="Email" error={form.formState.errors.email?.message}><TextInput type="email" {...form.register("email")} /></Field>
-        <Field label="密碼" error={form.formState.errors.password?.message}><PasswordInput {...form.register("password")} /></Field>
-        <Field label="確認密碼" error={form.formState.errors.confirmPassword?.message}><PasswordInput {...form.register("confirmPassword")} /></Field>
-        <Field label="業者名稱" error={form.formState.errors.organizationName?.message}><TextInput {...form.register("organizationName")} /></Field>
-        <Field label="統一編號" hint="暫定 8 位數字，海外規則待確認" error={form.formState.errors.taxId?.message}><TextInput {...form.register("taxId")} /></Field>
-        {error ? <ErrorText message={error} /> : null}
-        <Button type="submit">建立帳號</Button>
-      </form>
-    </Card>
-  );
+  // 示意為登入同頁切換「新業者註冊」；保留 /register 舊連結
+  return <Navigate to="/login?tab=register" replace />;
 }
 
 export function ForgotPage() {

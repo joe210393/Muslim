@@ -11,19 +11,23 @@ import {
   pageMeta,
   parseCategoryDefinition,
   parseSiteChecks,
+  siteCheckAcknowledged,
   checkFieldReviews,
   reviewTargets,
   resolveTransition,
   customerNotice,
   sha256Hex,
+  siteReviewAtFromDateSlot,
   snapshotPayload,
   taipeiYear,
   validateDraft,
   validateSubmit,
   type ApplicationPatch,
   type FieldReview,
+  type SiteReviewSlot,
 } from "@mf/contracts";
 import { randomUUID } from "node:crypto";
+import { ContractStatus } from "@mf/db/enums";
 import { Prisma, prisma } from "@mf/db/server";
 import type { Env } from "../../config/env";
 import { ApiError } from "../../lib/errors";
@@ -36,6 +40,16 @@ import type { StorageAdapter } from "../../storage/storage";
 type Tx = Prisma.TransactionClient;
 
 const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, validUntilDate: true, templateKey: true } } } satisfies Prisma.ApplicationInclude;
+
+async function assertSignedContract(organizationId: string) {
+  const signed = await prisma.contractRecord.findFirst({
+    where: { organizationId, status: { in: [ContractStatus.SIGNED, ContractStatus.RENEWED] } },
+    select: { id: true },
+  });
+  if (!signed) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "請先完成合約簽署後，才能建立驗證申請");
+  }
+}
 
 function iso(value: Date | null | undefined): string | null {
   return value ? value.toISOString() : null;
@@ -102,6 +116,7 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
     applicationNo: app.applicationNo,
     organizationId: app.organizationId,
     organizationName: app.organization.organizationName,
+    taxId: app.organization.taxId ?? null,
     categoryId: app.categoryId,
     categoryCode: app.category.code,
     categoryName: app.category.name,
@@ -110,6 +125,7 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
     assignedToName: app.assignedTo?.displayName ?? null,
     siteReviewerId: staff ? app.siteReviewerId : null,
     siteReviewerName: staff ? app.siteReviewer?.displayName ?? null : null,
+    siteReviewScheduledAt: staff ? iso(app.siteReviewScheduledAt) : null,
     certificateNo: app.certification?.certificateNo ?? null,
     issuedOnDate: app.certification?.issuedOnDate ?? null,
     validUntilDate: app.certification?.validUntilDate ?? null,
@@ -215,6 +231,7 @@ export async function createDraft(actor: Actor, categoryId: string) {
   }
   const { assertServiceUnlocked } = await import("../payments/service");
   await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能建立驗證申請");
+  await assertSignedContract(actor.organizationId);
   const { assertBasicTrainingGate } = await import("../training/basic");
   await assertBasicTrainingGate(actor);
   const [category, organization] = await Promise.all([
@@ -263,6 +280,7 @@ export async function openRenewalDraft(actor: Actor, contractId: string, categor
   if (existing) return { id: existing.id, applicationNo: existing.applicationNo };
   const { assertServiceUnlocked } = await import("../payments/service");
   await assertServiceUnlocked(actor, "續約已登記。新版申請要先完成方案付款與核帳才能建立");
+  await assertSignedContract(actor.organizationId);
   const { assertBasicTrainingGate } = await import("../training/basic");
   await assertBasicTrainingGate(actor);
   const [category, organization, source] = await Promise.all([
@@ -419,6 +437,8 @@ async function writeSubmission(env: Env, actor: Actor, id: string, action: typeo
   if (action === ApplicationAction.SUBMIT) {
     const { assertServiceUnlocked } = await import("../payments/service");
     await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能送出驗證申請");
+    if (!actor.organizationId) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以送出驗證申請");
+    await assertSignedContract(actor.organizationId);
     const { assertBasicTrainingGate } = await import("../training/basic");
     await assertBasicTrainingGate(actor);
   }
@@ -668,7 +688,17 @@ export async function reviewApplication(
   env: Env,
   actor: Actor,
   id: string,
-  input: { action: string; expectedVersion: number; requestId: string; publicComment?: string; internalNote?: string; fieldReviews?: FieldReview[]; siteReviewerId?: string },
+  input: {
+    action: string;
+    expectedVersion: number;
+    requestId: string;
+    publicComment?: string;
+    internalNote?: string;
+    fieldReviews?: FieldReview[];
+    siteReviewerId?: string;
+    siteReviewDate?: string;
+    siteReviewSlot?: SiteReviewSlot;
+  },
 ) {
   const action = input.action as ApplicationAction;
   const requestHash = await sha256Hex(JSON.stringify(input));
@@ -701,16 +731,52 @@ export async function reviewApplication(
     if (requirement === "review" && !publicComment?.trim() && !hasInternal) {
       fieldFailure([{ path: "publicComment", message: "請填寫審查意見" }]);
     }
+    if (action === ApplicationAction.PASS_SECOND || action === ApplicationAction.REQUEST_SUPPLEMENT) {
+      const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
+      const checkable = definition.attachmentRequirements.filter((item) => item.group !== "checklist");
+      const checks = parseSiteChecks(app.siteChecks);
+      if (action === ApplicationAction.PASS_SECOND) {
+        const missing = checkable.filter((item) => {
+          const check = checks.find((row) => row.key === item.key);
+          return !check || check.result !== "pass" || !siteCheckAcknowledged(check);
+        });
+        if (missing.length > 0) {
+          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
+        }
+      }
+      if (action === ApplicationAction.REQUEST_SUPPLEMENT) {
+        const failed = checks.filter((row) => row.result === "fail");
+        if (failed.length === 0) {
+          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請先把沒通過的附件標出來");
+        }
+        if (failed.some((row) => !siteCheckAcknowledged(row))) {
+          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "沒通過的項目都要請業者簽名，表示已告知結果");
+        }
+      }
+    }
     let nextSiteReviewerId = app.siteReviewerId;
+    let nextSiteReviewScheduledAt = app.siteReviewScheduledAt;
     let assignmentNote: string | null = null;
     if (action === ApplicationAction.PASS_INITIAL) {
       if (!input.siteReviewerId) fieldFailure([{ path: "siteReviewerId", message: "請指定複審人員" }]);
+      if (!input.siteReviewDate) fieldFailure([{ path: "siteReviewDate", message: "請選擇複審日期" }]);
+      if (!input.siteReviewSlot) fieldFailure([{ path: "siteReviewSlot", message: "請選擇上午或下午" }]);
+      let scheduledIso: string;
+      try {
+        scheduledIso = siteReviewAtFromDateSlot(input.siteReviewDate, input.siteReviewSlot);
+      } catch (error) {
+        fieldFailure([{ path: "siteReviewDate", message: error instanceof Error ? error.message : "複審時間格式不正確" }]);
+        throw new Error("unreachable");
+      }
       const reviewer = await tx.user.findUnique({ where: { id: input.siteReviewerId } });
       if (!reviewer || !reviewer.isActive || reviewer.role === UserRole.APPLICANT) {
         fieldFailure([{ path: "siteReviewerId", message: "請指定在職的複審人員" }]);
+        throw new Error("unreachable");
       }
       nextSiteReviewerId = reviewer.id;
-      assignmentNote = `已指定複審：${reviewer.displayName}`;
+      nextSiteReviewScheduledAt = new Date(scheduledIso);
+      const slotLabel = input.siteReviewSlot === "MORNING" ? "上午" : "下午";
+      assignmentNote = `已指定複審：${reviewer.displayName}（預約 ${input.siteReviewDate} ${slotLabel}）`;
     }
     const visibleComment = [publicComment?.trim(), assignmentNote].filter(Boolean).join("\n");
     const changed = await tx.application.updateMany({
@@ -720,6 +786,7 @@ export async function reviewApplication(
         resumeStatus: transition.nextResumeStatus,
         fieldReviews: reviews as Prisma.InputJsonValue,
         siteReviewerId: nextSiteReviewerId,
+        siteReviewScheduledAt: nextSiteReviewScheduledAt,
         version: { increment: 1 },
         decidedAt: transition.toStatus === ApplicationStatus.APPROVED || transition.toStatus === ApplicationStatus.REJECTED ? new Date() : app.decidedAt,
       },
@@ -766,12 +833,64 @@ export async function reviewApplication(
         entityType: "Application",
         entityId: id,
         requestId: input.requestId,
-        safeChanges: { fromStatus: app.status, toStatus: transition.toStatus, siteReviewerId: nextSiteReviewerId },
+        safeChanges: {
+          fromStatus: app.status,
+          toStatus: transition.toStatus,
+          siteReviewerId: nextSiteReviewerId,
+          siteReviewScheduledAt: nextSiteReviewScheduledAt?.toISOString() ?? null,
+        },
       },
     });
     return { jobId };
   });
   if (result.jobId) await deliverNotification(env, result.jobId, "請登入系統查看案件，信件失敗不影響審核結果。");
+  return getApplication(actor, id);
+}
+
+/** 複審中可調整預約時間；複審人員或管理員。 */
+export async function updateSiteReviewSchedule(
+  actor: Actor,
+  id: string,
+  expectedVersion: number,
+  siteReviewDate: string,
+  siteReviewSlot: SiteReviewSlot,
+) {
+  let scheduledAt: Date;
+  try {
+    scheduledAt = new Date(siteReviewAtFromDateSlot(siteReviewDate, siteReviewSlot));
+  } catch (error) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, error instanceof Error ? error.message : "複審時間格式不正確");
+  }
+  await prisma.$transaction(async (tx) => {
+    const app = await tx.application.findUnique({ where: { id } });
+    if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+    if (app.status !== ApplicationStatus.SECOND_REVIEW) {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "只有複審中可以調整複審時間");
+    }
+    if (actor.role !== UserRole.ADMIN && app.siteReviewerId !== actor.id) {
+      throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有指定的複審人員或管理員可以調整複審時間");
+    }
+    if (app.version !== expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+    const changed = await tx.application.updateMany({
+      where: { id, version: expectedVersion, status: ApplicationStatus.SECOND_REVIEW },
+      data: { siteReviewScheduledAt: scheduledAt, version: { increment: 1 } },
+    });
+    if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+    await tx.auditLog.create({
+      data: {
+        actorId: actor.id,
+        action: "SITE_REVIEW_SCHEDULE_UPDATE",
+        entityType: "Application",
+        entityId: id,
+        requestId: randomUUID(),
+        safeChanges: {
+          siteReviewScheduledAt: scheduledAt.toISOString(),
+          siteReviewDate,
+          siteReviewSlot,
+        },
+      },
+    });
+  });
   return getApplication(actor, id);
 }
 
@@ -783,7 +902,15 @@ export async function listStaffOptions() {
   });
 }
 
-export async function saveSiteCheck(actor: Actor, id: string, expectedVersion: number, requirementKey: string, result: "pass" | "fail") {
+export async function saveSiteCheck(
+  actor: Actor,
+  id: string,
+  expectedVersion: number,
+  requirementKey: string,
+  result: "pass" | "fail",
+  acknowledgerName: string,
+  signatureDataUrl: string,
+) {
   await prisma.$transaction(async (tx) => {
     const app = await tx.application.findUnique({ where: { id }, include: { categoryFormVersion: true } });
     if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
@@ -793,8 +920,19 @@ export async function saveSiteCheck(actor: Actor, id: string, expectedVersion: n
     const requirement = definition.attachmentRequirements.find((item) => item.key === requirementKey);
     if (!requirement || requirement.group === "checklist") throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這個項目不能標通過或沒通過");
     if (app.version !== expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+    const name = acknowledgerName.trim();
+    if (!name) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請填業者簽名姓名");
+    if (!signatureDataUrl.startsWith("data:image/png;base64,")) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請業者完成手寫簽名");
+    }
     const checks = parseSiteChecks(app.siteChecks).filter((item) => item.key !== requirementKey);
-    checks.push({ key: requirementKey, result });
+    checks.push({
+      key: requirementKey,
+      result,
+      acknowledgerName: name,
+      acknowledgedAt: new Date().toISOString(),
+      signatureDataUrl,
+    });
     const changed = await tx.application.updateMany({
       where: { id, version: expectedVersion, status: ApplicationStatus.SECOND_REVIEW },
       data: { siteChecks: checks as Prisma.InputJsonValue, version: { increment: 1 } },

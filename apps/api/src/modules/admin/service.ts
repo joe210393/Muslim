@@ -7,6 +7,7 @@ import {
   UserRole,
   certificationValidity,
   findCertificateTemplateDef,
+  normalizeMuslimTeam,
   pageMeta,
   auditActionsIn,
   auditActionsOutsideSystem,
@@ -146,7 +147,18 @@ export async function listOrganizations(query: string | undefined, page: number,
     prisma.organization.findMany({ where, orderBy: { organizationName: "asc" }, skip: (page - 1) * pageSize, take: pageSize }),
   ]);
   return {
-    items: rows.map((org) => ({ ...org, createdAt: org.createdAt.toISOString(), updatedAt: org.updatedAt.toISOString() })),
+    items: rows.map((org) => ({
+      id: org.id,
+      organizationName: org.organizationName,
+      taxId: org.taxId,
+      contactName: org.contactName,
+      contactPhone: org.contactPhone,
+      contactEmail: org.contactEmail,
+      address: org.address,
+      muslimTeam: normalizeMuslimTeam(org.muslimTeam),
+      createdAt: org.createdAt.toISOString(),
+      updatedAt: org.updatedAt.toISOString(),
+    })),
     meta: pageMeta(page, pageSize, total),
   };
 }
@@ -194,6 +206,7 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
       contactPhone: org.contactPhone,
       contactEmail: org.contactEmail,
       address: org.address,
+      muslimTeam: normalizeMuslimTeam(org.muslimTeam),
       createdAt: org.createdAt.toISOString(),
       updatedAt: org.updatedAt.toISOString(),
     },

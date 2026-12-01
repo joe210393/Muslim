@@ -3,10 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { useServices, useSession } from "../../app/session";
-import { Button, Card, Empty, ErrorText } from "../../components/ui";
+import { Button, Card, DataTable, Empty, ErrorText, Field, PendingNote, SelectInput, TextArea, tableRowClass, NoticeText, type Notice } from "../../components/ui";
 import { ClientError } from "../../services/types";
-import { brand } from "../../content/site-content";
-import { BasicTrainingPanel, CompanyTrainingPanel } from "./TrainingPanels";
+import { authorizedResources, brand } from "../../content/site-content";
+import { BasicTrainingHubPage, BasicTrainingQuizPage, BasicTrainingVideosPage, CompanyTrainingPanel } from "./TrainingPanels";
 
 function taipeiDate(iso: string) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
@@ -19,10 +19,15 @@ function hourText(minutes: number) {
 
 export function TrainingSectionPage() {
   const { section } = useParams();
+  if (section === "basic") return <BasicTrainingHubPage />;
+  if (section === "basic-videos") return <BasicTrainingVideosPage />;
+  if (section === "basic-quiz") return <BasicTrainingQuizPage />;
   if (section === "offline") return <CourseSplit delivery="OFFLINE" />;
   if (section === "quiz") return <CourseQuizPage />;
   if (section === "hours") return <HoursProofPage />;
-  if (section === "materials") return <CourseMaterialsPage />;
+  if (section === "materials") return <MaterialsHubPage />;
+  if (section === "course-materials") return <CourseMaterialsPage />;
+  if (section === "authorized-resources") return <AuthorizedResourcesPage />;
   if (section === "company") return <CompanyTrainingPanel />;
   return <CourseSplit delivery="ONLINE" />;
 }
@@ -40,9 +45,9 @@ function CourseSplit({ delivery }: { delivery: "ONLINE" | "OFFLINE" }) {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">{title}</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">{delivery === "ONLINE" ? "線上" : "線下"}課程 {visible.length} 門。看完以後到線上測驗，通過才計入時數。</p>
+        <p className="mt-1 text-sm text-[var(--muted)]">{delivery === "ONLINE" ? "線上" : "線下"}課程 {visible.length} 門。</p>
       </div>
-      {delivery === "ONLINE" ? <BasicTrainingPanel /> : <p className="text-sm"><Link className="text-[var(--link)]" to="/portal/training/company">需要單獨開班</Link></p>}
+      {delivery === "ONLINE" ? null : <p className="text-sm"><Link className="text-[var(--link)]" to="/portal/training/company">需要單獨開班</Link></p>}
       {courses.isLoading ? <p>載入中…</p> : null}
       {!courses.isLoading && visible.length === 0 ? <Empty title={delivery === "ONLINE" ? "目前沒有線上課程" : "目前沒有線下課程"} body="公開後會出現在這裡。" /> : null}
       {error ? <ErrorText message={error} /> : null}
@@ -56,7 +61,7 @@ function CourseSplit({ delivery }: { delivery: "ONLINE" | "OFFLINE" }) {
                   <p className="font-medium">{course.title}</p>
                   <p className="text-sm text-[var(--muted)]">{courseDeliveryLabels[course.delivery].label} · {hourText(course.durationMinutes)} 小時 · {taipeiDate(course.startsAt)} 至 {taipeiDate(course.endsAt)}</p>
                 </div>
-                {row ? <span className="text-sm">{row.quizPassed ? "測驗已通過" : row.quizReady ? "可以測驗" : "已報名"}</span> : (
+                {row ? <span className="text-sm">已報名</span> : (
                   <Button onClick={async () => {
                     try {
                       await services.enroll(course.id);
@@ -71,7 +76,6 @@ function CourseSplit({ delivery }: { delivery: "ONLINE" | "OFFLINE" }) {
               </div>
               {course.description ? <p className="whitespace-pre-wrap text-sm">{course.description}</p> : null}
               {course.location ? <p className="text-sm">地點：{course.location}</p> : null}
-              {row && !row.quizPassed ? <p className="text-sm">{row.quizBlockedReason || "可以到線上測驗開始作答。"} <Link className="text-[var(--link)]" to="/portal/training/quiz">前往線上測驗</Link></p> : null}
             </Card>
           );
         })}
@@ -83,75 +87,60 @@ function CourseSplit({ delivery }: { delivery: "ONLINE" | "OFFLINE" }) {
 function CourseQuizPage() {
   const services = useServices();
   const client = useQueryClient();
-  const learning = useQuery({ queryKey: ["learning"], queryFn: () => services.learning() });
-  const [quiz, setQuiz] = useState<{ enrollmentId: string; title: string; attemptId: string; passCount: number; questions: Array<{ id: string; prompt: string; options: string[] }> } | null>(null);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
-  const [message, setMessage] = useState<string | null>(null);
+  const rows = useQuery({ queryKey: ["portal-quiz-mail"], queryFn: () => services.listQuizMailInvites() });
+  const [emails, setEmails] = useState("");
+  const [drawCount, setDrawCount] = useState<10 | 20>(10);
+  const [message, setMessage] = useState<Notice>(null);
   const [error, setError] = useState<string | null>(null);
-  const rows = (learning.data ?? []).filter((row) => row.status === "CONFIRMED");
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">線上測驗</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">每一門課看完以後在這裡測驗。通過後，把該課程的時數計入時數證明。題目來自現有題庫。</p>
       </div>
-      {learning.isLoading ? <p>載入中…</p> : null}
-      {!learning.isLoading && rows.length === 0 ? <Empty title="還沒有已報名的課程" body="先到線上學習或實體課程報名。" /> : null}
-      {rows.map((row) => (
-        <Card key={row.id} className="space-y-2">
-          <p className="font-medium">{row.courseTitle}</p>
-          <p className="text-sm text-[var(--muted)]">{courseDeliveryLabels[row.delivery].label} · 通過後計入 {hourText(row.durationMinutes)} 小時</p>
-          {row.quizPassed ? <p className="text-sm text-emerald-800">已通過，{minutesToHourLabel(row.recognizedMinutes)}已計入。<Link className="ml-2 text-[var(--link)]" to="/portal/training/hours">看時數證明</Link></p> : <p className="text-sm">{row.quizBlockedReason || "可以開始測驗。"}</p>}
-          {row.quizReady ? <Button onClick={async () => {
-            try {
-              const session = await services.startCourseQuiz(row.id);
-              setQuiz({ enrollmentId: row.id, title: row.courseTitle, attemptId: session.attemptId, passCount: session.passCount, questions: session.questions });
-              setAnswers({});
-              setError(null);
-              setMessage(null);
-            } catch (reason) {
-              setError(reason instanceof ClientError ? reason.message : "無法開始測驗");
-            }
-          }}>開始測驗</Button> : null}
-        </Card>
-      ))}
-      {quiz ? (
-        <Card className="space-y-4">
-          <h2 className="font-medium">{quiz.title}（答對 {quiz.passCount} 題及格）</h2>
-          {quiz.questions.map((question, index) => (
-            <fieldset key={question.id} className="space-y-1">
-              <legend className="text-sm font-medium">{index + 1}. {question.prompt}</legend>
-              {question.options.map((option, optionIndex) => (
-                <label key={option} className="flex gap-2 text-sm">
-                  <input type="radio" name={question.id} checked={answers[question.id] === optionIndex} onChange={() => setAnswers({ ...answers, [question.id]: optionIndex })} />
-                  {option}
-                </label>
-              ))}
-            </fieldset>
+      <Card className="space-y-3">
+        <Field label="收件 Email（每行一個）" required>
+          <TextArea rows={6} value={emails} onChange={(event) => setEmails(event.target.value)} placeholder={"staff1@company.com\nstaff2@company.com"} />
+        </Field>
+        <Field label="抽題數">
+          <SelectInput value={String(drawCount)} onChange={(event) => setDrawCount(Number(event.target.value) === 20 ? 20 : 10)}>
+            <option value="10">10 題</option>
+            <option value="20">20 題</option>
+          </SelectInput>
+        </Field>
+        <Button onClick={async () => {
+          const list = emails.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
+          if (list.length === 0) {
+            setError("請至少填一個 Email");
+            return;
+          }
+          try {
+            const result = await services.sendQuizMailInvites({ emails: list, drawCount });
+            setError(null);
+            const demo = result.items.find((item) => item.demoInviteUrl)?.demoInviteUrl;
+            setMessage(demo ? `已寄出 ${result.sent} 封（展示連結：${demo}）` : `已寄出 ${result.sent} 封`);
+            setEmails("");
+            await client.invalidateQueries({ queryKey: ["portal-quiz-mail"] });
+          } catch (reason) {
+            setError(reason instanceof ClientError ? reason.message : "寄送失敗");
+          }
+        }}>寄出測驗連結</Button>
+        <NoticeText notice={message} />
+        {error ? <ErrorText message={error} /> : null}
+      </Card>
+      {(rows.data?.length ?? 0) === 0 ? <Empty title="還沒有邀請" body="上方寄出後會出現在這裡。" /> : (
+        <DataTable columns={["Email", "姓名", "題數", "狀態", "結果", "建立時間"]}>
+          {(rows.data ?? []).map((row) => (
+            <tr key={row.id} className={tableRowClass}>
+              <td className="p-3">{row.recipientEmail}</td>
+              <td className="p-3">{row.nameZh || row.nameEn ? `${row.nameZh} / ${row.nameEn}` : "—"}</td>
+              <td className="p-3">{row.drawCount}</td>
+              <td className="p-3">{row.status}</td>
+              <td className="p-3">{row.submittedAt ? (row.passed ? `通過 ${row.correctCount}` : `未過 ${row.correctCount}`) : "—"}</td>
+              <td className="p-3 whitespace-nowrap">{new Date(row.createdAt).toLocaleString("zh-TW")}</td>
+            </tr>
           ))}
-          <Button onClick={async () => {
-            if (quiz.questions.some((question) => answers[question.id] == null)) {
-              setError("請答完全部題目");
-              setMessage(null);
-              return;
-            }
-            try {
-              const result = await services.submitCourseQuiz(quiz.enrollmentId, {
-                attemptId: quiz.attemptId,
-                answers: quiz.questions.map((question) => ({ questionId: question.id, selectedIndex: answers[question.id] ?? -1 })),
-              });
-              setQuiz(null);
-              setMessage(result.passed ? `測驗通過，已計入 ${minutesToHourLabel(result.recognizedMinutes)}。` : `未通過（答對 ${result.correctCount}/${result.drawCount}）。可以再考一次。`);
-              setError(null);
-              await client.invalidateQueries({ queryKey: ["learning"] });
-            } catch (reason) {
-              setError(reason instanceof ClientError ? reason.message : "送出失敗");
-            }
-          }}>送出答案</Button>
-        </Card>
-      ) : null}
-      {message ? <p className="text-sm text-emerald-800">{message}</p> : null}
-      {error ? <ErrorText message={error} /> : null}
+        </DataTable>
+      )}
     </div>
   );
 }
@@ -172,21 +161,21 @@ function HoursProofPage() {
       <div className="flex flex-wrap items-end justify-between gap-3 print:hidden">
         <div>
           <h1 className="text-2xl font-semibold">時數證明</h1>
-          <p className="mt-1 text-sm text-[var(--muted)]">第一段是通過課程的總時數。下面列出每一門通過的內容、課程與時間。</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">學習時數證明。</p>
         </div>
         <Button variant="secondary" onClick={() => window.print()}>列印</Button>
       </div>
       {learning.isLoading ? <p>載入中…</p> : null}
-      {!learning.isLoading && passed.length === 0 ? <Empty title="還沒有可列入的時數" body="課程看完並通過線上測驗後，才會出現在這裡。基礎教育訓練不計入這份時數。" /> : null}
+      {!learning.isLoading && passed.length === 0 ? <Empty title="還沒有可列入的時數" body="獨立考試與時數的銜接之後再做。基礎教育訓練不計入這份時數。" /> : null}
       {passed.length > 0 ? (
         <article className="mx-auto max-w-3xl space-y-8 border border-[var(--line)] bg-white p-8">
           <header className="space-y-3 text-center">
-            <p className="text-sm tracking-widest">{brand.name}</p>
+            <p className="text-sm tracking-widest">{brand.shortName}</p>
             <h2 className="text-2xl font-semibold">學習時數證明</h2>
             <p className="text-xl">{name}</p>
             <p className="text-sm text-[var(--muted)]">{organization.data?.organizationName ?? ""}</p>
           </header>
-          <p className="text-center text-lg leading-8">{name} 於 {brand.name} 完成課程，時數達 {hourText(total)} 小時。</p>
+          <p className="text-center text-lg leading-8">{name} 於 {brand.shortName} 完成課程，時數達 {hourText(total)} 小時。</p>
           <p className="text-center">特頒此證，以資證明</p>
           <p className="text-center text-sm">{today}</p>
           <table className="w-full border-collapse text-sm">
@@ -218,6 +207,45 @@ function HoursRow({ index, row, course }: { index: number; row: LearningRecord; 
   );
 }
 
+function MaterialsHubPage() {
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-2xl font-semibold">資源下載</h1>
+        <p className="mt-1 text-sm text-[var(--muted)]">課程教材與給客戶使用的授權檔案分開存放。</p>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        <Link className="mod-tile" to="/portal/training/course-materials">
+          <span>課程資源下載</span>
+          <span className="text-sm text-[var(--muted)]">基礎課與一般課上課資料</span>
+        </Link>
+        <Link className="mod-tile" to="/portal/training/authorized-resources">
+          <span>授權資源下載</span>
+          <span className="text-sm text-[var(--muted)]">菜單、規範、標章等客戶用檔</span>
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function AuthorizedResourcesPage() {
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-2xl font-semibold">授權資源下載</h1>
+        <p className="mt-1 text-sm text-[var(--muted)]">給客戶使用的授權檔案。正式標章圖檔須確認授權後才會開放。</p>
+      </div>
+      <PendingNote />
+      {authorizedResources.map((item) => (
+        <Card key={item.title} className="flex flex-wrap items-center justify-between gap-3">
+          <p>{item.title}</p>
+          <span className="text-sm text-[var(--muted)]">{item.status}</span>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
 function CourseMaterialsPage() {
   const services = useServices();
   const courses = useQuery({ queryKey: ["courses", "public"], queryFn: () => services.courses("public") });
@@ -243,8 +271,8 @@ function CourseMaterialsPage() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold">資源下載</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">每一門課有自己的上課資料。報名後才能下載。</p>
+        <h1 className="text-2xl font-semibold">課程資源下載</h1>
+        <p className="mt-1 text-sm text-[var(--muted)]">所有課程上課資料集中在這裡。報名後才能下載一般課檔案。</p>
       </div>
       {error ? <ErrorText message={error} /> : null}
       <section className="space-y-2">
@@ -269,7 +297,8 @@ function CourseMaterialsPage() {
         ))}
       </section>
       <section className="space-y-2">
-        <h2 className="font-medium">課程</h2>
+        <h2 className="font-medium">一般課程</h2>
+        {visible.length === 0 ? <Empty title="目前沒有公開課程" body="有課程並上傳上課資料後，會出現在這裡。" /> : null}
         {visible.map((course) => (
           <Card key={course.id} className="flex flex-wrap items-center justify-between gap-3">
             <div>

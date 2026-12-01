@@ -16,5 +16,7 @@ export {
   EditorialKind,
   ContractStatus,
   PaymentStatus,
+  PlanKind,
+  QuizMailPurpose,
   SitePageKind,
 } from "./generated/prisma/enums";

@@ -425,14 +425,7 @@ if (!purgedAll) {
   await purgeApplicationIds(seededCases.map((item) => item.id), "示範案件");
 }
 
-for (const application of data.applications) {
-  if (!application.sourceSystem || !application.sourceRecordKey) continue;
-  const exists = await prisma.application.findUnique({
-    where: { sourceSystem_sourceRecordKey: { sourceSystem: application.sourceSystem, sourceRecordKey: application.sourceRecordKey } },
-  });
-  if (exists) continue;
-  await prisma.application.create({ data: application });
-}
+// 示範案件只清不重建；案件審查測試資料不由種子寫回。
 
 for (const file of data.files) {
   const exists = await prisma.fileObject.findUnique({ where: { id: file.id } });
@@ -471,7 +464,21 @@ for (const course of data.courses) {
   await prisma.course.upsert({
     where: { id: course.id },
     create: course,
-    update: {},
+    update: {
+      title: course.title,
+      description: course.description,
+      delivery: course.delivery,
+      youtubeUrl: course.youtubeUrl,
+      location: course.location,
+      startsAt: course.startsAt,
+      endsAt: course.endsAt,
+      registrationOpensAt: course.registrationOpensAt,
+      registrationClosesAt: course.registrationClosesAt,
+      capacity: course.capacity,
+      durationMinutes: course.durationMinutes,
+      requiredAttendanceMinutes: course.requiredAttendanceMinutes,
+      status: course.status,
+    },
   });
 }
 
@@ -538,6 +545,27 @@ for (const module of data.basicModules) {
 
 for (const question of data.basicQuestions) {
   await prisma.basicTrainingQuestion.upsert({
+    where: { id: question.id },
+    create: {
+      id: question.id,
+      prompt: question.prompt,
+      options: question.options,
+      correctIndex: question.correctIndex,
+      sortOrder: question.sortOrder,
+      isActive: question.isActive,
+    },
+    update: {
+      prompt: question.prompt,
+      options: question.options,
+      correctIndex: question.correctIndex,
+      sortOrder: question.sortOrder,
+      isActive: question.isActive,
+    },
+  });
+}
+
+for (const question of data.courseQuestions) {
+  await prisma.courseQuestion.upsert({
     where: { id: question.id },
     create: {
       id: question.id,

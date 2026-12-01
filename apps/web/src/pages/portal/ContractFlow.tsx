@@ -6,6 +6,7 @@ import { useServices } from "../../app/session";
 import { PartySealOverlays } from "../../components/PartySealOverlays";
 import { Badge, Button, Empty, ErrorText, Modal, PageHeader } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 
 type PortalContractTab = (typeof contractPortalTabs)[number]["id"];
@@ -169,6 +170,7 @@ export function ContractSignPage() {
       setMessage("已上傳蓋章 PDF。");
       await client.invalidateQueries({ queryKey: ["contract", contractId] });
       await client.invalidateQueries({ queryKey: ["contracts", "mine"] });
+      await invalidateWorkspaceDesk(client);
     },
     onError: (error) => setMessage(error instanceof ClientError ? error.message : "上傳失敗"),
   });

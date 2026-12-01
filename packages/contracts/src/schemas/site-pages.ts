@@ -53,8 +53,8 @@ export const sitePageKindLabels: Record<SitePageKind, string> = {
 
 /** 前台頁首固定的頁。還沒存過時，前台與編輯器都用預設版面。 */
 export const SITE_BUILTIN_PAGES = [
-  { slug: "home", path: "/", name: "首頁" },
-  { slug: "verification", path: "/verification", name: "七類驗證" },
+  { slug: "home", path: "/", name: "一頁式主頁" },
+  { slug: "verification", path: "/verification", name: "驗證介紹" },
   { slug: "places", path: "/places", name: "風景" },
   { slug: "dining", path: "/dining", name: "用餐" },
   { slug: "stay", path: "/stay", name: "旅宿與禮拜" },

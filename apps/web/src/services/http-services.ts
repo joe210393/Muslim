@@ -112,6 +112,18 @@ export function createHttpServices(): Services {
     async updateOrganization(patch) {
       return (await request("PATCH", "/organizations/me", patch)).data as Awaited<ReturnType<Services["organization"]>>;
     },
+    async organizationDocuments() {
+      return (await request("GET", "/organizations/me/documents")).data as Awaited<ReturnType<Services["organizationDocuments"]>>;
+    },
+    async uploadOrganizationDocument(label, file) {
+      const form = new FormData();
+      form.append("label", label);
+      form.append("file", file);
+      return (await request("POST", "/organizations/me/documents", form)).data as Awaited<ReturnType<Services["uploadOrganizationDocument"]>>;
+    },
+    async deleteOrganizationDocument(documentId) {
+      await request("DELETE", `/organizations/me/documents/${documentId}`);
+    },
     async categories() {
       return (await request("GET", "/application-categories")).data as Awaited<ReturnType<Services["categories"]>>;
     },
@@ -163,6 +175,9 @@ export function createHttpServices(): Services {
     },
     async saveSiteCheck(id, input) {
       return (await request("PUT", `/admin/applications/${id}/site-checks`, input)).data as Awaited<ReturnType<Services["application"]>>;
+    },
+    async updateSiteReviewSchedule(id, input) {
+      return (await request("PUT", `/admin/applications/${id}/site-review-schedule`, input)).data as Awaited<ReturnType<Services["application"]>>;
     },
     async uploadSitePhoto(applicationId, requirementKey, file) {
       const form = new FormData();
@@ -254,6 +269,42 @@ export function createHttpServices(): Services {
     async submitCourseQuiz(enrollmentId, input) {
       return (await request("POST", `/training/enrollments/${enrollmentId}/quiz`, input)).data as Awaited<ReturnType<Services["submitCourseQuiz"]>>;
     },
+    async sendCourseQuizInvite(enrollmentId, input) {
+      return (await request("POST", `/admin/enrollments/${enrollmentId}/quiz-invite`, input)).data as Awaited<ReturnType<Services["sendCourseQuizInvite"]>>;
+    },
+    async redeemCourseQuizInvite(token) {
+      return (await request("POST", "/training/quiz-invites/redeem", { token })).data as Awaited<ReturnType<Services["redeemCourseQuizInvite"]>>;
+    },
+    async listQuizMailInvites() {
+      return (await request("GET", "/training/quiz-mail")).data as Awaited<ReturnType<Services["listQuizMailInvites"]>>;
+    },
+    async sendQuizMailInvites(input) {
+      return (await request("POST", "/training/quiz-mail", input)).data as Awaited<ReturnType<Services["sendQuizMailInvites"]>>;
+    },
+    async quizMailPreview(token) {
+      return (await request("GET", `/public/quiz-mail/${encodeURIComponent(token)}`)).data as Awaited<ReturnType<Services["quizMailPreview"]>>;
+    },
+    async quizMailEnter(token, input) {
+      return (await request("POST", `/public/quiz-mail/${encodeURIComponent(token)}/enter`, input)).data as Awaited<ReturnType<Services["quizMailEnter"]>>;
+    },
+    async quizMailStart(token, input) {
+      return (await request("POST", `/public/quiz-mail/${encodeURIComponent(token)}/start`, input)).data as Awaited<ReturnType<Services["quizMailStart"]>>;
+    },
+    async quizMailSubmit(token, input) {
+      return (await request("POST", `/public/quiz-mail/${encodeURIComponent(token)}/submit`, input)).data as Awaited<ReturnType<Services["quizMailSubmit"]>>;
+    },
+    async trainingPaymentDesk() {
+      return (await request("GET", "/admin/training/payments")).data as Awaited<ReturnType<Services["trainingPaymentDesk"]>>;
+    },
+    async createTrainingPlan(input) {
+      return (await request("POST", "/admin/training/plans", input)).data as Awaited<ReturnType<Services["createTrainingPlan"]>>;
+    },
+    async issueTrainingPayment(input) {
+      return (await request("POST", "/admin/training/payments/issue", input)).data as Awaited<ReturnType<Services["issueTrainingPayment"]>>;
+    },
+    async confirmTrainingReconciliation(input) {
+      return (await request("POST", "/admin/training/payments/reconcile", input)).data as Awaited<ReturnType<Services["confirmTrainingReconciliation"]>>;
+    },
     async downloadCourseMaterial(courseId) {
       const result = await request("GET", `/courses/${courseId}/material`);
       return { blob: result.data as Blob, name: "course-material" };
@@ -278,6 +329,12 @@ export function createHttpServices(): Services {
     },
     async saveTrainingPolicy(input) {
       return (await request("PUT", "/admin/training/policy", input)).data as Awaited<ReturnType<Services["saveTrainingPolicy"]>>;
+    },
+    async saveBasicTrainingPolicy(input) {
+      return (await request("PUT", "/admin/training/basic-policy", input)).data as Awaited<ReturnType<Services["saveBasicTrainingPolicy"]>>;
+    },
+    async saveCourseTrainingPolicy(input) {
+      return (await request("PUT", "/admin/training/course-policy", input)).data as Awaited<ReturnType<Services["saveCourseTrainingPolicy"]>>;
     },
     async adminBasicModules() {
       return (await request("GET", "/admin/training/basic-modules")).data as Awaited<ReturnType<Services["adminBasicModules"]>>;
@@ -310,6 +367,26 @@ export function createHttpServices(): Services {
       const form = new FormData();
       form.append("file", file);
       return (await request("POST", "/admin/training/question-bank/upload", form)).data as Awaited<ReturnType<Services["uploadQuestionBank"]>>;
+    },
+    async adminCourseQuestionBank() {
+      return (await request("GET", "/admin/training/course-question-bank")).data as Awaited<ReturnType<Services["adminCourseQuestionBank"]>>;
+    },
+    async replaceCourseQuestionBank(input) {
+      return (await request("PUT", "/admin/training/course-question-bank", input)).data as Awaited<ReturnType<Services["replaceCourseQuestionBank"]>>;
+    },
+    async saveCourseQuestion(input, id) {
+      const result = id
+        ? await request("PUT", `/admin/training/course-question-bank/questions/${id}`, input)
+        : await request("POST", "/admin/training/course-question-bank/questions", input);
+      return result.data as Awaited<ReturnType<Services["saveCourseQuestion"]>>;
+    },
+    async deleteCourseQuestion(id) {
+      return (await request("DELETE", `/admin/training/course-question-bank/questions/${id}`)).data as Awaited<ReturnType<Services["deleteCourseQuestion"]>>;
+    },
+    async uploadCourseQuestionBank(file) {
+      const form = new FormData();
+      form.append("file", file);
+      return (await request("POST", "/admin/training/course-question-bank/upload", form)).data as Awaited<ReturnType<Services["uploadCourseQuestionBank"]>>;
     },
     async myCompanyTrainingRequests() {
       return (await request("GET", "/training/company-requests")).data as Awaited<ReturnType<Services["myCompanyTrainingRequests"]>>;

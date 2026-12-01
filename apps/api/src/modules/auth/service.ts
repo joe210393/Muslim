@@ -15,7 +15,7 @@ import { prisma } from "@mf/db/server";
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import type { Response } from "express";
-import type { Env } from "../../config/env";
+import { publicSiteBaseUrl, type Env } from "../../config/env";
 import { ApiError } from "../../lib/errors";
 import { rateLimit, type SessionActor } from "../../middleware/auth";
 import { deliverNotification } from "../notifications/mailer";
@@ -154,7 +154,7 @@ export async function forgotPassword(env: Env, input: ForgotPasswordRequest, ip:
       status: "PENDING",
     },
   });
-  const resetUrl = `${env.APP_BASE_URL}/reset-password?token=${token}`;
+  const resetUrl = `${publicSiteBaseUrl(env)}/reset-password?token=${token}`;
   await deliverNotification(env, job.id, `請用這個連結重設密碼，30 分鐘內有效：\n${resetUrl}`);
   return { message };
 }

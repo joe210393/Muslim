@@ -5,8 +5,12 @@ import { youtubeVideoId } from "../domain/platform-defaults";
 export const trainingPolicySchema = z.object({
   id: z.string().uuid(),
   requireBasicBeforeApply: z.boolean(),
+  /** 基礎課測驗 */
   quizDrawCount: z.number().int(),
   quizPassCount: z.number().int(),
+  /** 一般課測驗（與基礎課分開） */
+  courseQuizDrawCount: z.number().int(),
+  courseQuizPassCount: z.number().int(),
   privateRequestMinHeadcount: z.number().int(),
   version: z.number().int(),
   updatedAt: z.string().datetime(),
@@ -16,7 +20,24 @@ export const trainingPolicyWriteSchema = z.object({
   requireBasicBeforeApply: z.boolean(),
   quizDrawCount: z.number().int().min(1).max(100),
   quizPassCount: z.number().int().min(1).max(100),
+  courseQuizDrawCount: z.number().int().min(1).max(100),
+  courseQuizPassCount: z.number().int().min(1).max(100),
   privateRequestMinHeadcount: z.number().int().positive(),
+  expectedVersion: z.number().int(),
+});
+
+/** 只改基礎課門檻；其餘欄位由伺服器沿用現值。 */
+export const basicTrainingPolicyWriteSchema = z.object({
+  requireBasicBeforeApply: z.boolean(),
+  quizDrawCount: z.number().int().min(1).max(100),
+  quizPassCount: z.number().int().min(1).max(100),
+  expectedVersion: z.number().int(),
+});
+
+/** 只改一般課測驗門檻。 */
+export const courseTrainingPolicyWriteSchema = z.object({
+  courseQuizDrawCount: z.number().int().min(1).max(100),
+  courseQuizPassCount: z.number().int().min(1).max(100),
   expectedVersion: z.number().int(),
 });
 

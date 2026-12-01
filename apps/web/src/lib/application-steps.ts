@@ -18,6 +18,30 @@ export function issueAnchorId(path: string) {
   return `apply-${path.replace(/[^A-Za-z0-9_-]/g, "-")}`;
 }
 
+const FIXED_REVIEW_PATHS = new Set([
+  "category",
+  "categoryId",
+  "organizationName",
+  "taxId",
+  "contactName",
+  "contactPhone",
+  "contactEmail",
+  "organizationAddress",
+  "siteName",
+  "siteAddress",
+  "applicationDescription",
+  "declarationAccepted",
+]);
+
+/** 審查 fieldReviews.key → 表單錨點 path（供補件清單點擊跳轉）。 */
+export function pathForReviewKey(key: string): string {
+  if (key.startsWith("attachment:")) return `attachments.${key.slice("attachment:".length)}`;
+  if (key.startsWith("attachments.") || key.startsWith("formData.")) return key;
+  if (key === "category") return "categoryId";
+  if (FIXED_REVIEW_PATHS.has(key)) return key;
+  return `formData.${key}`;
+}
+
 export function stepForIssuePath(path: string): number {
   if (path === "category" || path === "categoryId") return 0;
   if (
@@ -29,7 +53,7 @@ export function stepForIssuePath(path: string): number {
     || path === "organizationAddress"
   ) return 1;
   if (path.startsWith("formData.") || path === "siteName" || path === "siteAddress" || path === "applicationDescription") return 2;
-  if (path.startsWith("attachments.")) return 3;
+  if (path.startsWith("attachments.") || path.startsWith("attachment:")) return 3;
   if (path === "declarationAccepted") return 5;
   return 5;
 }

@@ -221,7 +221,7 @@ describe("學習紀錄", () => {
     ).toBe(false);
   });
 
-  it("線上課程要看完影片時間的三分之二才算通過", () => {
+  it("線上觀看進度仍可標記內容完成，但不再擋測驗（信任制）", () => {
     expect(
       buildLearningRecord({
         enrollmentStatus: EnrollmentStatus.CONFIRMED,
@@ -244,6 +244,18 @@ describe("學習紀錄", () => {
         videoDurationSeconds: 60,
       }).completion,
     ).toBe("COMPLETED");
+    const readyWithoutWatch = courseQuizState({
+      enrollmentStatus: EnrollmentStatus.CONFIRMED,
+      attendanceStatus: AttendanceStatus.NOT_RECORDED,
+      delivery: "ONLINE",
+      watchedSeconds: 0,
+      videoDurationSeconds: 60,
+      endsAtIso: "2099-01-01T00:00:00.000Z",
+      nowIso: "2026-12-01T00:00:00.000Z",
+      quizPassedAt: null,
+      recognizedMinutes: 0,
+    });
+    expect(readyWithoutWatch.quizReady).toBe(true);
   });
 
   it("觀看進度不能一次跳到影片結尾", () => {
@@ -322,11 +334,11 @@ describe("基礎教育訓練與專班", () => {
     const csv = parseQuestionBankUpload("題目,選項,正解\n示範題,甲|乙|丙,1");
     expect(csv.error).toBeUndefined();
     expect(csv.rows[0]?.correctIndex).toBe(1);
-    expect(validateTrainingPolicy({ requireBasicBeforeApply: true, quizDrawCount: 5, quizPassCount: 6, privateRequestMinHeadcount: 20 }).some((issue) => issue.path === "quizPassCount")).toBe(true);
+    expect(validateTrainingPolicy({ requireBasicBeforeApply: true, quizDrawCount: 5, quizPassCount: 6, courseQuizDrawCount: 5, courseQuizPassCount: 4, privateRequestMinHeadcount: 20 }).some((issue) => issue.path === "quizPassCount")).toBe(true);
   });
 
   it("專班人數與政策驗證", () => {
-    expect(validateTrainingPolicy({ requireBasicBeforeApply: true, quizDrawCount: 5, quizPassCount: 4, privateRequestMinHeadcount: 20 })).toEqual([]);
+    expect(validateTrainingPolicy({ requireBasicBeforeApply: true, quizDrawCount: 5, quizPassCount: 4, courseQuizDrawCount: 5, courseQuizPassCount: 4, privateRequestMinHeadcount: 20 })).toEqual([]);
     expect(validateCompanyTrainingRequest({
       headcount: 19,
       minHeadcount: 20,

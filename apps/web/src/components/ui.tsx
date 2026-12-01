@@ -3,7 +3,6 @@ import { forwardRef, useEffect, useState, type ButtonHTMLAttributes, type InputH
 import { Link } from "react-router";
 import { toneClass } from "../lib/format";
 import { youtubeVideoId, type StatusTone } from "@mf/contracts";
-import { contentStatus } from "../content/site-content";
 
 export function cx(...values: Array<string | false | undefined>) {
   return clsx(values);
@@ -299,9 +298,8 @@ export function PageMedia({ imageUrl, youtubeUrl }: { imageUrl?: string | null; 
 
 export function PendingNote() {
   return (
-    <p className="rounded-md border border-[var(--line)] bg-[var(--surface)] px-4 py-3 text-sm leading-6 text-[var(--ink)]">
-      <strong className="font-medium">{contentStatus.label}。</strong>
-      {contentStatus.note}
+    <p className="rounded-md border border-[var(--line)] bg-[var(--surface)] px-4 py-3 text-sm leading-6 text-[var(--muted)]">
+      這一段的正式規則或檔案尚未核定，目前先保留操作入口。
     </p>
   );
 }

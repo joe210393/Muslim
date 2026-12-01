@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { useServices } from "../../app/session";
 import { authorizedResources, renewalRules } from "../../content/site-content";
 import { Badge, Button, Card, Empty, PageHeader, PendingNote } from "../../components/ui";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 
 export function SupplementPage() {
@@ -90,6 +91,7 @@ export function RenewalPage() {
       }
       await client.invalidateQueries({ queryKey: ["contracts", "mine"] });
       await client.invalidateQueries({ queryKey: ["applications"] });
+      await invalidateWorkspaceDesk(client);
     } catch (error) {
       setMessage(error instanceof ClientError ? error.message : "登記失敗");
     }

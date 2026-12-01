@@ -7,6 +7,7 @@ const paymentUrl = z
   .refine((value) => value === "" || /^https?:\/\//.test(value), "付款連結須為 http 或 https 網址");
 
 export const paymentStatusSchema = z.enum(["QUOTED", "PENDING", "PAID_PENDING", "PAID", "VOID"]);
+export const planKindSchema = z.enum(["VERIFICATION", "TRAINING"]);
 
 export const servicePlanImageSchema = z.object({
   id: z.string().uuid(),
@@ -29,8 +30,15 @@ export const servicePlanWriteSchema = z.object({
   description: z.string().trim().max(4000).default(""),
   paymentUrl: paymentUrl.default(""),
   isActive: z.boolean().default(true),
+  kind: planKindSchema.default("VERIFICATION"),
   /** 空陣列＝全體可見；有值＝僅這些使用者可見。 */
   visibleUserIds: z.array(z.string().uuid()).default([]),
+});
+
+export const issueTrainingPaymentSchema = z.object({
+  organizationId: z.string().uuid(),
+  planId: z.string().uuid(),
+  note: z.string().trim().max(200).default(""),
 });
 
 export const servicePlanUpdateSchema = servicePlanWriteSchema.extend({
@@ -50,6 +58,8 @@ export const selectPlanSchema = z.object({
 export const paymentActionSchema = z.object({
   paymentId: z.string().uuid(),
   expectedStatus: paymentStatusSchema.optional(),
+  /** 核帳時選填的匯款備註。 */
+  note: z.string().trim().max(200).optional(),
 });
 
 /** 管理員對報價與單據的處理。APPROVE_QUOTE 產生匯款單；REJECT_QUOTE／VOID 改未成立；RETURN_RECEIPT 退回重傳。 */
@@ -76,6 +86,7 @@ export const servicePlanSchema = z.object({
   description: z.string(),
   paymentUrl: z.string(),
   isActive: z.boolean(),
+  kind: planKindSchema,
   version: z.number().int(),
   updatedAt: z.string().datetime(),
   images: z.array(servicePlanImageSchema).default([]),
@@ -92,6 +103,7 @@ export const paymentItemSchema = z.object({
   planName: z.string(),
   amount: z.number().int(),
   status: paymentStatusSchema,
+  kind: planKindSchema,
   paymentMethod: z.string(),
   paidAt: z.string().datetime().nullable(),
   quoteConfirmedAt: z.string().datetime().nullable(),
@@ -159,4 +171,5 @@ export type PaymentDesk = z.infer<typeof paymentDeskSchema>;
 export type MyPayments = z.infer<typeof myPaymentsSchema>;
 export type PaymentReview = z.input<typeof paymentReviewSchema>;
 export type PaymentDecision = z.infer<typeof paymentDecisionSchema>;
+export type PlanKindValue = z.infer<typeof planKindSchema>;
 export type RemittanceInfo = z.infer<typeof remittanceInfoSchema>;

@@ -80,5 +80,6 @@ function subjectFor(type: string): string {
   if (type === "MANUAL") return "通知";
   if (type === "RENEWAL") return "驗證合約即將到期";
   if (type === "CASE_PROGRESS") return "驗證申請有新進度";
+  if (type === "QUIZ_INVITE") return "教育訓練測驗連結";
   return "已收到驗證申請";
 }

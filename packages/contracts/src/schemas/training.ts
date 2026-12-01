@@ -86,6 +86,39 @@ export const watchProgressSchema = z.object({
   watchedSeconds: z.number().int().nonnegative(),
 });
 
+export const courseQuizInviteDrawCountSchema = z.union([z.literal(10), z.literal(20)]);
+
+export const courseQuizInviteSendSchema = z.object({
+  drawCount: courseQuizInviteDrawCountSchema,
+});
+
+export const courseQuizInviteRedeemSchema = z.object({
+  token: z.string().min(20).max(200),
+});
+
+export const quizMailInviteSendSchema = z.object({
+  emails: z.array(z.string().trim().email().max(320)).min(1).max(100),
+  drawCount: courseQuizInviteDrawCountSchema,
+});
+
+export const quizMailEnterSchema = z.object({
+  email: z.string().trim().email().max(320),
+});
+
+export const quizMailStartSchema = z.object({
+  email: z.string().trim().email().max(320),
+  nameZh: z.string().trim().min(1, "請填中文姓名").max(100),
+  nameEn: z.string().trim().min(1, "請填英文姓名").max(100),
+});
+
+export const quizMailSubmitSchema = z.object({
+  email: z.string().trim().email().max(320),
+  answers: z.array(z.object({
+    questionId: z.string().uuid(),
+    selectedIndex: z.number().int().min(0),
+  })).min(1),
+});
+
 export const attendancePatchSchema = z.object({
   expectedVersion: z.number().int(),
   attendanceStatus: attendanceStatusSchema,

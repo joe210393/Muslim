@@ -1,6 +1,33 @@
-import { CONTRACT_CHECKBOX_GROUPS, CONTRACT_RENEWAL_WINDOW_DAYS, DEFAULT_CONTRACT_BODY, DEFAULT_CONTRACT_TITLE, REPORT_SOURCES, STAFF_FEATURES, applicationStatusLabels, attachmentIsVisible, contractAdminTabs, contractStatusLabels, daysUntilContractExpiry, ensureContractHtml, isContractRenewalDue, reportFieldId, reportFieldsFor, sourceLabel, suggestedContractChecksForCategory, type ApplicationDetail, type ContractStatus, type ReportPreview, type ReportSource, type SavedReport } from "@mf/contracts";
+import {
+  CONTRACT_CHECKBOX_GROUPS,
+  CONTRACT_RENEWAL_WINDOW_DAYS,
+  DEFAULT_CONTRACT_BODY,
+  DEFAULT_CONTRACT_TITLE,
+  REPORT_SOURCES,
+  STAFF_FEATURES,
+  applicationStatusLabels,
+  attachmentIsVisible,
+  contractAdminTabs,
+  contractStatusLabels,
+  daysUntilContractExpiry,
+  ensureContractHtml,
+  formatSiteReviewSchedule,
+  formatTwd,
+  isContractRenewalDue,
+  reportFieldId,
+  siteCheckAcknowledged,
+  siteReviewDateSlotFromAt,
+  type SiteReviewSlot,
+  reportFieldsFor,
+  sourceLabel,
+  type ApplicationDetail,
+  type ContractStatus,
+  type ReportPreview,
+  type ReportSource,
+  type SavedReport,
+} from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { caseFactRows } from "./ApplicationReview";
 import { CaseFacts, CaseLayout, type CaseJump } from "./CaseLayout";
@@ -8,12 +35,15 @@ import { useServices, useSession } from "../../app/session";
 import { AttachmentImages } from "../../components/AttachmentImages";
 import { OrgLink } from "../../components/OrgLink";
 import { ContractRichEditor } from "../../components/ContractRichEditor";
+import { ReceiptPreview } from "../../components/ReceiptPreview";
+import { SignaturePad } from "../../components/SignaturePad";
 import { standardReports } from "../../content/site-content";
 import { ApplicationPreview, FileChooser, OpenPdfButton } from "../portal/PortalPages";
 import { ContractBodyViewWithSeals, ContractPdfViewer, formatSignedDate } from "../portal/ContractFlow";
 import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Modal, PasswordInput, SectionHeader, SectionNav, SelectInput, StatCard, TextArea, TextInput, confirmDelete, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
 import { ClientError, type ContractTemplateItem, type Services } from "../../services/types";
 import { formatTaipei } from "../../lib/format";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 
 export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, extraMain, extraJumps = [] }: { item: ApplicationDetail; onChanged: () => Promise<void>; onFlash?: (message: string) => void; embedded?: boolean; extraMain?: ReactNode; extraJumps?: CaseJump[] }) {
   const services = useServices();
@@ -22,16 +52,87 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const [openNote, setOpenNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<Notice>(null);
+  const [pendingCheck, setPendingCheck] = useState<{ key: string; label: string; result: "pass" | "fail" } | null>(null);
+  const [acknowledgerName, setAcknowledgerName] = useState("");
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
+  const [signingBusy, setSigningBusy] = useState(false);
+  const initialSchedule = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
+  const [scheduleDate, setScheduleDate] = useState(initialSchedule?.date ?? "");
+  const [scheduleSlot, setScheduleSlot] = useState<SiteReviewSlot | "">(initialSchedule?.slot ?? "");
+  const [scheduleBusy, setScheduleBusy] = useState(false);
   const canAct = session.user?.role === "ADMIN" || item.siteReviewerId === session.user?.id;
   const canReject = session.user?.role === "ADMIN";
   const applicationFiles = item.definition.attachmentRequirements.filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, item.formData));
-  async function mark(requirementKey: string, result: "pass" | "fail") {
+  useEffect(() => {
+    const next = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
+    setScheduleDate(next?.date ?? "");
+    setScheduleSlot(next?.slot ?? "");
+  }, [item.id, item.version, item.siteReviewScheduledAt]);
+  async function saveSchedule() {
+    if (!scheduleDate.trim()) {
+      setError("請選擇複審日期");
+      return;
+    }
+    if (!scheduleSlot) {
+      setError("請選擇上午或下午");
+      return;
+    }
+    setScheduleBusy(true);
     try {
-      await services.saveSiteCheck(item.id, { expectedVersion: item.version, requirementKey, result });
+      await services.updateSiteReviewSchedule(item.id, {
+        expectedVersion: item.version,
+        siteReviewDate: scheduleDate,
+        siteReviewSlot: scheduleSlot,
+      });
       setError(null);
+      setMessage("已更新複審時間");
+      await onChanged();
+    } catch (reason) {
+      setError(reason instanceof ClientError ? reason.message : "無法更新複審時間");
+    } finally {
+      setScheduleBusy(false);
+    }
+  }
+  function openSign(requirementKey: string, label: string, result: "pass" | "fail") {
+    setPendingCheck({ key: requirementKey, label, result });
+    setAcknowledgerName(item.organizationName || "");
+    setSignatureDataUrl(null);
+    setError(null);
+  }
+  function closeSign() {
+    if (signingBusy) return;
+    setPendingCheck(null);
+    setSignatureDataUrl(null);
+  }
+  async function confirmSign() {
+    if (!pendingCheck) return;
+    const name = acknowledgerName.trim();
+    if (!name) {
+      setError("請填業者簽名姓名");
+      return;
+    }
+    if (!signatureDataUrl) {
+      setError("請業者完成手寫簽名");
+      return;
+    }
+    setSigningBusy(true);
+    try {
+      await services.saveSiteCheck(item.id, {
+        expectedVersion: item.version,
+        requirementKey: pendingCheck.key,
+        result: pendingCheck.result,
+        acknowledgerName: name,
+        signatureDataUrl,
+      });
+      setPendingCheck(null);
+      setSignatureDataUrl(null);
+      setError(null);
+      setMessage(pendingCheck.result === "pass" ? "已登錄通過，業者已簽名告知" : "已登錄沒通過，業者已簽名告知");
       await onChanged();
     } catch (reason) {
       setError(reason instanceof ClientError ? reason.message : "沒有登錄現場結果");
+    } finally {
+      setSigningBusy(false);
     }
   }
   async function addPhoto(requirementKey: string, files: File[]) {
@@ -50,9 +151,16 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
     let internalNote: string | undefined;
     let fieldReviews = item.fieldReviews;
     if (action === "REQUEST_SUPPLEMENT") {
-      const failed = applicationFiles.filter((requirement) => item.siteChecks.find((check) => check.key === requirement.key)?.result === "fail");
+      const failed = applicationFiles.filter((requirement) => {
+        const check = item.siteChecks.find((row) => row.key === requirement.key);
+        return check?.result === "fail";
+      });
       if (failed.length === 0) {
         setError("請先把沒通過的附件標出來");
+        return;
+      }
+      if (failed.some((requirement) => !siteCheckAcknowledged(item.siteChecks.find((row) => row.key === requirement.key)))) {
+        setError("沒通過的項目都要請業者簽名，表示已告知結果");
         return;
       }
       if (!written) {
@@ -68,6 +176,14 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       }
       publicComment = written;
     } else {
+      const incomplete = applicationFiles.filter((requirement) => {
+        const check = item.siteChecks.find((row) => row.key === requirement.key);
+        return !check || check.result !== "pass" || !siteCheckAcknowledged(check);
+      });
+      if (incomplete.length > 0) {
+        setError("複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
+        return;
+      }
       internalNote = written || "現場複審完成";
     }
     try {
@@ -102,26 +218,45 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
           }
         />
       )}
-      <p className="text-sm text-[var(--muted)]">現場複審人員：{item.siteReviewerName ?? "未指定"}。下面是初審通過的同一份線上預覽。通過後進入待核定。</p>
+      <p className="text-sm text-[var(--muted)]">
+        現場複審人員：{item.siteReviewerName ?? "未指定"}
+        {item.siteReviewScheduledAt ? ` · 預約 ${formatSiteReviewSchedule(item.siteReviewScheduledAt)}` : ""}
+        。下面是初審通過的同一份線上預覽。通過後進入待核定。
+      </p>
       {!canAct ? <p className="text-sm">這件已指定給 {item.siteReviewerName ?? "複審人員"}。你可以查看，不能改現場結果。</p> : null}
       <section id="site-preview" className="scroll-mt-4"><ApplicationPreview item={item} categoryName={item.categoryName} /></section>
       <Card id="site-checks" className="space-y-4">
         <h2 className="text-lg font-semibold">附件檢查</h2>
-        <p className="text-sm text-[var(--muted)]">核對業者送件附件。可以只按通過；有需要再拍現場存證，不取代業者原照。</p>
+        <p className="text-sm text-[var(--muted)]">核對業者送件附件。標通過或沒通過時，都要請業者簽名表示已告知。有需要再拍現場存證，不取代業者原照。</p>
         {applicationFiles.length === 0 ? <p className="text-sm text-[var(--muted)]">這件沒有可見的送件附件項目。</p> : null}
         {applicationFiles.map((requirement) => {
           const files = item.attachments.filter((file) => file.requirementKey === requirement.key && !file.capturedOnSite);
           const taken = item.attachments.filter((file) => file.requirementKey === requirement.key && file.capturedOnSite);
-          const current = item.siteChecks.find((check) => check.key === requirement.key)?.result;
+          const check = item.siteChecks.find((row) => row.key === requirement.key);
+          const current = check?.result;
+          const acknowledged = siteCheckAcknowledged(check);
           return (
             <div key={requirement.key} className="space-y-2 border-t border-[var(--line)] pt-3">
               <p className="text-sm">{requirement.label}{files.length === 0 ? "：尚未上傳" : ""}</p>
               {files.filter((file) => file.mimeType === "application/pdf").map((file) => <OpenPdfButton key={file.id} fileId={file.fileId} name={file.originalName} />)}
               <AttachmentImages files={files} />
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant={current === "pass" ? "primary" : "secondary"} aria-pressed={current === "pass"} disabled={!canAct} onClick={() => void mark(requirement.key, "pass")}>通過</Button>
-                <Button type="button" variant={current === "fail" ? "danger" : "secondary"} aria-pressed={current === "fail"} disabled={!canAct} onClick={() => void mark(requirement.key, "fail")}>沒通過</Button>
+                <Button type="button" variant={current === "pass" ? "primary" : "secondary"} aria-pressed={current === "pass"} disabled={!canAct} onClick={() => openSign(requirement.key, requirement.label, "pass")}>通過</Button>
+                <Button type="button" variant={current === "fail" ? "danger" : "secondary"} aria-pressed={current === "fail"} disabled={!canAct} onClick={() => openSign(requirement.key, requirement.label, "fail")}>沒通過</Button>
               </div>
+              {check ? (
+                <div className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
+                  <p className="text-sm">
+                    結果：{current === "pass" ? "通過" : "沒通過"}
+                    {acknowledged ? ` · 已告知簽名（${check.acknowledgerName}）` : " · 尚未簽名告知"}
+                  </p>
+                  {check.signatureDataUrl ? (
+                    <img src={check.signatureDataUrl} alt={`${requirement.label}業者簽名`} className="max-h-24 rounded border border-[var(--line)] bg-white" />
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-sm text-[var(--muted)]">尚未登錄結果。點通過或沒通過後，請業者簽名。</p>
+              )}
               <p className="text-sm text-[var(--muted)]">現場拍攝（可選）</p>
               {taken.length === 0 ? <p className="text-sm">尚未拍攝</p> : <AttachmentImages files={taken} />}
               {canAct ? <FileChooser label="上傳現場拍攝" accept="image/jpeg,image/png" multiple ariaLabel={`${requirement.label}現場拍攝`} onFiles={(files) => addPhoto(requirement.key, files)} /> : null}
@@ -129,12 +264,50 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
           );
         })}
       </Card>
+      {pendingCheck ? (
+        <Modal title={`${pendingCheck.result === "pass" ? "通過" : "沒通過"}：請業者簽名告知`} onClose={closeSign} wide>
+          <div className="space-y-3">
+            <p className="text-sm text-[var(--muted)]">項目：{pendingCheck.label}。無論通過或沒通過，都要請業者簽名，表示已被告知此項檢查結果。平板、手機可用手指或觸控筆直接簽。</p>
+            <Field label="簽名人姓名">
+              <TextInput value={acknowledgerName} onChange={(event) => setAcknowledgerName(event.target.value)} placeholder="業者現場負責人姓名" autoComplete="name" />
+            </Field>
+            <Field label="手寫簽名" group>
+              <SignaturePad onChange={setSignatureDataUrl} height={260} />
+            </Field>
+            {error ? <ErrorText message={error} /> : null}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="secondary" disabled={signingBusy} onClick={closeSign}>取消</Button>
+              <Button type="button" disabled={signingBusy} onClick={() => void confirmSign()}>
+                {signingBusy ? "儲存中…" : "確認並儲存"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
       {embedded ? extraMain : null}
     </>
   );
   const panel = (
     <>
       {embedded ? <CaseFacts rows={caseFactRows(item)} /> : null}
+      {canAct ? (
+        <Card className="space-y-3 p-4">
+          <h2 className="text-base font-semibold">複審時間</h2>
+          <Field label="複審日期" hint="可再調整。">
+            <TextInput type="date" value={scheduleDate} onChange={(event) => setScheduleDate(event.target.value)} />
+          </Field>
+          <Field label="時段">
+            <SelectInput value={scheduleSlot} onChange={(event) => setScheduleSlot(event.target.value as SiteReviewSlot | "")}>
+              <option value="">選擇上午或下午</option>
+              <option value="MORNING">上午</option>
+              <option value="AFTERNOON">下午</option>
+            </SelectInput>
+          </Field>
+          <Button className="w-full" variant="secondary" disabled={scheduleBusy} onClick={() => void saveSchedule()}>
+            {scheduleBusy ? "儲存中…" : "更新複審時間"}
+          </Button>
+        </Card>
+      ) : null}
       {canAct ? (
         <Card className="space-y-3 p-4">
           <h2 className="text-base font-semibold">複審動作</h2>
@@ -441,6 +614,7 @@ export function IssuedContractDetailPage() {
                     await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
                     await client.invalidateQueries({ queryKey: ["admin-contracts"] });
                     await client.invalidateQueries({ queryKey: ["issuable-organizations"] });
+                    await invalidateWorkspaceDesk(client);
                     setEditing(false);
                     setParams({}, { replace: true });
                     setNotice("已收回。可以到發送合約再發一份。");
@@ -549,6 +723,7 @@ function ContractReviseForm({
           });
           await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
           await client.invalidateQueries({ queryKey: ["admin-contracts"] });
+          await invalidateWorkspaceDesk(client);
           onSaved("已更新這份合約。業者下次看到的是修改後的內容。");
         } catch (error) {
           setMessage(failNotice(error instanceof ClientError ? error.message : "修改失敗"));
@@ -610,10 +785,25 @@ export function IssueContractPage() {
   const services = useServices();
   const client = useQueryClient();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const presetOrgId = searchParams.get("organizationId") ?? "";
+  const presetPaymentId = searchParams.get("paymentId") ?? "";
+  const presetRemitNote = searchParams.get("remitNote") ?? "";
+  const fromReconcile = Boolean(presetPaymentId);
   const templates = useQuery({ queryKey: ["contract-templates"], queryFn: () => services.contractTemplates() });
   const issuable = useQuery({ queryKey: ["issuable-organizations"], queryFn: () => services.issuableOrganizations() });
+  const paymentDesk = useQuery({
+    queryKey: ["payment-desk"],
+    queryFn: () => services.paymentDesk(),
+    enabled: fromReconcile,
+  });
+  const orgList = useQuery({
+    queryKey: ["admin-organizations", "issue"],
+    queryFn: () => services.organizations(),
+    enabled: fromReconcile,
+  });
   const [issueTemplateId, setIssueTemplateId] = useState("");
-  const [organizationId, setOrganizationId] = useState("");
+  const [organizationId, setOrganizationId] = useState(presetOrgId);
   const [applicationId, setApplicationId] = useState("");
   const [siteName, setSiteName] = useState("");
   const [feeAmount, setFeeAmount] = useState("");
@@ -624,60 +814,160 @@ export function IssueContractPage() {
   const [partyBTaxId, setPartyBTaxId] = useState("");
   const [message, setMessage] = useState<Notice>(null);
   const [orgPickerOpen, setOrgPickerOpen] = useState(false);
-  const unlocked = issuable.data ?? [];
+  const [submitting, setSubmitting] = useState(false);
+  const [remitNote, setRemitNote] = useState(presetRemitNote);
+  const [viewingReceipt, setViewingReceipt] = useState(false);
+  const pendingPayment = paymentDesk.data?.awaitingReconciliation.find((item) => item.id === presetPaymentId) ?? null;
+  /** 核帳發約：只帶業者基本資料；不帶同業者其他申請，避免第二案綁到第一案。 */
+  const paymentOrg = useMemo<IssuableOrg | null>(() => {
+    if (!fromReconcile || !pendingPayment) return null;
+    const fromList = (issuable.data ?? []).find((item) => item.id === pendingPayment.organizationId);
+    const org = (orgList.data ?? []).find((item) => item.id === pendingPayment.organizationId);
+    return {
+      id: pendingPayment.organizationId,
+      organizationName: fromList?.organizationName ?? org?.organizationName ?? pendingPayment.organizationName,
+      taxId: fromList?.taxId ?? org?.taxId ?? null,
+      address: fromList?.address ?? org?.address ?? null,
+      contactName: fromList?.contactName ?? org?.contactName ?? null,
+      pendingApplications: [],
+    };
+  }, [fromReconcile, pendingPayment, issuable.data, orgList.data]);
+  const unlocked = useMemo(() => {
+    if (fromReconcile) {
+      if (!paymentOrg) return [];
+      return [paymentOrg];
+    }
+    return issuable.data ?? [];
+  }, [fromReconcile, issuable.data, paymentOrg]);
   const selectedOrg = unlocked.find((item) => item.id === organizationId) ?? null;
-  const pendingApps = selectedOrg?.pendingApplications ?? [];
+  const pendingApps = fromReconcile ? [] : (selectedOrg?.pendingApplications ?? []);
   const selectedApp = pendingApps.find((item) => item.id === applicationId) ?? null;
   const applyApplication = (app: IssuableApp | null) => {
     if (!app) {
       setApplicationId("");
       return;
     }
+    // 只選定要綁的申請；場域名稱與驗證勾選一律由管理員自行填寫
     setApplicationId(app.id);
-    setSiteName(app.siteName?.trim() || app.label);
-    setCategoryChecks(suggestedContractChecksForCategory(app.categoryCode, app.formData ?? {}));
   };
+  useEffect(() => {
+    if (presetOrgId) setOrganizationId(presetOrgId);
+  }, [presetOrgId]);
+  useEffect(() => {
+    setRemitNote(presetRemitNote);
+  }, [presetRemitNote]);
   useEffect(() => {
     if (!issueTemplateId && templates.data?.[0]) setIssueTemplateId(templates.data[0].id);
   }, [issueTemplateId, templates.data]);
+  useEffect(() => {
+    if (!pendingPayment) return;
+    setFeeAmount(String(pendingPayment.amount));
+  }, [pendingPayment?.id]);
   useEffect(() => {
     if (!selectedOrg) return;
     setPartyBName(selectedOrg.organizationName);
     setPartyBAddress(selectedOrg.address ?? "");
     setPartyBOwner(selectedOrg.contactName ?? "");
     setPartyBTaxId(selectedOrg.taxId ?? "");
-    if (selectedOrg.pendingApplications.length === 1) applyApplication(selectedOrg.pendingApplications[0] ?? null);
-    else {
-      setApplicationId("");
-      setCategoryChecks({});
-    }
+    // 不自動綁申請、不自動帶場域名稱、不自動勾選驗證項目
+    setApplicationId("");
+    setSiteName("");
+    setCategoryChecks({});
   }, [selectedOrg?.id]);
   const checkValue = (key: string) => Boolean(categoryChecks[key]);
   const setCheck = (key: string, checked: boolean) => setCategoryChecks((current) => ({ ...current, [key]: checked }));
+  const showForm = unlocked.length > 0 || (fromReconcile && Boolean(paymentOrg));
+  const loading = issuable.isLoading || (fromReconcile && (paymentDesk.isLoading || orgList.isLoading));
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="發送合約" description="僅已核帳業者可發約。選業者後會帶出尚未完成合約的申請類別；有多筆時請先選要發哪一筆。發出後若用錯，可在合約頁修改；已經發給廠商的可以收回。" />
-      {issuable.isLoading ? <p>載入中…</p> : null}
-      {!issuable.isLoading && unlocked.length === 0 ? (
+      <AdminPageHeader
+        title={fromReconcile ? "核帳並發約" : "發送合約"}
+        description={
+          fromReconcile
+            ? "先核對繳費單據與匯款備註，再填寫合約。按下送出後才會同時完成核帳與發約；未送出前仍留在未核付款。"
+            : "僅已核帳業者可發約。發出後業者進未簽約，後台進未核合約。發錯可收回重發。"
+        }
+      />
+      {fromReconcile && paymentDesk.isFetched && !pendingPayment ? (
         <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
-          <p className="font-medium text-[var(--ink)]">目前沒有可發約的業者</p>
-          <p className="leading-6 text-[var(--muted)]">業者付款後要先完成核帳才能發約。核帳完成的業者會出現在這裡。</p>
-          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/payments/reconciliation">去核帳</Link>
+          <p className="font-medium text-[var(--ink)]">這筆未核付款已不存在或已處理</p>
+          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/cases?focus=payment-review">回未核付款</Link>
         </div>
       ) : null}
-      {unlocked.length > 0 ? (
+      {loading ? <p>載入中…</p> : null}
+      {!loading && !showForm && !fromReconcile ? (
+        <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
+          <p className="font-medium text-[var(--ink)]">目前沒有可發約的業者</p>
+          <p className="leading-6 text-[var(--muted)]">業者上傳單據後，請從未核付款「核帳並發約」進入此頁。</p>
+          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/cases?focus=payment-review">去未核付款</Link>
+        </div>
+      ) : null}
+      {showForm && (!fromReconcile || pendingPayment) ? (
+      <>
+      {fromReconcile && pendingPayment ? (
+        <Card>
+          <div className="space-y-4">
+            <SectionHeader title="核帳內容" hint="核對業者上傳的繳費單據後，再往下填寫合約。" />
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-[var(--muted)]">業者</dt>
+                <dd className="mt-1 font-medium">
+                  <OrgLink name={pendingPayment.organizationName} organizationId={pendingPayment.organizationId} />
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">方案</dt>
+                <dd className="mt-1 font-medium">{pendingPayment.planName}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">金額</dt>
+                <dd className="mt-1 font-medium">{pendingPayment.amount === 0 ? "免費" : formatTwd(pendingPayment.amount)}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">匯款單號</dt>
+                <dd className="mt-1 font-medium">{pendingPayment.slipNo ?? "—"}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">上傳時間</dt>
+                <dd className="mt-1 font-medium">{formatTaipei(pendingPayment.paidAt)}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">繳費單據</dt>
+                <dd className="mt-1">
+                  {pendingPayment.receiptUploaded ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{pendingPayment.receiptName ?? "已上傳"}</span>
+                      <Button type="button" variant="ghost" onClick={() => setViewingReceipt(true)}>看單據</Button>
+                    </div>
+                  ) : (
+                    <span className="font-medium text-[var(--danger)]">尚未上傳單據</span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+            <Field label="匯款備註（選填）" hint="可記錄實際匯款資訊；送出時會一併寫入此筆付款。">
+              <TextArea
+                value={remitNote}
+                onChange={(event) => setRemitNote(event.target.value)}
+                rows={3}
+                placeholder="例如匯款人、帳號末五碼、入帳日期"
+              />
+            </Field>
+          </div>
+        </Card>
+      ) : null}
       <Card>
-        <form className="space-y-4" onSubmit={async (event) => {
+        {fromReconcile ? <SectionHeader title="發約內容" hint="勾選合約要顯示的內容後，與上方核帳一併送出。" /> : null}
+        <form className={`space-y-4${fromReconcile ? " mt-4" : ""}`} onSubmit={async (event) => {
           event.preventDefault();
-          if (pendingApps.length > 0 && !applicationId) {
-            setMessage(failNotice("此業者有多筆／待處理申請，請先選擇要發約的申請。"));
-            return;
-          }
+          setSubmitting(true);
           try {
             const created = await services.issueContract({
               organizationId,
               templateId: issueTemplateId,
-              applicationId: applicationId || null,
+              applicationId: fromReconcile ? null : (applicationId || null),
+              paymentId: presetPaymentId || null,
+              reconcileNote: remitNote.trim() || undefined,
               siteName,
               feeAmount,
               checkHalalKitchen: checkValue("checkHalalKitchen"),
@@ -704,13 +994,17 @@ export function IssueContractPage() {
             });
             await client.invalidateQueries({ queryKey: ["admin-contracts"] });
             await client.invalidateQueries({ queryKey: ["issuable-organizations"] });
+            await client.invalidateQueries({ queryKey: ["payment-desk"] });
+            await invalidateWorkspaceDesk(client);
             navigate(`/admin/contracts/issued/${created.id}`);
           } catch (error) {
             setMessage(failNotice(error instanceof ClientError ? error.message : "發出失敗"));
+          } finally {
+            setSubmitting(false);
           }
         }}>
           <div className="flex flex-wrap items-end gap-3">
-            <Field group label="業者（已核帳）">
+            <Field group label={fromReconcile ? "業者（核帳並發約）" : "業者（已核帳）"}>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-[16rem] rounded-md border border-[var(--line)] bg-white px-3 py-2 text-sm">
                   {selectedOrg ? (
@@ -723,10 +1017,12 @@ export function IssueContractPage() {
                     <span className="text-[var(--muted)]">尚未選擇業者</span>
                   )}
                 </div>
+                {!fromReconcile ? (
                 <Button type="button" onClick={() => setOrgPickerOpen(true)} disabled={unlocked.length === 0}>
                   搜尋業者
                 </Button>
-                {selectedOrg ? (
+                ) : null}
+                {selectedOrg && !fromReconcile ? (
                   <button
                     type="button"
                     className="text-sm text-[var(--link)] underline"
@@ -753,13 +1049,23 @@ export function IssueContractPage() {
               </select>
             </Field>
           </div>
-          {selectedOrg ? (
+          {selectedOrg && !fromReconcile ? (
             <div className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
-              <p className="text-sm font-medium">尚未完成合約的申請</p>
+              <p className="text-sm font-medium">尚未完成合約的申請（選填）</p>
+              <p className="text-sm text-[var(--muted)]">選定申請只做綁定；驗證場域名稱與下方勾選請自行填寫，不會從申請帶入。</p>
               {pendingApps.length === 0 ? (
                 <p className="text-sm text-[var(--muted)]">這家業者目前沒有待發約的申請，仍可手動填寫黃底欄位發約。</p>
               ) : (
                 <div className="space-y-2">
+                  <label className="flex cursor-pointer items-start gap-2 rounded-md border border-[var(--line)] px-3 py-2 text-sm">
+                    <input
+                      type="radio"
+                      name="issue-application"
+                      checked={!applicationId}
+                      onChange={() => applyApplication(null)}
+                    />
+                    <span className="font-medium">不綁定申請</span>
+                  </label>
                   {pendingApps.map((app) => (
                     <label key={app.id} className="flex cursor-pointer items-start gap-2 rounded-md border border-[var(--line)] px-3 py-2 text-sm">
                       <input
@@ -778,6 +1084,9 @@ export function IssueContractPage() {
               )}
             </div>
           ) : null}
+          {fromReconcile ? (
+            <p className="text-sm text-[var(--muted)]">此筆核帳發約不綁定既有申請；驗證場域名稱與勾選項目請自行填寫。</p>
+          ) : null}
           {orgPickerOpen ? (
             <IssuableOrganizationPickerModal
               organizations={unlocked}
@@ -790,10 +1099,14 @@ export function IssueContractPage() {
           ) : null}
           <div className="space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3">
             <p className="text-sm font-medium text-amber-950">黃底欄位（管理員填寫）</p>
-            <Field label="驗證場域名稱"><TextInput value={siteName} onChange={(event) => setSiteName(event.target.value)} required /></Field>
-            <Field label="費用總金額（新臺幣元，稅外加）"><TextInput value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} required /></Field>
+            <Field label="驗證場域名稱" hint="請自行填寫，不會從其他申請帶入。">
+              <TextInput value={siteName} onChange={(event) => setSiteName(event.target.value)} required />
+            </Field>
+            <Field label="費用總金額（新臺幣元，稅外加）" hint={fromReconcile ? "已依此筆方案金額帶入，可再修改。" : undefined}>
+              <TextInput value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} required />
+            </Field>
             <div className="space-y-4 text-sm">
-              <p className="font-medium">驗證類別／項目勾選（依合約表格分組）</p>
+              <p className="font-medium">驗證類別／項目勾選（請自行勾選，不會自動帶入）</p>
               {CONTRACT_CHECKBOX_GROUPS.map((group) => (
                 <div key={group.id} className="space-y-2 rounded-md border border-amber-100 bg-white/70 p-3">
                   <p className="font-medium text-amber-950">{group.title}</p>
@@ -813,11 +1126,30 @@ export function IssueContractPage() {
             <Field label="乙方負責人"><TextInput value={partyBOwner} onChange={(event) => setPartyBOwner(event.target.value)} /></Field>
             <Field label="乙方統一編號"><TextInput value={partyBTaxId} onChange={(event) => setPartyBTaxId(event.target.value)} /></Field>
           </div>
-          <p className="text-sm text-[var(--muted)]">發出後，立約方「甲方：伊斯蘭商務發展有限公司」與「負責人：簡佩平」會標示公司大章／負責人小章蓋章位置（蓋在名稱上）。</p>
-          <Button type="submit" disabled={!organizationId || !issueTemplateId || (pendingApps.length > 0 && !applicationId)}>發出合約</Button>
+          <p className="text-sm text-[var(--muted)]">
+            {fromReconcile
+              ? "按下下方按鈕後才會同時完成核帳與發出合約。若關閉本頁未送出，案件仍留在未核付款。"
+              : "發出後，立約方「甲方：伊斯蘭商務發展有限公司」與「負責人：簡佩平」會標示公司大章／負責人小章蓋章位置（蓋在名稱上）。"}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={submitting || !organizationId || !issueTemplateId || !siteName.trim() || !feeAmount.trim()}>
+              {submitting ? "處理中…" : fromReconcile ? "確認核帳並發出合約" : "發出合約"}
+            </Button>
+            {fromReconcile ? (
+              <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/cases?focus=payment-review">取消，回未核付款</Link>
+            ) : null}
+          </div>
         </form>
         <NoticeText notice={message} />
       </Card>
+      {viewingReceipt && pendingPayment ? (
+        <ReceiptPreview
+          paymentId={pendingPayment.id}
+          title={`繳費單據：${pendingPayment.organizationName} · ${pendingPayment.planName}`}
+          onClose={() => setViewingReceipt(false)}
+        />
+      ) : null}
+      </>
       ) : null}
     </div>
   );

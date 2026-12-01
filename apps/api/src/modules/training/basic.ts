@@ -9,6 +9,7 @@ import {
   basicQuestionWriteSchema,
   basicQuizSubmitSchema,
   basicTrainingModuleWriteSchema,
+  basicTrainingPolicyWriteSchema,
   basicWatchPassSeconds,
   basicWatchProgressSchema,
   canCompleteBasicWatch,
@@ -16,6 +17,7 @@ import {
   canStartVerificationApplication,
   companyTrainingRequestWriteSchema,
   companyTrainingReviewSchema,
+  courseTrainingPolicyWriteSchema,
   drawRandomQuestions,
   parseQuestionBankUpload,
   repairUtf8Mojibake,
@@ -46,6 +48,8 @@ async function ensurePolicy() {
       requireBasicBeforeApply: DEFAULT_TRAINING_POLICY.requireBasicBeforeApply,
       quizDrawCount: DEFAULT_TRAINING_POLICY.quizDrawCount,
       quizPassCount: DEFAULT_TRAINING_POLICY.quizPassCount,
+      courseQuizDrawCount: DEFAULT_TRAINING_POLICY.courseQuizDrawCount,
+      courseQuizPassCount: DEFAULT_TRAINING_POLICY.courseQuizPassCount,
       privateRequestMinHeadcount: DEFAULT_TRAINING_POLICY.privateRequestMinHeadcount,
     },
   });
@@ -57,6 +61,8 @@ function presentPolicy(row: Awaited<ReturnType<typeof ensurePolicy>>) {
     requireBasicBeforeApply: row.requireBasicBeforeApply,
     quizDrawCount: row.quizDrawCount,
     quizPassCount: row.quizPassCount,
+    courseQuizDrawCount: row.courseQuizDrawCount,
+    courseQuizPassCount: row.courseQuizPassCount,
     privateRequestMinHeadcount: row.privateRequestMinHeadcount,
     version: row.version,
     updatedAt: row.updatedAt.toISOString(),
@@ -319,7 +325,11 @@ export async function savePolicy(actor: SessionActor, body: unknown) {
   if (current.version !== input.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
   const bankCount = await prisma.basicTrainingQuestion.count({ where: { isActive: true } });
   if (input.quizDrawCount > bankCount) {
-    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `抽題數不可大於目前題庫（${bankCount} 題）`);
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `基礎課抽題數不可大於目前基礎題庫（${bankCount} 題）`);
+  }
+  const courseBankCount = await prisma.courseQuestion.count({ where: { isActive: true } });
+  if (input.courseQuizDrawCount > courseBankCount) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `一般課抽題數不可大於目前一般課題庫（${courseBankCount} 題）`);
   }
   const updated = await prisma.trainingPolicy.update({
     where: { id: current.id },
@@ -327,7 +337,74 @@ export async function savePolicy(actor: SessionActor, body: unknown) {
       requireBasicBeforeApply: input.requireBasicBeforeApply,
       quizDrawCount: input.quizDrawCount,
       quizPassCount: input.quizPassCount,
+      courseQuizDrawCount: input.courseQuizDrawCount,
+      courseQuizPassCount: input.courseQuizPassCount,
       privateRequestMinHeadcount: input.privateRequestMinHeadcount,
+      updatedById: actor.id,
+      version: { increment: 1 },
+    },
+  });
+  return presentPolicy(updated);
+}
+
+/** 只更新基礎課門檻，不改一般課／專班人數。 */
+export async function saveBasicPolicy(actor: SessionActor, body: unknown) {
+  await assertFeature(actor, "training.manage");
+  const input = basicTrainingPolicyWriteSchema.parse(body);
+  const current = await ensurePolicy();
+  if (current.version !== input.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+  const merged = {
+    requireBasicBeforeApply: input.requireBasicBeforeApply,
+    quizDrawCount: input.quizDrawCount,
+    quizPassCount: input.quizPassCount,
+    courseQuizDrawCount: current.courseQuizDrawCount,
+    courseQuizPassCount: current.courseQuizPassCount,
+    privateRequestMinHeadcount: current.privateRequestMinHeadcount,
+  };
+  const issues = validateTrainingPolicy(merged);
+  if (issues[0]) fieldFailure(issues);
+  const bankCount = await prisma.basicTrainingQuestion.count({ where: { isActive: true } });
+  if (input.quizDrawCount > bankCount) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `基礎課抽題數不可大於目前基礎題庫（${bankCount} 題）`);
+  }
+  const updated = await prisma.trainingPolicy.update({
+    where: { id: current.id },
+    data: {
+      requireBasicBeforeApply: input.requireBasicBeforeApply,
+      quizDrawCount: input.quizDrawCount,
+      quizPassCount: input.quizPassCount,
+      updatedById: actor.id,
+      version: { increment: 1 },
+    },
+  });
+  return presentPolicy(updated);
+}
+
+/** 只更新一般課測驗門檻。 */
+export async function saveCoursePolicy(actor: SessionActor, body: unknown) {
+  await assertFeature(actor, "training.manage");
+  const input = courseTrainingPolicyWriteSchema.parse(body);
+  const current = await ensurePolicy();
+  if (current.version !== input.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+  const merged = {
+    requireBasicBeforeApply: current.requireBasicBeforeApply,
+    quizDrawCount: current.quizDrawCount,
+    quizPassCount: current.quizPassCount,
+    courseQuizDrawCount: input.courseQuizDrawCount,
+    courseQuizPassCount: input.courseQuizPassCount,
+    privateRequestMinHeadcount: current.privateRequestMinHeadcount,
+  };
+  const issues = validateTrainingPolicy(merged);
+  if (issues[0]) fieldFailure(issues);
+  const courseBankCount = await prisma.courseQuestion.count({ where: { isActive: true } });
+  if (input.courseQuizDrawCount > courseBankCount) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `一般課抽題數不可大於目前一般課題庫（${courseBankCount} 題）`);
+  }
+  const updated = await prisma.trainingPolicy.update({
+    where: { id: current.id },
+    data: {
+      courseQuizDrawCount: input.courseQuizDrawCount,
+      courseQuizPassCount: input.courseQuizPassCount,
       updatedById: actor.id,
       version: { increment: 1 },
     },
@@ -508,6 +585,80 @@ export async function deleteQuestion(actor: SessionActor, id: string) {
   if (!current) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到題目");
   await prisma.basicTrainingQuestion.delete({ where: { id } });
   return adminQuestionBank(actor);
+}
+
+export async function adminCourseQuestionBank(actor: SessionActor) {
+  await assertFeature(actor, "training.manage");
+  const rows = await prisma.courseQuestion.findMany({ orderBy: { sortOrder: "asc" } });
+  return rows.map((item) => presentQuestion({ ...item, correctIndex: item.correctIndex }, true));
+}
+
+export async function replaceCourseQuestionBank(actor: SessionActor, body: unknown) {
+  await assertFeature(actor, "training.manage");
+  const input = basicQuestionBankReplaceSchema.parse(body);
+  await prisma.$transaction(async (tx) => {
+    await tx.courseQuestion.deleteMany({});
+    for (const [index, question] of input.questions.entries()) {
+      await tx.courseQuestion.create({
+        data: {
+          prompt: question.prompt,
+          options: question.options,
+          correctIndex: question.correctIndex,
+          sortOrder: index + 1,
+          isActive: true,
+        },
+      });
+    }
+  });
+  return adminCourseQuestionBank(actor);
+}
+
+export async function replaceCourseQuestionBankFromText(actor: SessionActor, raw: string) {
+  const parsed = parseQuestionBankUpload(raw);
+  if (parsed.error) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, parsed.error);
+  return replaceCourseQuestionBank(actor, { questions: parsed.rows });
+}
+
+export async function saveCourseQuestion(actor: SessionActor, body: unknown, id?: string) {
+  await assertFeature(actor, "training.manage");
+  const input = basicQuestionWriteSchema.parse(body);
+  if (input.correctIndex >= input.options.length) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "正解索引超出選項範圍");
+  }
+  if (id) {
+    const current = await prisma.courseQuestion.findUnique({ where: { id } });
+    if (!current) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到題目");
+    await prisma.courseQuestion.update({
+      where: { id },
+      data: {
+        prompt: input.prompt,
+        options: input.options,
+        correctIndex: input.correctIndex,
+        sortOrder: input.sortOrder ?? current.sortOrder,
+        isActive: input.isActive,
+      },
+    });
+  } else {
+    const last = await prisma.courseQuestion.findFirst({ orderBy: { sortOrder: "desc" } });
+    await prisma.courseQuestion.create({
+      data: {
+        prompt: input.prompt,
+        options: input.options,
+        correctIndex: input.correctIndex,
+        sortOrder: input.sortOrder ?? ((last?.sortOrder ?? 0) + 1),
+        isActive: input.isActive,
+      },
+    });
+  }
+  return adminCourseQuestionBank(actor);
+}
+
+export async function deleteCourseQuestion(actor: SessionActor, id: string) {
+  await assertFeature(actor, "training.manage");
+  const current = await prisma.courseQuestion.findUnique({ where: { id } });
+  if (!current) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到題目");
+  await prisma.courseQuestion.delete({ where: { id } });
+  return adminCourseQuestionBank(actor);
 }
 
 function presentCompany(row: {

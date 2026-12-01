@@ -114,25 +114,25 @@ export const categoryBlueprints = [
   {
     code: "CAT_01",
     name: "穆斯林友善餐廳",
-    description: "依餐廳申請表：Halal 廚房／Halal 餐廳／穆斯林友善餐廳，以及餐點種類與對應附件。",
+    description: "Halal廚房／餐廳與穆斯林友善餐廳：獨立清真廚房或友善餐點標示，檢視食材、專區與接待。",
     displayOrder: 1,
   },
   {
     code: "CAT_02",
     name: "穆斯林友善產品",
-    description: "依食用品申請表：產品清單、產線與清真小組等固定附件。",
+    description: "Halal 產品：審查配方原料、製程管控與包裝標示是否符合清真要求。",
     displayOrder: 7,
   },
   {
     code: "CAT_03",
     name: "穆斯林友善旅宿",
-    description: "依旅宿申請表：含早餐或不含早餐；含早餐才要交廚房與菜單相關附件。",
+    description: "穆斯林友善旅宿：朝拜方向、淨下設施、友善早餐或祈禱空間等服務。",
     displayOrder: 2,
   },
-  { code: "CAT_04", name: "穆斯林友善商店", description: "依商店申請表：Halal 商品一覽與陳列照片。", displayOrder: 5 },
-  { code: "CAT_05", name: "穆斯林友善旅行社", description: "依旅行社申請表：中英文行程與從業人員在職證明。", displayOrder: 6 },
-  { code: "CAT_06", name: "穆斯林友善環境", description: "依環境申請表：祈禱室、洗手間與指引指標照片。", displayOrder: 3 },
-  { code: "CAT_07", name: "穆斯林友善體驗活動", description: "依體驗活動申請表：價格表、器具食材與活動照片。", displayOrder: 4 },
+  { code: "CAT_04", name: "穆斯林友善商店", description: "穆斯林友善商店：Halal 商品專區與至少五樣商品清單。", displayOrder: 5 },
+  { code: "CAT_05", name: "穆斯林友善旅行社", description: "穆斯林友善旅行社：中英文穆斯林遊程與驗證場域安排。", displayOrder: 6 },
+  { code: "CAT_06", name: "穆斯林友善環境", description: "穆斯林友善環境：祈禱室、洗手間與中英文指引標示。", displayOrder: 3 },
+  { code: "CAT_07", name: "穆斯林友善體驗活動", description: "穆斯林友善體驗活動：中英文活動清單、價格與合規材料。", displayOrder: 4 },
 ] as const;
 
 const FORM_NOTE = "欄位依 2026 年空白申請表。表上寫人員須修畢指定時數，時數沒有印在表上，送件時不檢查。";

@@ -19,6 +19,7 @@ import {
   isInTaipeiMonth,
   isServiceUnlocked,
   OFFICIAL_SERVICE_PLANS_2026,
+  issueTrainingPaymentSchema,
   paymentActionSchema,
   paymentDueAt,
   paymentRecordWriteSchema,
@@ -70,7 +71,7 @@ export type PlatformState = {
   sitePages?: import("./site-pages").MockSitePage[];
   template: { id: string; code: string; title: string; body: string; revision?: number; version: number; updatedAt: string };
   templates?: Array<{ id: string; code: string; title: string; body: string; revision: number; version: number; updatedAt: string }>;
-  contracts: Array<Omit<ContractItem, "hasSignature" | "hasFace" | "hasPdf"> & { body: string; templateId: string; applicationId?: string | null; fill?: ContractFillSnapshot | null; faceFileId: string | null; signatureFileId: string | null; pdfFileId: string | null }>;
+  contracts: Array<Omit<ContractItem, "hasSignature" | "hasFace" | "hasPdf"> & { body: string; templateId: string; applicationId?: string | null; paymentId?: string | null; fill?: ContractFillSnapshot | null; faceFileId: string | null; signatureFileId: string | null; pdfFileId: string | null }>;
   features: Array<{ userId: string; featureKey: string; label: string; enabled: boolean }>;
   integrations: AccessSettings["integrations"];
   contractSequence: number;
@@ -82,10 +83,18 @@ export type PlatformState = {
     description: string;
     paymentUrl: string;
     isActive: boolean;
+    kind?: "VERIFICATION" | "TRAINING";
     version: number;
     updatedAt: string;
     images: Array<{ id: string; fileId: string; caption: string; sortOrder: number; imageUrl: string | null }>;
     visibleUserIds: string[];
+  }>;
+  organizationDocuments: Array<{
+    id: string;
+    organizationId: string;
+    fileId: string;
+    label: string;
+    createdAt: string;
   }>;
   payments: Array<{
     id: string;
@@ -94,6 +103,7 @@ export type PlatformState = {
     planId: string;
     planName: string;
     amount: number;
+    kind?: "VERIFICATION" | "TRAINING";
     paidAt: string | null;
     quoteConfirmedAt?: string | null;
     accountingConfirmedAt?: string | null;
@@ -169,6 +179,8 @@ export function createInitialPlatform(data: DemoDataset): PlatformState {
       id: crypto.randomUUID(),
       contractNo,
       organizationId: org.id,
+      applicationId: null,
+      paymentId: null,
       organizationName: org.organizationName,
       title: template.title,
       status: ContractStatus.ISSUED,
@@ -238,6 +250,7 @@ export function createInitialPlatform(data: DemoDataset): PlatformState {
     plans,
     /** 業者須自行：選方案 → 付款 → 核帳後才開通，示範資料不預先開通。 */
     payments: [],
+    organizationDocuments: [],
     seals: {
       companySealFileId: null,
       personSealFileId: null,
@@ -455,7 +468,7 @@ export async function renderCertificateBrowserPdf(input: { title: string; certif
 export function assertMockServiceUnlocked(platform: PlatformState, actor: Actor, message = "請先完成方案付款與核帳後，才能使用此功能") {
   if (actor.role !== UserRole.APPLICANT || !actor.organizationId) return;
   const statuses = platform.payments
-    .filter((item) => item.organizationId === actor.organizationId)
+    .filter((item) => item.organizationId === actor.organizationId && (item.kind ?? "VERIFICATION") === "VERIFICATION")
     .map((item) => item.status ?? "PENDING");
   if (!isServiceUnlocked(statuses)) throw new ClientError(message, { status: 403, code: "FORBIDDEN" });
 }
@@ -702,17 +715,29 @@ export function ensureEditorial(platform: PlatformState) {
     const seeds = DEFAULT_EDITORIAL.filter((item) => item.kind === kind);
     if (kind === EditorialKind.CATEGORY_INTRO) {
       for (const item of seeds) {
-        if (platform.entries.some((entry) => entry.kind === kind && entry.slug === item.slug)) continue;
-        platform.entries.push({
-          id: crypto.randomUUID(),
-          ...item,
-          youtubeUrl: "",
-          imageFileId: null,
-          imageUrl: null,
-          isPublished: true,
-          version: 1,
-          updatedAt: now,
-        });
+        const existing = platform.entries.find((entry) => entry.kind === kind && entry.slug === item.slug);
+        if (!existing) {
+          platform.entries.push({
+            id: crypto.randomUUID(),
+            ...item,
+            note: "official-icd-v1",
+            youtubeUrl: "",
+            imageFileId: null,
+            imageUrl: null,
+            isPublished: true,
+            version: 1,
+            updatedAt: now,
+          });
+          continue;
+        }
+        const stale = !existing.note || existing.note === "official-icd-v1" || existing.note === "pending-official-icd-v1" || existing.body.includes("依餐廳申請表") || existing.body.includes("依食用品申請表") || existing.body.includes("依旅宿申請表");
+        if (!stale) continue;
+        existing.title = item.title;
+        existing.summary = item.summary;
+        existing.body = item.body;
+        existing.note = "official-icd-v1";
+        existing.sortOrder = item.sortOrder;
+        existing.updatedAt = now;
       }
       continue;
     }
@@ -956,6 +981,8 @@ export function issueContract(
     organizationId: string;
     templateId: string;
     applicationId?: string | null;
+    paymentId?: string | null;
+    reconcileNote?: string;
     siteName: string;
     feeAmount: string;
     checkHalalKitchen?: boolean;
@@ -988,14 +1015,47 @@ export function issueContract(
   const organization = data.organizations.find((item) => item.id === input.organizationId);
   const template = templateRows(platform).find((item) => item.id === input.templateId);
   if (!organization || !template) throw new ClientError("找不到業者或合約範本", { status: 404 });
-  const unlocked = platform.payments.some((item) => item.organizationId === organization.id && item.status === "PAID");
-  if (!unlocked) throw new ClientError("此業者尚未核帳完成，不能發出合約", { status: 400, code: "VALIDATION_ERROR" });
+  const paymentId = input.paymentId ?? null;
+  const reconcileNote = input.reconcileNote?.trim();
+  const pendingPayment = paymentId ? platform.payments.find((item) => item.id === paymentId) : null;
+  if (paymentId) {
+    if (!pendingPayment || pendingPayment.organizationId !== organization.id) {
+      throw new ClientError("找不到對應的未核付款", { status: 400, code: "VALIDATION_ERROR" });
+    }
+    if (pendingPayment.status !== "PAID_PENDING") {
+      throw new ClientError("這筆付款已處理，請回到未核付款重新整理", { status: 409, code: "INVALID_TRANSITION" });
+    }
+  } else {
+    const unlocked = platform.payments.some((item) => item.organizationId === organization.id && item.status === "PAID");
+    if (!unlocked) throw new ClientError("此業者尚未核帳完成，不能發出合約", { status: 400, code: "VALIDATION_ERROR" });
+  }
   const applicationId = input.applicationId ?? null;
   if (applicationId) {
     const application = data.applications.find((item) => item.id === applicationId && item.organizationId === organization.id);
     if (!application) throw new ClientError("找不到此業者的申請", { status: 400, code: "VALIDATION_ERROR" });
     const linked = platform.contracts.some((item) => item.applicationId === applicationId && item.status !== ContractStatus.VOID);
     if (linked) throw new ClientError("這筆申請已有合約，請選其他尚未完成的申請", { status: 400, code: "VALIDATION_ERROR" });
+  }
+  if (paymentId) {
+    const existingForPayment = platform.contracts.some((item) => item.paymentId === paymentId && item.status !== ContractStatus.VOID);
+    if (existingForPayment) throw new ClientError("這筆方案付款已有合約，請勿重複發出", { status: 400, code: "VALIDATION_ERROR" });
+  }
+  if (pendingPayment) {
+    const now = new Date().toISOString();
+    pendingPayment.status = "PAID";
+    pendingPayment.accountingConfirmedAt = now;
+    pendingPayment.paidAt = pendingPayment.paidAt ?? now;
+    if (reconcileNote) pendingPayment.note = reconcileNote.slice(0, 200);
+    data.auditLogs.unshift({
+      id: crypto.randomUUID(),
+      actorId: actor.id,
+      action: "RECONCILIATION_CONFIRM",
+      entityType: "PaymentRecord",
+      entityId: pendingPayment.id,
+      requestId: crypto.randomUUID(),
+      safeChanges: { organizationId: organization.id, note: reconcileNote || undefined, withContract: true },
+      createdAt: now,
+    });
   }
   const contractNo = formatContractNo(taipeiYear(), platform.contractSequence);
   platform.contractSequence += 1;
@@ -1029,6 +1089,7 @@ export function issueContract(
     fill,
     templateId: template.id,
     applicationId,
+    paymentId,
     faceFileId: null,
     signatureFileId: null,
     pdfFileId: null,
@@ -1081,7 +1142,7 @@ export function recallContract(platform: PlatformState, actor: Actor, id: string
 
 export function listIssuableOrganizations(platform: PlatformState, actor: Actor, data: DemoDataset) {
   assertFeature(platform, actor, "contracts.issue");
-  const paidIds = new Set(platform.payments.filter((item) => item.status === "PAID").map((item) => item.organizationId));
+  const paidIds = new Set(platform.payments.filter((item) => item.status === "PAID" && (item.kind ?? "VERIFICATION") === "VERIFICATION").map((item) => item.organizationId));
   return data.organizations
     .filter((org) => paidIds.has(org.id))
     .sort((left, right) => left.organizationName.localeCompare(right.organizationName, "zh-Hant"))
@@ -1245,6 +1306,8 @@ function strip(row: PlatformState["contracts"][number]): ContractItem {
     id: row.id,
     contractNo: row.contractNo,
     organizationId: row.organizationId,
+    applicationId: row.applicationId ?? null,
+    paymentId: row.paymentId ?? null,
     organizationName: row.organizationName,
     title: row.title,
     status: row.status,
@@ -1463,6 +1526,7 @@ function presentPayment(row: PlatformState["payments"][number]): PaymentItem {
     planId: row.planId,
     planName: row.planName,
     amount: row.amount,
+    kind: row.kind ?? "VERIFICATION",
     note: row.note,
     status: row.status ?? "PENDING",
     paymentMethod: row.paymentMethod ?? "",
@@ -1514,6 +1578,7 @@ function presentPlan(row: PlatformState["plans"][number], data?: DemoDataset) {
     : [];
   return {
     ...row,
+    kind: row.kind ?? "VERIFICATION",
     images: row.images ?? [],
     visibleUserIds,
     viewers,
@@ -1530,8 +1595,14 @@ export function paymentDesk(platform: PlatformState, actor: Actor, data: DemoDat
   assertFeature(platform, actor, "payments.manage");
   expireOverduePayments(platform, data);
   for (const plan of platform.plans) plan.visibleUserIds ??= [];
-  const plans = [...(platform.plans ?? [])].map((item) => presentPlan(item, data)).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  const payments = [...(platform.payments ?? [])].map(presentPayment).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  const plans = [...(platform.plans ?? [])]
+    .filter((item) => (item.kind ?? "VERIFICATION") === "VERIFICATION")
+    .map((item) => presentPlan(item, data))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const payments = [...(platform.payments ?? [])]
+    .filter((item) => (item.kind ?? "VERIFICATION") === "VERIFICATION")
+    .map(presentPayment)
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   const month = payments.filter((row) => row.status === "PAID" && row.paidAt && isInTaipeiMonth(row.paidAt));
   return {
     monthLabel: taipeiMonthTitle(),
@@ -1566,8 +1637,8 @@ export function paymentDesk(platform: PlatformState, actor: Actor, data: DemoDat
   };
 }
 
-export function createPlan(platform: PlatformState, actor: Actor, data: DemoDataset, input: unknown) {
-  assertFeature(platform, actor, "payments.manage");
+export function createPlan(platform: PlatformState, actor: Actor, data: DemoDataset, input: unknown, options?: { feature?: "payments.manage" | "training.manage" }) {
+  assertFeature(platform, actor, options?.feature ?? "payments.manage");
   const parsed = (() => {
     try {
       return servicePlanWriteSchema.parse(input);
@@ -1576,16 +1647,21 @@ export function createPlan(platform: PlatformState, actor: Actor, data: DemoData
     }
   })();
   const { visibleUserIds, ...rest } = parsed;
+  if (options?.feature === "training.manage") rest.kind = "TRAINING";
+  if ((options?.feature ?? "payments.manage") === "payments.manage" && rest.kind === "TRAINING") {
+    throw new ClientError("教育訓練方案請到教育訓練模組建立", { status: 400, code: "VALIDATION_ERROR" });
+  }
   const saved = {
     id: crypto.randomUUID(),
     ...rest,
+    kind: rest.kind ?? "VERIFICATION",
     visibleUserIds: [...visibleUserIds],
     version: 1,
     updatedAt: new Date().toISOString(),
     images: [] as PlatformState["plans"][number]["images"],
   };
   platform.plans.unshift(saved);
-  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "PLAN_CREATE", entityType: "ServicePlan", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { name: saved.name, amount: saved.amount, viewerCount: visibleUserIds.length }, createdAt: new Date().toISOString() });
+  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "PLAN_CREATE", entityType: "ServicePlan", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { name: saved.name, amount: saved.amount, kind: saved.kind, viewerCount: visibleUserIds.length }, createdAt: new Date().toISOString() });
   return presentPlan(saved, data);
 }
 
@@ -1692,6 +1768,7 @@ export function selectPlan(platform: PlatformState, actor: Actor, data: DemoData
   const plan = platform.plans.find((item) => item.id === parsed.planId && item.isActive);
   const organization = data.organizations.find((item) => item.id === actor.organizationId);
   if (!plan) throw new ClientError("找不到開放中的方案", { status: 404, code: "NOT_FOUND" });
+  if ((plan.kind ?? "VERIFICATION") !== "VERIFICATION") throw new ClientError("教育訓練方案由管理員開單，業者不能自行選購", { status: 400, code: "VALIDATION_ERROR" });
   if (!planIsVisibleToUser(plan.visibleUserIds ?? [], actor.id)) throw new ClientError("這個方案未開放給你的帳號", { status: 403, code: "FORBIDDEN" });
   if (!organization) throw new ClientError("找不到業者", { status: 404, code: "NOT_FOUND" });
   const alreadySelected = platform.payments.find((item) => {
@@ -1701,24 +1778,46 @@ export function selectPlan(platform: PlatformState, actor: Actor, data: DemoData
   if (alreadySelected) {
     throw new ClientError("這個方案已經申請過，請等候處理；未成立的才可以重新申請", { status: 400, code: "VALIDATION_ERROR" });
   }
-  const now = new Date().toISOString();
-  const saved: PlatformState["payments"][number] = {
-    id: crypto.randomUUID(),
-    organizationId: organization.id,
-    organizationName: organization.organizationName,
-    planId: plan.id,
-    planName: plan.name,
-    amount: plan.amount,
-    paidAt: null,
-    quoteConfirmedAt: null,
-    accountingConfirmedAt: null,
-    createdAt: now,
-    note: "已選擇方案，待管理員確認",
-    status: "QUOTED",
-    paymentMethod: "",
-  };
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const free = plan.amount === 0;
+  const saved: PlatformState["payments"][number] = free
+    ? {
+      id: crypto.randomUUID(),
+      organizationId: organization.id,
+      organizationName: organization.organizationName,
+      planId: plan.id,
+      planName: plan.name,
+      amount: plan.amount,
+      kind: "VERIFICATION",
+      paidAt: now,
+      quoteConfirmedAt: now,
+      accountingConfirmedAt: now,
+      createdAt: now,
+      note: "免費方案，申請即開通",
+      status: "PAID",
+      paymentMethod: "FREE",
+    }
+    : {
+      id: crypto.randomUUID(),
+      organizationId: organization.id,
+      organizationName: organization.organizationName,
+      planId: plan.id,
+      planName: plan.name,
+      amount: plan.amount,
+      kind: "VERIFICATION",
+      paidAt: null,
+      quoteConfirmedAt: null,
+      accountingConfirmedAt: null,
+      createdAt: now,
+      note: "已送出方案，等候管理員核定",
+      status: "QUOTED",
+      paymentMethod: "",
+      dueAt: null,
+      slipNo: undefined,
+    };
   platform.payments.unshift(saved);
-  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "PLAN_SELECT", entityType: "PaymentRecord", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { planName: plan.name, amount: plan.amount }, createdAt: now });
+  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "PLAN_SELECT", entityType: "PaymentRecord", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { planName: plan.name, amount: plan.amount, status: saved.status }, createdAt: now });
   return presentPayment(saved);
 }
 
@@ -1740,6 +1839,7 @@ export function reviewPayment(platform: PlatformState, actor: Actor, data: DemoD
   if (!allowed[parsed.decision].includes(parsed.expectedStatus)) throw new ClientError("這個狀態不能做這個處理", { status: 400, code: "INVALID_TRANSITION" });
   const row = platform.payments.find((item) => item.id === parsed.paymentId);
   if (!row) throw new ClientError("找不到付款紀錄", { status: 404, code: "NOT_FOUND" });
+  if ((row.kind ?? "VERIFICATION") === "TRAINING") throw new ClientError("教育訓練繳費請到教育訓練核帳", { status: 400, code: "VALIDATION_ERROR" });
   const from = row.status ?? "PENDING";
   if (from !== parsed.expectedStatus) throw new ClientError("這筆已被處理，請重新整理", { status: 409, code: "VERSION_CONFLICT" });
   const now = new Date();
@@ -1832,12 +1932,15 @@ export function confirmReconciliation(platform: PlatformState, actor: Actor, dat
   })();
   const row = platform.payments.find((item) => item.id === parsed.paymentId);
   if (!row) throw new ClientError("找不到付款紀錄", { status: 404, code: "NOT_FOUND" });
+  if ((row.kind ?? "VERIFICATION") === "TRAINING") throw new ClientError("教育訓練繳費請到教育訓練核帳", { status: 400, code: "VALIDATION_ERROR" });
   if (row.status !== "PAID_PENDING") throw new ClientError("這筆不是待核帳", { status: 400, code: "VALIDATION_ERROR" });
   const now = new Date().toISOString();
+  const note = parsed.note?.trim();
   row.status = "PAID";
   row.accountingConfirmedAt = now;
   row.paidAt = row.paidAt ?? now;
-  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "RECONCILIATION_CONFIRM", entityType: "PaymentRecord", entityId: row.id, requestId: crypto.randomUUID(), safeChanges: { planName: row.planName, amount: row.amount }, createdAt: now });
+  if (note) row.note = note.slice(0, 200);
+  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "RECONCILIATION_CONFIRM", entityType: "PaymentRecord", entityId: row.id, requestId: crypto.randomUUID(), safeChanges: { planName: row.planName, amount: row.amount, note: note || undefined }, createdAt: now });
   return presentPayment(row);
 }
 
@@ -1888,13 +1991,119 @@ export function myPayments(platform: PlatformState, actor: Actor, data: DemoData
   return {
     payments,
     plans: platform.plans
-      .filter((item) => item.isActive && planIsVisibleToUser(item.visibleUserIds ?? [], actor.id))
+      .filter((item) => item.isActive && (item.kind ?? "VERIFICATION") === "VERIFICATION" && planIsVisibleToUser(item.visibleUserIds ?? [], actor.id))
       .map((item) => presentPlan(item, data))
       .sort((left, right) => left.name.localeCompare(right.name, "zh-Hant")),
-    serviceUnlocked: isServiceUnlocked(payments.map((item) => item.status)),
+    serviceUnlocked: isServiceUnlocked(payments.filter((item) => item.kind === "VERIFICATION").map((item) => item.status)),
     activeOrder: payments.find((item) => item.status === "PENDING" || item.status === "PAID_PENDING" || item.status === "QUOTED") ?? null,
     remittance: remittanceInfo(platform),
   };
+}
+
+export function trainingPaymentDesk(platform: PlatformState, actor: Actor, data: DemoDataset) {
+  assertFeature(platform, actor, "training.manage");
+  expireOverduePayments(platform, data);
+  const plans = platform.plans
+    .filter((item) => (item.kind ?? "VERIFICATION") === "TRAINING")
+    .map((item) => presentPlan(item, data))
+    .sort((left, right) => left.name.localeCompare(right.name, "zh-Hant"));
+  const payments = platform.payments
+    .filter((item) => (item.kind ?? "VERIFICATION") === "TRAINING")
+    .map(presentPayment)
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  return {
+    plans,
+    awaitingPayment: payments.filter((row) => row.status === "PENDING"),
+    awaitingReconciliation: payments.filter((row) => row.status === "PAID_PENDING"),
+    paid: payments.filter((row) => row.status === "PAID").slice(0, 50),
+    recentVoid: payments.filter((row) => row.status === "VOID").slice(0, 30),
+    organizations: [...data.organizations].sort((left, right) => left.organizationName.localeCompare(right.organizationName, "zh-Hant")).map((org) => ({ id: org.id, organizationName: org.organizationName })),
+  };
+}
+
+export function issueTrainingPayment(platform: PlatformState, actor: Actor, data: DemoDataset, input: unknown) {
+  assertFeature(platform, actor, "training.manage");
+  const parsed = (() => {
+    try {
+      return issueTrainingPaymentSchema.parse(input);
+    } catch (error) {
+      return rejectInput(error);
+    }
+  })();
+  const plan = platform.plans.find((item) => item.id === parsed.planId);
+  const organization = data.organizations.find((item) => item.id === parsed.organizationId);
+  if (!plan || (plan.kind ?? "VERIFICATION") !== "TRAINING" || !plan.isActive) {
+    throw new ClientError("找不到開放中的教育訓練方案", { status: 404, code: "NOT_FOUND" });
+  }
+  if (!organization) throw new ClientError("找不到業者", { status: 404, code: "NOT_FOUND" });
+  const open = platform.payments.find((item) => {
+    if (item.organizationId !== organization.id || item.planId !== plan.id) return false;
+    return item.status === "QUOTED" || item.status === "PENDING" || item.status === "PAID_PENDING";
+  });
+  if (open) throw new ClientError("此業者已有同一訓練方案的進行中繳費單", { status: 400, code: "VALIDATION_ERROR" });
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const free = plan.amount === 0;
+  const saved: PlatformState["payments"][number] = free
+    ? {
+      id: crypto.randomUUID(),
+      organizationId: organization.id,
+      organizationName: organization.organizationName,
+      planId: plan.id,
+      planName: plan.name,
+      amount: plan.amount,
+      kind: "TRAINING",
+      paidAt: now,
+      quoteConfirmedAt: now,
+      accountingConfirmedAt: now,
+      createdAt: now,
+      note: parsed.note || "訓練方案免費，直接核帳",
+      status: "PAID",
+      paymentMethod: "FREE",
+    }
+    : {
+      id: crypto.randomUUID(),
+      organizationId: organization.id,
+      organizationName: organization.organizationName,
+      planId: plan.id,
+      planName: plan.name,
+      amount: plan.amount,
+      kind: "TRAINING",
+      paidAt: null,
+      quoteConfirmedAt: now,
+      accountingConfirmedAt: null,
+      createdAt: now,
+      note: parsed.note || "教育訓練開班繳費單",
+      status: "PENDING",
+      paymentMethod: "",
+      dueAt: paymentDueAt(remittanceInfo(platform).dueDays, nowDate).toISOString(),
+      slipNo: remittanceSlipNo(nowDate, crypto.randomUUID().replaceAll("-", "")),
+    };
+  platform.payments.unshift(saved);
+  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "TRAINING_PAYMENT_ISSUE", entityType: "PaymentRecord", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { organizationId: organization.id, planName: plan.name, amount: plan.amount, status: saved.status }, createdAt: now });
+  return presentPayment(saved);
+}
+
+export function confirmTrainingReconciliation(platform: PlatformState, actor: Actor, data: DemoDataset, input: unknown) {
+  assertFeature(platform, actor, "training.manage");
+  const parsed = (() => {
+    try {
+      return paymentActionSchema.parse(input);
+    } catch (error) {
+      return rejectInput(error);
+    }
+  })();
+  const row = platform.payments.find((item) => item.id === parsed.paymentId);
+  if (!row || (row.kind ?? "VERIFICATION") !== "TRAINING") throw new ClientError("找不到教育訓練付款", { status: 404, code: "NOT_FOUND" });
+  if (row.status !== "PAID_PENDING") throw new ClientError("這筆不是未核付款", { status: 400, code: "VALIDATION_ERROR" });
+  const now = new Date().toISOString();
+  const note = parsed.note?.trim();
+  row.status = "PAID";
+  row.accountingConfirmedAt = now;
+  row.paidAt = row.paidAt ?? now;
+  if (note) row.note = note.slice(0, 200);
+  data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "TRAINING_RECONCILIATION_CONFIRM", entityType: "PaymentRecord", entityId: row.id, requestId: crypto.randomUUID(), safeChanges: { planName: row.planName, amount: row.amount, note: note || undefined }, createdAt: now });
+  return presentPayment(row);
 }
 
 export function markPaidPending(_platform: PlatformState, actor: Actor, _paymentId: string): PaymentItem {

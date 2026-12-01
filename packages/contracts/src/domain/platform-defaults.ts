@@ -1,4 +1,5 @@
 import { ContentSlot, EditorialKind, UserRole } from "@mf/db/enums";
+import { categoryIntroEditorialSeeds } from "./verification-categories";
 
 export const PLATFORM_FEATURES = [
   { key: "cms.edit", label: "編輯首頁內容" },
@@ -215,22 +216,26 @@ export const DEFAULT_EDITORIAL: EditorialSeed[] = [
   editorial({ kind: EditorialKind.FEE, slug: "fee-cert-digital", groupLabel: "", title: "電子證書", summary: "核定後", body: "待填", note: "初版不自動產製", publishedOn: null, sortOrder: 3 }),
   editorial({ kind: EditorialKind.FEE, slug: "fee-cert-paper", groupLabel: "", title: "實體證書", summary: "另案申請", body: "待填", note: "印製後不退費與否，待確認", publishedOn: null, sortOrder: 4 }),
   editorial({ kind: EditorialKind.FEE, slug: "fee-renew", groupLabel: "", title: "續約", summary: "到期前辦理", body: "待填", note: "是否需重新現場複審，待確認", publishedOn: null, sortOrder: 5 }),
-  editorial({ kind: EditorialKind.FAQ, slug: "who-registers", groupLabel: "申請", title: "誰可以註冊？", summary: "", body: "前台只開放業者自行註冊。承辦、驗證人員與管理員由管理員在後台建立。", note: "", publishedOn: null, sortOrder: 1 }),
-  editorial({ kind: EditorialKind.FAQ, slug: "draft-partial", groupLabel: "申請", title: "草稿可以先不填完嗎？", summary: "", body: "可以。缺資料時不能送件，已填內容會保留。", note: "", publishedOn: null, sortOrder: 2 }),
-  editorial({ kind: EditorialKind.FAQ, slug: "pay-online", groupLabel: "費用", title: "現在可以線上付款嗎？", summary: "", body: "內部後台可以建立方案、金額與第三方付款網址。打開網址是前往該付款頁，系統本身不會扣款，也不會自動標成已付款。", note: "", publishedOn: null, sortOrder: 3 }),
-  editorial({ kind: EditorialKind.FAQ, slug: "training-required", groupLabel: "訓練", title: "上完課才可以送件嗎？", summary: "", body: "初版不會用時數擋住申請。是否列為資格，待甲方確認。", note: "", publishedOn: null, sortOrder: 4 }),
-  editorial({ kind: EditorialKind.FAQ, slug: "auto-certificate", groupLabel: "證書", title: "核定後會自動拿到證書嗎？", summary: "", body: "不會。編號、版型與效期由管理員人工登錄。", note: "", publishedOn: null, sortOrder: 5 }),
+  editorial({ kind: EditorialKind.FAQ, slug: "who-registers", groupLabel: "申請", title: "哪些類別可以申請穆斯林友善驗證？", summary: "", body: "不僅是食品及用品類產品，各類型服務或場所皆可申請，共分八大類：Halal廚房／餐廳、穆斯林友善餐廳、旅宿、環境、體驗活動、商店、旅行社與 Halal 產品。", note: "", publishedOn: null, sortOrder: 1 }),
+  editorial({ kind: EditorialKind.FAQ, slug: "draft-partial", groupLabel: "申請", title: "草稿可以先不填完嗎？", summary: "", body: "可以。系統會保留已填內容；資料齊全後再送件。", note: "", publishedOn: null, sortOrder: 2 }),
+  editorial({ kind: EditorialKind.FAQ, slug: "pay-online", groupLabel: "費用", title: "申請驗證需要多少費用？", summary: "", body: "費用依驗證類別與方案而定，註冊並選擇類別後即可取得報價。", note: "", publishedOn: null, sortOrder: 3 }),
+  editorial({ kind: EditorialKind.FAQ, slug: "training-required", groupLabel: "訓練", title: "一定要參加教育訓練嗎？", summary: "", body: "需要。無論一般或專案驗證業者，皆須完成線上課程並通過線上測驗。", note: "", publishedOn: null, sortOrder: 4 }),
+  editorial({ kind: EditorialKind.FAQ, slug: "auto-certificate", groupLabel: "證書", title: "證書有效期多久？如何續約？", summary: "", body: "證書有效期為二年。到期前系統會提醒續約，可於業者專區帶入既有資料開立續約案件。", note: "", publishedOn: null, sortOrder: 5 }),
   editorial({ kind: EditorialKind.EMAIL_DRAFT, slug: "submitted", groupLabel: "", title: "已收到驗證申請", summary: "送件完成", body: "案件編號與下一步說明。正式寄件名稱與內文待核定。", note: "", publishedOn: null, sortOrder: 1 }),
   editorial({ kind: EditorialKind.EMAIL_DRAFT, slug: "supplement", groupLabel: "", title: "請補充驗證申請資料", summary: "要求補件", body: "只列出需補充的項目，不含內部審查意見。", note: "", publishedOn: null, sortOrder: 2 }),
   editorial({ kind: EditorialKind.EMAIL_DRAFT, slug: "approved", groupLabel: "", title: "驗證申請已核定", summary: "核定", body: "證書尚未自動核發時，信中不寫成已可下載正式證書。", note: "", publishedOn: null, sortOrder: 3 }),
   editorial({ kind: EditorialKind.EMAIL_DRAFT, slug: "renewal", groupLabel: "", title: "驗證效期即將屆滿", summary: "即將到期", body: "提醒日與是否需重新審查，待確認後才寄。", note: "", publishedOn: null, sortOrder: 4 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-01", groupLabel: "", title: "穆斯林友善餐廳", summary: "", body: "依餐廳申請表：Halal 廚房／Halal 餐廳／穆斯林友善餐廳，以及餐點種類與對應附件。", note: "", publishedOn: null, sortOrder: 1 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-02", groupLabel: "", title: "穆斯林友善產品", summary: "", body: "依食用品申請表：產品清單、產線與清真小組等固定附件。", note: "", publishedOn: null, sortOrder: 2 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-03", groupLabel: "", title: "穆斯林友善旅宿", summary: "", body: "依旅宿申請表：含早餐或不含早餐；含早餐才要交廚房與菜單相關附件。", note: "", publishedOn: null, sortOrder: 3 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-04", groupLabel: "", title: "穆斯林友善商店", summary: "", body: "依商店申請表：Halal 商品一覽與陳列照片。", note: "", publishedOn: null, sortOrder: 4 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-05", groupLabel: "", title: "穆斯林友善旅行社", summary: "", body: "依旅行社申請表：中英文行程與從業人員在職證明。", note: "", publishedOn: null, sortOrder: 5 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-06", groupLabel: "", title: "穆斯林友善環境", summary: "", body: "依環境申請表：祈禱室、洗手間與指引指標照片。", note: "", publishedOn: null, sortOrder: 6 }),
-  editorial({ kind: EditorialKind.CATEGORY_INTRO, slug: "cat-07", groupLabel: "", title: "穆斯林友善體驗活動", summary: "", body: "依體驗活動申請表：價格表、器具食材與活動照片。", note: "", publishedOn: null, sortOrder: 7 }),
+  ...categoryIntroEditorialSeeds().map((item) => editorial({
+    kind: EditorialKind.CATEGORY_INTRO,
+    slug: item.slug,
+    groupLabel: "",
+    title: item.title,
+    summary: item.summary,
+    body: item.body,
+    note: "",
+    publishedOn: null,
+    sortOrder: item.sortOrder,
+  })),
 ];
 
 const SAFE_HREF = /^\/[A-Za-z0-9\-/_]*$/;

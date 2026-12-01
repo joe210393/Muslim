@@ -36,17 +36,32 @@ export async function ensureContent() {
     if (kind === EditorialKind.CATEGORY_INTRO) {
       for (const item of seeds) {
         const existing = await prisma.editorialEntry.findUnique({ where: { kind_slug: { kind, slug: item.slug } } });
-        if (existing) continue;
-        await prisma.editorialEntry.create({
+        if (!existing) {
+          await prisma.editorialEntry.create({
+            data: {
+              kind: item.kind,
+              slug: item.slug,
+              groupLabel: item.groupLabel,
+              title: item.title,
+              summary: item.summary,
+              body: item.body,
+              note: "official-icd-v1",
+              publishedOn: item.publishedOn ? new Date(`${item.publishedOn}T00:00:00.000Z`) : null,
+              sortOrder: item.sortOrder,
+            },
+          });
+          continue;
+        }
+        // 僅覆寫尚未改為官方文案、或仍標官方版本的類別介紹；管理員若改 note 則保留人工內容
+        const stale = !existing.note || existing.note === "official-icd-v1" || existing.note === "pending-official-icd-v1" || existing.body.includes("依餐廳申請表") || existing.body.includes("依食用品申請表") || existing.body.includes("依旅宿申請表");
+        if (!stale) continue;
+        await prisma.editorialEntry.update({
+          where: { id: existing.id },
           data: {
-            kind: item.kind,
-            slug: item.slug,
-            groupLabel: item.groupLabel,
             title: item.title,
             summary: item.summary,
             body: item.body,
-            note: item.note,
-            publishedOn: item.publishedOn ? new Date(`${item.publishedOn}T00:00:00.000Z`) : null,
+            note: "official-icd-v1",
             sortOrder: item.sortOrder,
           },
         });

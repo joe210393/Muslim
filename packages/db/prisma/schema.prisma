@@ -112,6 +112,7 @@ enum NotificationType {
   CASE_PROGRESS
   RENEWAL
   MANUAL
+  QUIZ_INVITE
 
   @@map("notification_type")
 }
@@ -210,6 +211,9 @@ model User {
   basicProgress           BasicTrainingProgress[]
   basicAttempts           BasicTrainingAttempt[]
   courseQuizAttempts      CourseQuizAttempt[]
+  courseQuizInvites       CourseQuizInvite[]       @relation("CourseQuizInviteRecipient")
+  courseQuizInvitesCreated CourseQuizInvite[]      @relation("CourseQuizInviteCreator")
+  quizMailInvitesCreated  QuizMailInvite[]         @relation("QuizMailInviteCreator")
   basicTraining           UserBasicTraining?
   companyTrainingRequests CompanyTrainingRequest[] @relation("CompanyTrainingRequester")
   companyTrainingReviews  CompanyTrainingRequest[] @relation("CompanyTrainingReviewer")
@@ -228,6 +232,8 @@ model Organization {
   contactPhone     String?  @map("contact_phone") @db.VarChar(30)
   contactEmail     String?  @map("contact_email") @db.VarChar(320)
   address          String?  @db.VarChar(300)
+  /** 穆斯林小組清單，固定五位；JSON 陣列 [{name,title,phone,email}]。正式欄位待確認。 */
+  muslimTeam       Json     @default("[]") @map("muslim_team")
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -236,8 +242,26 @@ model Organization {
   contracts               ContractRecord[]
   payments                PaymentRecord[]
   companyTrainingRequests CompanyTrainingRequest[]
+  documents               OrganizationDocument[]
+  quizMailInvites         QuizMailInvite[]
 
   @@map("organizations")
+}
+
+/** 單位資料可選上傳的營業登記等檔案；業者自行決定是否上傳，申請時可下載。 */
+model OrganizationDocument {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  fileId         String   @unique @map("file_id") @db.Uuid
+  /** 顯示名稱，例如營業登記影本。 */
+  label          String   @db.VarChar(120)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  file         FileObject   @relation(fields: [fileId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, createdAt])
+  @@map("organization_documents")
 }
 
 model Session {
@@ -311,6 +335,8 @@ model Application {
   resumeStatus               ApplicationStatus? @map("resume_status")
   assignedToId               String?            @map("assigned_to_id") @db.Uuid
   siteReviewerId             String?            @map("site_reviewer_id") @db.Uuid
+  /// 預約現場複審時間；初審通過時指定，之後可再調整。
+  siteReviewScheduledAt      DateTime?          @map("site_review_scheduled_at") @db.Timestamptz(6)
   siteChecks                 Json               @default("[]") @map("site_checks")
   version                    Int                @default(1)
   organizationNameSnapshot   String?            @map("organization_name_snapshot") @db.VarChar(200)
@@ -350,6 +376,7 @@ model Application {
   @@index([organizationId])
   @@index([assignedToId])
   @@index([siteReviewerId])
+  @@index([siteReviewScheduledAt])
   @@index([categoryId])
   @@index([createdAt])
   @@map("applications")
@@ -410,6 +437,7 @@ model FileObject {
 
   uploadedBy           User                    @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
   attachments          ApplicationAttachment[]
+  organizationDocuments OrganizationDocument[]
   siteImages           SiteContent[]           @relation("SiteImage")
   editorialImages      EditorialEntry[]        @relation("EditorialImage")
   courseImages         Course[]                @relation("CourseImage")
@@ -500,12 +528,35 @@ model Enrollment {
   course                 Course               @relation(fields: [courseId], references: [id], onDelete: Restrict)
   user                   User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
   quizAttempts           CourseQuizAttempt[]
+  quizInvites            CourseQuizInvite[]
   attendanceRecordedBy   User?                @relation("AttendanceRecordedBy", fields: [attendanceRecordedById], references: [id], onDelete: Restrict)
   trainingCertificate    TrainingCertificate?
 
   @@unique([courseId, userId])
   @@index([userId])
   @@map("enrollments")
+}
+
+/** 一般課測驗 Email 邀請連結；抽題數 10 或 20，每位學員隨機出題。 */
+model CourseQuizInvite {
+  id                String    @id @default(uuid()) @db.Uuid
+  tokenHash         String    @unique @map("token_hash")
+  enrollmentId      String    @map("enrollment_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  drawCount         Int       @map("draw_count")
+  passCountSnapshot Int       @map("pass_count_snapshot")
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt            DateTime? @map("used_at") @db.Timestamptz(6)
+  createdById       String    @map("created_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  user       User       @relation("CourseQuizInviteRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  createdBy  User       @relation("CourseQuizInviteCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([enrollmentId, createdAt])
+  @@index([userId, createdAt])
+  @@map("course_quiz_invites")
 }
 
 model CourseQuizAttempt {
@@ -528,11 +579,50 @@ model CourseQuizAttempt {
   @@map("course_quiz_attempts")
 }
 
+/** Email 測驗邀請：不需報名／註冊；收信 Email 對得上即可入場，作答前填中英文姓名。 */
+model QuizMailInvite {
+  id                String          @id @default(uuid()) @db.Uuid
+  tokenHash         String          @unique @map("token_hash")
+  /// OFFLINE＝管理員為線下課準備；ONLINE＝業者為公司內部線上課準備
+  purpose           QuizMailPurpose @default(OFFLINE)
+  organizationId    String?         @map("organization_id") @db.Uuid
+  recipientEmail    String          @map("recipient_email") @db.VarChar(320)
+  drawCount         Int             @map("draw_count")
+  passCountSnapshot Int             @map("pass_count_snapshot")
+  expiresAt         DateTime        @map("expires_at") @db.Timestamptz(6)
+  nameZh            String          @default("") @map("name_zh") @db.VarChar(100)
+  nameEn            String          @default("") @map("name_en") @db.VarChar(100)
+  drawnQuestionIds  Json            @default("[]") @map("drawn_question_ids")
+  answers           Json?
+  correctCount      Int             @default(0) @map("correct_count")
+  passed            Boolean         @default(false)
+  enteredAt         DateTime?       @map("entered_at") @db.Timestamptz(6)
+  startedAt         DateTime?       @map("started_at") @db.Timestamptz(6)
+  submittedAt       DateTime?       @map("submitted_at") @db.Timestamptz(6)
+  createdById       String          @map("created_by_id") @db.Uuid
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  createdBy    User          @relation("QuizMailInviteCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([purpose, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([recipientEmail, createdAt])
+  @@index([createdAt])
+  @@map("quiz_mail_invites")
+}
+
 model TrainingPolicy {
   id                         String   @id @default(uuid()) @db.Uuid
   requireBasicBeforeApply    Boolean  @default(true) @map("require_basic_before_apply")
+  /// 基礎課測驗抽題數（與一般課分開）
   quizDrawCount              Int      @default(5) @map("quiz_draw_count")
+  /// 基礎課測驗及格題數
   quizPassCount              Int      @default(4) @map("quiz_pass_count")
+  /// 一般課（課程梯次）測驗抽題數
+  courseQuizDrawCount        Int      @default(5) @map("course_quiz_draw_count")
+  /// 一般課測驗及格題數
+  courseQuizPassCount        Int      @default(4) @map("course_quiz_pass_count")
   privateRequestMinHeadcount Int      @default(20) @map("private_request_min_headcount")
   updatedById                String?  @map("updated_by_id") @db.Uuid
   version                    Int      @default(1)
@@ -579,6 +669,21 @@ model BasicTrainingQuestion {
 
   @@index([isActive, sortOrder])
   @@map("basic_training_questions")
+}
+
+/// 一般課（課程梯次）測驗題庫；與基礎課題庫完全分開。
+model CourseQuestion {
+  id           String   @id @default(uuid()) @db.Uuid
+  prompt       String   @db.VarChar(1000)
+  options      Json
+  correctIndex Int      @map("correct_index")
+  sortOrder    Int      @default(0) @map("sort_order")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([isActive, sortOrder])
+  @@map("course_questions")
 }
 
 model BasicTrainingProgress {
@@ -939,6 +1044,8 @@ model ContractRecord {
   contractNo      String         @unique @map("contract_no") @db.VarChar(32)
   organizationId  String         @map("organization_id") @db.Uuid
   applicationId   String?        @map("application_id") @db.Uuid
+  /// 對應哪一筆方案付款；一案一約，不可拿別案的合約狀態來顯示。
+  paymentId       String?        @map("payment_id") @db.Uuid
   templateId      String         @map("template_id") @db.Uuid
   title           String         @db.VarChar(200)
   bodySnapshot    String         @map("body_snapshot")
@@ -958,6 +1065,7 @@ model ContractRecord {
 
   organization  Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   application   Application?     @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  payment       PaymentRecord?   @relation(fields: [paymentId], references: [id], onDelete: SetNull)
   template      ContractTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
   faceFile      FileObject?      @relation("ContractFace", fields: [faceFileId], references: [id], onDelete: Restrict)
   signatureFile FileObject?      @relation("ContractSignature", fields: [signatureFileId], references: [id], onDelete: Restrict)
@@ -967,6 +1075,7 @@ model ContractRecord {
 
   @@index([organizationId, status])
   @@index([applicationId])
+  @@index([paymentId])
   @@map("contracts")
 }
 
@@ -997,6 +1106,22 @@ enum PaymentStatus {
   @@map("payment_status")
 }
 
+/** 驗證方案／教育訓練方案分開；訓練核帳在教育訓練模組，不發約、不開通驗證服務。 */
+enum PlanKind {
+  VERIFICATION
+  TRAINING
+
+  @@map("plan_kind")
+}
+
+/** 管理員線下課邀請／業者公司線上課邀請。 */
+enum QuizMailPurpose {
+  OFFLINE
+  ONLINE
+
+  @@map("quiz_mail_purpose")
+}
+
 model ServicePlan {
   id          String   @id @default(uuid()) @db.Uuid
   name        String   @db.VarChar(80)
@@ -1004,6 +1129,7 @@ model ServicePlan {
   description String   @default("") @db.VarChar(4000)
   paymentUrl  String   @default("") @map("payment_url") @db.VarChar(500)
   isActive    Boolean  @default(true) @map("is_active")
+  kind        PlanKind @default(VERIFICATION)
   version     Int      @default(1)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1012,6 +1138,7 @@ model ServicePlan {
   images   ServicePlanImage[]
   viewers  ServicePlanViewer[]
 
+  @@index([kind, isActive])
   @@map("service_plans")
 }
 
@@ -1053,6 +1180,7 @@ model PaymentRecord {
   planName         String        @map("plan_name") @db.VarChar(80)
   amount           Int
   status           PaymentStatus @default(PENDING)
+  kind             PlanKind      @default(VERIFICATION)
   merchantTradeNo  String?       @unique @map("merchant_trade_no") @db.VarChar(20)
   ecpayTradeNo     String?       @map("ecpay_trade_no") @db.VarChar(20)
   paymentMethod    String        @default("") @map("payment_method") @db.VarChar(20)
@@ -1072,9 +1200,11 @@ model PaymentRecord {
   plan         ServicePlan  @relation(fields: [planId], references: [id], onDelete: Restrict)
   recordedBy   User?        @relation("PaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   receipt      FileObject?  @relation("PaymentReceipt", fields: [receiptFileId], references: [id], onDelete: Restrict)
+  contracts    ContractRecord[]
 
   @@index([organizationId, paidAt])
   @@index([organizationId, status])
+  @@index([kind, status])
   @@index([status, dueAt])
   @@index([status])
   @@index([paidAt])

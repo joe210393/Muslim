@@ -4,6 +4,11 @@
 
 | 日期 | 變更 | 處理 |
 |---|---|---|
+| 2026-12-01 | 測驗邀請用途＋業者可寄 | migration `20261201220000_quiz_mail_purpose`。`quiz_mail_purpose`（OFFLINE／ONLINE）、`organization_id`。管理員＝線下課；業者＝公司線上課 |
+| 2026-12-01 | 免註冊 Email 線上測驗＋訓練方案 | migration `20261201210000_quiz_mail_and_training_plan`。`quiz_mail_invites`；`plan_kind`（VERIFICATION／TRAINING）掛在 `service_plans`／`payment_records`。公開 `/quiz/:token`；訓練核帳在教育訓練 |
+| 2026-12-01 | 一般課 Email 測驗邀請 | migration `20261201200000_course_quiz_invite`。`course_quiz_invites`；`notification_type` 增 `QUIZ_INVITE`。寄送可選 10／20 題 |
+| 2026-12-01 | 單位資料可選上傳營業登記等檔案 | migration `20261201190000_organization_documents`。`organization_documents` 連 `file_objects`；申請時可下載 |
+| 2026-12-01 | 業者人員資料新增穆斯林小組清單 | migration `20261201180000_organization_muslim_team`。`organizations.muslim_team` JSON 固定五人（姓名／職稱／電話／Email） |
 | 2026-11-26 | 每一頁可設自己的背景圖 | migration `20261126001500_site_page_background`。`site_pages.draft_background`／`published_background`；前台讀 `backgroundImage`；空＝全站預設底色 |
 | 2026-11-22 | 合約可修改與收回 | migration `20261122190000_contract_fill_snapshot`。`contracts.fill_snapshot` 留下黃底欄位。`VOID` 對廠商表示已收回 |
 | 2026-11-22 | 證書範本改存資料庫 | migration `20261122180000_certificate_templates`。首次讀取寫入與展示模式相同的 11 份官方內文 |
@@ -36,3 +41,5 @@
 | 2026-10-28 | 申請類別改為空白申請表 | 沒有新增欄位。`application_categories` 的名稱改為七份空白表。另建已確認的 `category_form_versions`。已建立的案件仍指向舊版本 |
 | 2026-10-28 | 檢查表照片 | 沒有新增欄位。新的表單版本在附件定義加上 `group: checklist`。已建立的案件仍用沒有檢查表的版本 |
 | 2026-10-28 | 指定複審人員與現場結果 | migration `20261028000000_site_reviewer`。`applications.site_reviewer_id` 在初審通過時指定。`applications.site_checks` 記附件通過或沒通過。`application_attachments.captured_on_site` 標記檢查表上補拍的現場照片。既有列用預設空值 |
+| 2026-12-01 | 複審預約時間 | migration `20261201150000_site_review_scheduled_at`。`applications.site_review_scheduled_at`；初審通過必填，複審中可調整 |
+| 2026-12-01 | 複審檢查業者簽名告知 | 無 migration。`site_checks` JSON 增加 `acknowledgedAt`／`acknowledgerName`／`signatureDataUrl`；通過或沒通過都需簽名 |

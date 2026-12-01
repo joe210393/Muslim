@@ -1,14 +1,14 @@
-import { SITE_BUILTIN_PAGES, SITE_SECTION_STYLES, siteBuiltinPage, siteListWidgetKinds, sitePageKindLabels, siteSectionStyleLabels, siteWidgetStyleOptions, type SiteBuiltinSlug, type SitePageItem, type SitePageKind, type SiteSectionStyle, type SiteWidgetStyle } from "@mf/contracts";
+import { SITE_SECTION_STYLES, siteBuiltinPage, siteListWidgetKinds, siteSectionStyleLabels, siteWidgetStyleOptions, type SiteBuiltinSlug, type SitePageItem, type SiteSectionStyle, type SiteWidgetStyle } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
 import { useServices } from "../../../app/session";
 import { confirmDelete } from "../../../components/ui";
+import { brand } from "../../../content/site-content";
 import { ClientError } from "../../../services/types";
 import "../../../styles/preview.css";
 import "../../../styles/preview-studio.css";
 import {
-  blankSections,
   blankTable,
   column,
   library,
@@ -62,15 +62,9 @@ export function SiteStudio() {
   const list = useQuery({ queryKey: listKey, queryFn: () => services.adminSitePages() });
   const site = useQuery({ queryKey: ["site-content", services.mode], queryFn: () => services.publicSite() });
   const pages = list.data ?? [];
-  const [searchParams] = useSearchParams();
-  const [target, setTarget] = useState<Target>(() => {
-    const fixed = SITE_BUILTIN_PAGES.find((item) => item.slug === searchParams.get("page"));
-    return { kind: "fixed", slug: fixed?.slug ?? "home" };
-  });
+  const [target] = useState<Target>({ kind: "fixed", slug: "home" });
   const [working, setWorking] = useState<Working | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
-  const [newName, setNewName] = useState("");
-  const [newSlug, setNewSlug] = useState("");
   const [adding, setAdding] = useState<WidgetKind>("text");
   const [overId, setOverId] = useState<string | null>(null);
   const [showPages, setShowPages] = useState(() => !window.matchMedia("(max-width: 980px)").matches);
@@ -109,7 +103,7 @@ export function SiteStudio() {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = "頁面編輯 · MuslimTW";
+    document.title = `一頁式主頁 · ${brand.name}`;
     return () => {
       document.title = previous;
     };
@@ -148,16 +142,6 @@ export function SiteStudio() {
     return pages.find((item) => item.slug === next.slug);
   }
 
-  function open(next: Target) {
-    if (dirty && !window.confirm("這一頁還沒儲存，要放棄修改嗎？")) return;
-    const nextRecord = recordFor(next);
-    setWorking(nextRecord ? fromItem(nextRecord) : next.kind === "fixed" ? fromDefault(next.slug, site.data) : null);
-    setTarget(next);
-    setSelection(null);
-    setNotice(null);
-    if (window.matchMedia("(max-width: 980px)").matches) setShowPages(false);
-  }
-
   function updateSections(recipe: (sections: Section[]) => Section[]) {
     setWorking((current) => current ? { ...current, sections: recipe(current.sections) } : current);
   }
@@ -179,8 +163,7 @@ export function SiteStudio() {
   if (list.error) return <p className="studio-loading" role="alert">頁面清單載入失敗：{errorText(list.error)}</p>;
   if (site.error) return <p className="studio-loading" role="alert">網站內容載入失敗：{errorText(site.error)}</p>;
 
-  const customPages = pages.filter((item) => !item.builtin);
-  const headerNames = [...SITE_BUILTIN_PAGES.map((item) => item.name), ...customPages.filter((item) => item.inHeader && item.publishedAt).map((item) => item.name)];
+  const headerNames = ["驗證好處", "驗證類別", "驗證流程", "教育訓練", "常見問題", "聯絡我們"];
   const sections = working?.sections ?? [];
 
   function locatedWidget(widgetId: string) {
@@ -241,36 +224,6 @@ export function SiteStudio() {
     setOverId(null);
   }
 
-  async function dropPage(targetId: string) {
-    const source = drag.current;
-    drag.current = null;
-    setOverId(null);
-    if (!source || source.kind !== "page" || source.id === targetId) return;
-    const from = customPages.findIndex((item) => item.id === source.id);
-    const to = customPages.findIndex((item) => item.id === targetId);
-    if (from < 0 || to < 0) return;
-    const next = move(customPages, from, to);
-    await run(async () => {
-      const saved = await services.reorderSitePages({ items: next.map((item) => ({ id: item.id, expectedVersion: item.version })) });
-      queryClient.setQueryData(listKey, saved);
-      void queryClient.invalidateQueries({ queryKey: ["site-pages"] });
-      setNotice({ tone: "ok", text: "頁首順序已更新" });
-    });
-  }
-
-  async function addPage(kind: SitePageKind) {
-    const name = newName.trim() || (kind === "PRODUCT" ? "新商品頁" : "新頁面");
-    await run(async () => {
-      const created = await services.createSitePage({ slug: newSlug.trim(), name, kind, inHeader: true, sections: blankSections(kind, name) });
-      remember(created);
-      setTarget({ kind: "page", id: created.id });
-      setSelection(null);
-      setNewName("");
-      setNewSlug("");
-      setNotice({ tone: "ok", text: `已新增「${created.name}」，網址 ${created.path}。發布後才會出現在前台。` });
-    });
-  }
-
   const selectedSection = sections.find((item) => selection?.kind === "section" && item.id === selection.id)
     ?? (selection?.kind === "column" ? locatedColumn(selection.id)?.section : null)
     ?? (selection?.kind === "widget" ? locatedWidget(selection.id)?.section : null)
@@ -288,52 +241,12 @@ export function SiteStudio() {
   return (
     <div className={`studio${showPages ? "" : " is-pages-collapsed"}${showInspector ? "" : " is-inspector-collapsed"}`}>
       <aside className="studio-side">
-        <button className="studio-collapse" type="button" aria-expanded={showPages} onClick={() => setShowPages((value) => !value)}>{showPages ? "收合頁面" : "頁面"}</button>
-        <img src="/preview/logo.png" alt="MuslimTW" />
-        <p>草稿只有後台看得到。按「發布」後前台才會換成新內容。</p>
-        <p className="studio-side-title">網站頁面</p>
-        <nav aria-label="網站頁面">
-          {SITE_BUILTIN_PAGES.map((item) => {
-            const own = pages.find((row) => row.slug === item.slug);
-            const current = own ? record?.id === own.id : target.kind === "fixed" && target.slug === item.slug;
-            return (
-              <div key={item.slug} className="studio-page-row">
-                <span className="studio-grip" aria-hidden="true" />
-                <button type="button" aria-current={current ? "page" : undefined} onClick={() => open({ kind: "fixed", slug: item.slug })}>{item.name}</button>
-                <span className="studio-tags">{own ? (own.publishedAt ? (own.hasUnpublishedChanges ? "有草稿" : "已發布") : "草稿") : item.path}</span>
-              </div>
-            );
-          })}
-        </nav>
-        <p className="studio-side-title">自訂頁（可拖曳排序）</p>
-        <nav aria-label="自訂頁">
-          {customPages.length === 0 ? <p className="studio-help">還沒有自訂頁。</p> : customPages.map((item) => (
-            <div
-              key={item.id}
-              className={`studio-page-row${item.id === overId ? " is-over" : ""}`}
-              onDragOver={(event) => {
-                if (drag.current?.kind !== "page") return;
-                event.preventDefault();
-                setOverId(item.id);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                void dropPage(item.id);
-              }}
-            >
-              <span className="studio-grip" draggable aria-label={`搬移${item.name}`} onDragStart={() => { drag.current = { kind: "page", id: item.id, columnId: "" }; }}>⋮⋮</span>
-              <button type="button" aria-current={record?.id === item.id ? "page" : undefined} onClick={() => open({ kind: "page", id: item.id })}>{item.name}</button>
-              <span className="studio-tags">{item.publishedAt ? (item.inHeader ? "頁首" : "已發布") : "未發布"}{item.kind === "PRODUCT" ? " · 商品" : ""}</span>
-            </div>
-          ))}
-        </nav>
-        <label className="studio-side-field">新頁面名稱<input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="例如：交通資訊" /></label>
-        <label className="studio-side-field">網址代碼<input value={newSlug} onChange={(event) => setNewSlug(event.target.value.toLowerCase())} placeholder="例如：transport" /></label>
-        <p className="studio-help">網址會是 /p/代碼；只能用小寫英文、數字與連字號。</p>
-        <div className="studio-side-actions">
-          <button type="button" disabled={busy} onClick={() => void addPage("PAGE")}>加入一般頁</button>
-          <button type="button" disabled={busy} onClick={() => void addPage("PRODUCT")}>加入商品內頁</button>
-        </div>
+        <button className="studio-collapse" type="button" aria-expanded={showPages} onClick={() => setShowPages((value) => !value)}>{showPages ? "收合說明" : "說明"}</button>
+        <img src={brand.logoSrc} alt={brand.logoAlt} />
+        <p className="studio-side-title">一頁式主頁</p>
+        <p>前台固定顯示一頁式雛型（好處／類別／流程／訓練／FAQ／聯絡）。此處可改章節文案草稿；若畫布還是舊多頁內容，請按「改回預設版面」。</p>
+        <p className="studio-help">目前前台以一頁式雛型為準，不會被舊 CMS 發布蓋過。</p>
+        <p className="studio-tags">{record ? (record.publishedAt ? (record.hasUnpublishedChanges ? "有草稿" : "已存檔") : "草稿") : "預設版面"} · /</p>
         <p><Link to="/admin">回後台</Link></p>
       </aside>
       <main className="studio-main">
@@ -370,10 +283,10 @@ export function SiteStudio() {
                     const base = dirty || !record ? await saveDraft() : record;
                     if (!base) return;
                     remember(await services.publishSitePage(base.id, base.version));
-                    setNotice({ tone: "ok", text: "已發布，前台已換成這個版本" });
+                    setNotice({ tone: "ok", text: "草稿已存檔。前台目前固定顯示一頁式雛型。" });
                   })}
                 >
-                  發布
+                  存檔
                 </button>
               </>
             ) : null}
@@ -387,7 +300,7 @@ export function SiteStudio() {
             <div ref={measureSheet} className={`studio-frame is-${frame}`}>
               <div className="pv studio-sheet pv-build" style={working.backgroundImage ? { backgroundImage: `linear-gradient(rgba(244, 239, 230, 0.88), rgba(244, 239, 230, 0.92)), url(${JSON.stringify(working.backgroundImage)})`, backgroundSize: "cover", backgroundPosition: "center", backgroundAttachment: "local" } : undefined}>
                 <div className={`studio-site-header${headerCollapsed ? " is-collapsed" : ""}`}>
-                  <strong>MuslimTW</strong>
+                  <strong>{brand.name}</strong>
                   {headerCollapsed ? (
                     <button type="button" className="studio-site-menu" aria-expanded={headerMenuOpen} aria-label={headerMenuOpen ? "關閉選單" : "打開選單"} onClick={() => setHeaderMenuOpen((value) => !value)}>
                       <span aria-hidden="true"><i /><i /><i /></span>
@@ -500,15 +413,10 @@ export function SiteStudio() {
                 <span className="studio-field-label">頁面名稱</span>
                 <input value={working.name} maxLength={80} onChange={(event) => setWorking({ ...working, name: event.target.value })} />
               </label>
-              {fixedInfo ? <p className="studio-help">固定頁 · 網址 {fixedInfo.path}{record ? "" : " · 還沒存過，按「儲存草稿」或「發布」後才會留下紀錄"}</p> : record ? (
-                <>
-                  <p className="studio-help">{sitePageKindLabels[record.kind]} · 網址 {record.path}</p>
-                  <label className="studio-check">
-                    <input type="checkbox" checked={working.inHeader} onChange={(event) => setWorking({ ...working, inHeader: event.target.checked })} />
-                    放進頁首（發布後才會出現）
-                  </label>
-                </>
-              ) : null}
+              <p className="studio-help">
+                一頁式主頁 · 網址 /
+                {record ? " · 編輯後按「發布」，前台首頁會改成此版面" : " · 還沒存過，按「儲存草稿」或「發布」後才會留下紀錄"}
+              </p>
               <div className="studio-field">
                 <span className="studio-field-label">這一頁的背景圖</span>
                 <p className="studio-help">只影響這一頁。不設就用全站預設底色。</p>
@@ -550,15 +458,13 @@ export function SiteStudio() {
                           await services.deleteSitePage(record.id, record.version);
                           queryClient.setQueryData<SitePageItem[]>(listKey, (old) => (old ?? []).filter((item) => item.id !== record.id));
                           void queryClient.invalidateQueries({ queryKey: ["site-pages"] });
-                          const next: Target = fixedInfo ? { kind: "fixed", slug: fixedInfo.slug } : { kind: "fixed", slug: "home" };
-                          setWorking(fromDefault(next.slug, site.data));
-                          setTarget(next);
+                          setWorking(fromDefault("home", site.data));
                           setSelection(null);
-                          setNotice({ tone: "ok", text: fixedInfo ? "已改回預設版面" : "頁面已刪除" });
+                          setNotice({ tone: "ok", text: "已改回預設版面" });
                         });
                       }}
                     >
-                      {fixedInfo ? "改回預設版面" : "刪除此頁"}
+                      改回預設版面
                     </button>
                   ) : null}
                 </div>

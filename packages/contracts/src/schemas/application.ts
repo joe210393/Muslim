@@ -7,6 +7,7 @@ import {
   configurationStatusSchema,
   nullableText,
 } from "./common";
+import { siteReviewSlots } from "../domain/site-review-schedule";
 
 export const categorySummarySchema = z.object({
   id: z.string().uuid(),
@@ -28,6 +29,8 @@ export const applicationListItemSchema = z.object({
   applicationNo: z.string(),
   organizationId: z.string().uuid(),
   organizationName: z.string(),
+  /** 業者統編；列表「業者名稱／編號」用。 */
+  taxId: z.string().nullable(),
   categoryId: z.string().uuid(),
   categoryCode: z.string(),
   categoryName: z.string(),
@@ -36,6 +39,8 @@ export const applicationListItemSchema = z.object({
   assignedToName: z.string().nullable(),
   siteReviewerId: z.string().uuid().nullable(),
   siteReviewerName: z.string().nullable(),
+  /** 預約現場複審時間；初審通過時指定，之後可調整。業者端不回傳。 */
+  siteReviewScheduledAt: z.string().datetime().nullable(),
   /** 由 certifications 關聯帶出；尚未發證為 null。 */
   certificateNo: z.string().nullable(),
   issuedOnDate: z.string().nullable(),
@@ -61,6 +66,11 @@ export const attachmentSchema = z.object({
 export const siteCheckSchema = z.object({
   key: z.string().min(1).max(64),
   result: z.enum(["pass", "fail"]),
+  /** 業者已簽名表示知悉通過／未通過結果。 */
+  acknowledgedAt: z.string().datetime().optional(),
+  acknowledgerName: z.string().trim().min(1).max(100).optional(),
+  /** 手寫簽名 PNG data URL；現場告知用。 */
+  signatureDataUrl: z.string().regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/).max(600_000).optional(),
 });
 
 export const siteChecksSchema = z.array(siteCheckSchema).max(80);
@@ -68,6 +78,10 @@ export const siteChecksSchema = z.array(siteCheckSchema).max(80);
 export function parseSiteChecks(value: unknown) {
   const parsed = siteChecksSchema.safeParse(value);
   return parsed.success ? parsed.data : [];
+}
+
+export function siteCheckAcknowledged(check: z.infer<typeof siteCheckSchema> | undefined) {
+  return Boolean(check?.acknowledgedAt && check.acknowledgerName?.trim() && check.signatureDataUrl?.startsWith("data:image/png;base64,"));
 }
 
 export const applicationContentSchema = z.object({
@@ -155,12 +169,24 @@ export const reviewActionSchema = z.object({
   internalNote: z.string().trim().max(2000).optional(),
   fieldReviews: fieldReviewsSchema.optional(),
   siteReviewerId: z.string().uuid().optional(),
+  /** 初審通過時必填：預約複審日期（YYYY-MM-DD，台北日）。 */
+  siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  /** 初審通過時必填：上午或下午。 */
+  siteReviewSlot: z.enum(siteReviewSlots).optional(),
+});
+
+export const updateSiteReviewScheduleSchema = z.object({
+  expectedVersion: z.number().int(),
+  siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  siteReviewSlot: z.enum(siteReviewSlots),
 });
 
 export const saveSiteCheckSchema = z.object({
   expectedVersion: z.number().int(),
   requirementKey: z.string().trim().min(1).max(64),
   result: z.enum(["pass", "fail"]),
+  acknowledgerName: z.string().trim().min(1).max(100),
+  signatureDataUrl: z.string().regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/).max(600_000),
 });
 
 export const saveFieldReviewsSchema = z.object({

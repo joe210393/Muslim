@@ -1,18 +1,41 @@
-import { homePathForRole, SITE_BUILTIN_PAGES, siteBuiltinPage, userRoleLabels, type SiteBuiltinSlug, type UserRole } from "@mf/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { homePathForRole, siteBuiltinPage, userRoleLabels, type SiteBuiltinSlug, type UserRole } from "@mf/contracts";
 import { useEffect, useState, type CSSProperties } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router";
+import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router";
 import { useServices, useSession } from "../../../app/session";
-import { SupportButton } from "../../../components/shell/Shell";
-import { usePublishedPages, type Section } from "./preview-pages";
-import { defaultSections } from "./site-defaults";
+import { ContactSpecialistFab } from "../../../components/ContactSpecialistFab";
+import { brand } from "../../../content/site-content";
+import { HomePage } from "../HomePage";
+import { type Section } from "./preview-pages";
 import { PreviewWidgetBody } from "./preview-widget-view";
 import "../../../styles/preview.css";
+import "../../../styles/public-home.css";
+
+export const HOME_ANCHORS = [
+  ["/#benefits", "驗證好處"],
+  ["/#intro", "驗證類別"],
+  ["/#process", "驗證流程"],
+  ["/#training", "教育訓練"],
+  ["/#faq", "常見問題"],
+  ["/#contact", "聯絡我們"],
+] as const;
+
+/** 舊多頁網址改導回一頁式對應章節。 */
+export const PUBLIC_PAGE_REDIRECTS: Record<string, string> = {
+  "/verification": "/#intro",
+  "/places": "/",
+  "/dining": "/",
+  "/stay": "/",
+  "/about": "/",
+  "/news": "/",
+  "/faq": "/#faq",
+  "/contact": "/#contact",
+  "/courses": "/#training",
+};
 
 function usePageTitle(title: string) {
   useEffect(() => {
     const previous = document.title;
-    document.title = `${title} · MuslimTW`;
+    document.title = `${title} · ${brand.name}`;
     return () => {
       document.title = previous;
     };
@@ -21,24 +44,23 @@ function usePageTitle(title: string) {
 
 function SiteFrame() {
   const location = useLocation();
-  const published = usePublishedPages();
-  const nav: ReadonlyArray<readonly [string, string]> = [...SITE_BUILTIN_PAGES.map((page) => [page.path, page.name] as const), ...(published.data ?? []).filter((page) => page.inHeader).map((page) => [page.path, page.name] as const)];
   const session = useSession();
   const services = useServices();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+
   useEffect(() => {
     setOpen(false);
-    window.scrollTo(0, 0);
+    if (!location.hash) window.scrollTo(0, 0);
   }, [location.pathname]);
+
   return (
-    <div className="pv">
+    <div className="pv is-landing">
       <header className={`pv-header${open ? " is-open" : ""}`}>
-        <Link to="/" className="pv-brand">
-          <img src="/preview/logo.png" alt="MuslimTW" />
+        <Link to="/" className="pv-brand" aria-label={brand.publicTitle}>
+          <img src={brand.logoSrc} alt={brand.logoAlt} />
           <span className="pv-brand-text">
-            <strong>MuslimTW</strong>
-            <small>穆斯林友善驗證</small>
+            <strong>{brand.publicTitle}</strong>
           </span>
         </Link>
         <button
@@ -54,8 +76,8 @@ function SiteFrame() {
           </span>
         </button>
         <nav id="pv-site-nav" className={open ? "pv-nav open" : "pv-nav"} aria-label="前台">
-          {nav.map(([href, label]) => (
-            <NavLink key={href} to={href} end={href === "/"} onClick={() => setOpen(false)}>{label}</NavLink>
+          {HOME_ANCHORS.map(([href, label]) => (
+            <a key={href} className="pv-nav-mobile-only" href={href} onClick={() => setOpen(false)}>{label}</a>
           ))}
           {session.user ? (
             <>
@@ -76,34 +98,18 @@ function SiteFrame() {
               </button>
             </>
           ) : (
-            <Link className="pv-login" to="/login" onClick={() => setOpen(false)}>業者登入</Link>
+            <Link className="pv-login" to="/login" onClick={() => setOpen(false)}>登入／註冊</Link>
           )}
         </nav>
       </header>
+      <div className="pv-subnav" aria-label="主頁章節">
+        {HOME_ANCHORS.map(([href, label]) => (
+          <a key={href} href={href}>{label}</a>
+        ))}
+      </div>
       {open ? <button type="button" className="pv-nav-backdrop" aria-label="關閉選單" onClick={() => setOpen(false)} /> : null}
       <Outlet />
-      <SupportButton />
-      <footer className="pv-footer">
-        <div className="pv-footer-grid">
-          <div>
-            <img className="logo" src="/preview/logo.png" alt="MuslimTW" />
-            <p>用風景、餐食、旅宿與禮拜，說明台灣的穆斯林友善驗證。</p>
-            <div className="pv-partners">
-              <img src="/preview/partner-tourism.jpg" alt="交通部觀光署識別" />
-              <img src="/preview/partner-center.png" alt="旅遊服務中心識別" />
-            </div>
-          </div>
-          <div>
-            <strong>瀏覽</strong>
-            {nav.map(([href, label]) => <Link key={href} to={href}>{label}</Link>)}
-          </div>
-          <div>
-            <strong>申請</strong>
-            <Link to="/verification">看七類驗證</Link>
-            <Link to="/login">業者登入後建立申請</Link>
-          </div>
-        </div>
-      </footer>
+      <ContactSpecialistFab />
     </div>
   );
 }
@@ -117,32 +123,23 @@ export function PageFrame() {
 }
 
 export function PublishedPage() {
-  const { slug = "" } = useParams();
-  const published = usePublishedPages();
-  const page = published.data?.find((item) => item.path === `/p/${slug}`);
-  usePageTitle(page?.name ?? "頁面");
-  if (published.isLoading) return <PageLoading />;
-  if (published.error) return <p className="pv-section">頁面暫時無法載入，請稍後再試。</p>;
-  if (!page) return <div className="pv-section"><p>找不到這個頁面，可能已經下架。</p><Link className="pv-btn primary" to="/">回首頁</Link></div>;
-  return <BuiltSections sections={page.sections} backgroundImage={page.backgroundImage} />;
+  return <Navigate to="/" replace />;
 }
 
-/** 頁首固定的頁：有發布過就用發布的版面，否則用預設版面（消息、問答等從現有資料產生）。 */
+/** 前台只保留一頁式主頁（固定雛型版面，不受舊多頁 CMS 發布蓋過）。 */
 export function SitePageView({ slug }: { slug: SiteBuiltinSlug }) {
-  const services = useServices();
-  const published = usePublishedPages();
-  const site = useQuery({ queryKey: ["site-content", services.mode], queryFn: () => services.publicSite() });
-  const page = published.data?.find((item) => item.slug === slug);
-  usePageTitle(page?.name ?? siteBuiltinPage(slug)?.name ?? "頁面");
-  if (published.isLoading || (!page && site.isLoading)) return <PageLoading />;
-  if (published.error || (!page && site.error)) return <p className="pv-section" role="alert">頁面暫時無法載入，請稍後再試。</p>;
-  return <BuiltSections sections={page?.sections ?? defaultSections(slug, site.data)} backgroundImage={page?.backgroundImage ?? ""} />;
+  usePageTitle(brand.name);
+  if (slug !== "home") {
+    const path = siteBuiltinPage(slug)?.path ?? "/";
+    return <Navigate to={PUBLIC_PAGE_REDIRECTS[path] ?? "/"} replace />;
+  }
+  return <HomePage />;
 }
 
 function pageBackgroundStyle(backgroundImage: string | undefined): CSSProperties | undefined {
   if (!backgroundImage) return undefined;
   return {
-    backgroundImage: `linear-gradient(rgba(244, 239, 230, 0.88), rgba(244, 239, 230, 0.92)), url(${JSON.stringify(backgroundImage)})`,
+    backgroundImage: `linear-gradient(rgba(245, 241, 232, 0.88), rgba(245, 241, 232, 0.92)), url(${JSON.stringify(backgroundImage)})`,
     backgroundSize: "cover",
     backgroundPosition: "center",
     backgroundRepeat: "no-repeat",
@@ -150,11 +147,25 @@ function pageBackgroundStyle(backgroundImage: string | undefined): CSSProperties
   };
 }
 
-function BuiltSections({ sections, backgroundImage = "" }: { sections: Section[]; backgroundImage?: string }) {
+const ONE_PAGE_ANCHORS: Record<string, string> = {
+  驗證好處: "benefits",
+  驗證類別: "intro",
+  驗證流程: "process",
+  教育訓練: "training",
+  常見問題: "faq",
+  聯絡我們: "contact",
+};
+
+/** 頁面編輯器預覽用；前台公開頁固定走 HomePage。 */
+export function BuiltSections({ sections, backgroundImage = "" }: { sections: Section[]; backgroundImage?: string }) {
   return (
     <article className="pv-build pv-built-page" data-has-bg={backgroundImage ? "true" : undefined} style={pageBackgroundStyle(backgroundImage)}>
       {sections.filter((entry) => !entry.hidden).map((entry) => (
-        <section key={entry.id} className={`pv-built-section${entry.style ? ` is-${entry.style}` : ""}`}>
+        <section
+          key={entry.id}
+          id={ONE_PAGE_ANCHORS[entry.name]}
+          className={`pv-built-section${entry.style ? ` is-${entry.style}` : ""}`}
+        >
           <div className="pv-build-columns">
             {entry.columns.map((col) => (
               <div key={col.id} className="pv-build-column" data-width={col.width}>
@@ -168,6 +179,3 @@ function BuiltSections({ sections, backgroundImage = "" }: { sections: Section[]
   );
 }
 
-function PageLoading() {
-  return <p className="pv-section" aria-busy="true">載入中…</p>;
-}

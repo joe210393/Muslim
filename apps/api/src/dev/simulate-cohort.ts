@@ -435,7 +435,7 @@ async function main() {
           current = await applications.reviewApplication(env, officerActor, current.id, { action: ApplicationAction.REQUEST_SUPPLEMENT, expectedVersion: current.version, requestId: randomUUID(), fieldReviews });
         }
         if (scenario.includes("複審") || scenario.includes("待核定") || scenario.includes("已核定") || scenario.includes("合約")) {
-          current = await applications.reviewApplication(env, officerActor, current.id, { action: ApplicationAction.PASS_INITIAL, expectedVersion: current.version, requestId: randomUUID(), internalNote: reviewComment, siteReviewerId: officer.id });
+          current = await applications.reviewApplication(env, officerActor, current.id, { action: ApplicationAction.PASS_INITIAL, expectedVersion: current.version, requestId: randomUUID(), internalNote: reviewComment, siteReviewerId: officer.id, siteReviewDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" }), siteReviewSlot: "MORNING" });
         }
         if (scenario.includes("待核定") || scenario.includes("已核定") || scenario.includes("合約")) {
           current = await applications.reviewApplication(env, officerActor, current.id, { action: ApplicationAction.PASS_SECOND, expectedVersion: current.version, requestId: randomUUID(), internalNote: reviewComment });

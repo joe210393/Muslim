@@ -33,13 +33,21 @@ export function planIsVisibleToUser(visibleUserIds: string[], userId: string) {
   return visibleUserIds.includes(userId);
 }
 
-/** 1124 規格：註冊報價 → 繳費及開發票。核帳後案件進入「未申請」。 */
+/** 案件表「付款」欄：尚未發單顯示 —；發單後才是未付款／已付款／未成立。後台工作流另見 desk 名稱。 */
 export const paymentStatusLabels: Record<PaymentStatusValue, { label: string; tone: "neutral" | "info" | "success" | "warning" | "danger" }> = {
-  QUOTED: { label: "未核案件", tone: "warning" },
+  QUOTED: { label: "—", tone: "neutral" },
   PENDING: { label: "未付款", tone: "info" },
-  PAID_PENDING: { label: "未核付款", tone: "warning" },
-  PAID: { label: "已核帳（未申請）", tone: "success" },
+  PAID_PENDING: { label: "已付款", tone: "warning" },
+  PAID: { label: "已付款", tone: "success" },
   VOID: { label: "未成立", tone: "danger" },
+};
+
+/** 後台付款工作台分頁名稱（與案件表付款欄不同）。 */
+export const paymentDeskTabLabels: Record<"QUOTED" | "PENDING" | "PAID_PENDING" | "VOID", string> = {
+  QUOTED: "未核案件",
+  PENDING: "未付款",
+  PAID_PENDING: "未核付款",
+  VOID: "未成立",
 };
 
 export const paymentDecisionLabels = {

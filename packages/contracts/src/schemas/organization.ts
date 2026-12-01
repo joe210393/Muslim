@@ -3,6 +3,45 @@ import { applicationStatusSchema, nullableText } from "./common";
 import { paymentStatusSchema } from "./payments";
 import { staffFeatureKeySchema } from "./platform";
 
+/** 穆斯林小組單人基本資料（示範欄位：正式欄名待甲方確認）。 */
+export const muslimTeamMemberSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  title: z.string().trim().min(1).max(100),
+  phone: z.string().trim().min(1).max(30),
+  email: z.string().trim().email().max(320),
+});
+
+/** 儲存／讀取時固定五位；未填齊時姓名等可為空字串（僅讀取）。 */
+export const muslimTeamMemberDraftSchema = z.object({
+  name: z.string().max(100),
+  title: z.string().max(100),
+  phone: z.string().max(30),
+  email: z.string().max(320),
+});
+
+export const muslimTeamSchema = z.array(muslimTeamMemberSchema).length(5);
+export const muslimTeamDraftSchema = z.array(muslimTeamMemberDraftSchema).length(5);
+
+export function emptyMuslimTeam(): Array<z.infer<typeof muslimTeamMemberDraftSchema>> {
+  return Array.from({ length: 5 }, () => ({ name: "", title: "", phone: "", email: "" }));
+}
+
+export function normalizeMuslimTeam(value: unknown): Array<z.infer<typeof muslimTeamMemberDraftSchema>> {
+  const fallback = emptyMuslimTeam();
+  if (!Array.isArray(value)) return fallback;
+  return fallback.map((slot, index) => {
+    const row = value[index];
+    if (!row || typeof row !== "object") return slot;
+    const item = row as Record<string, unknown>;
+    return {
+      name: typeof item.name === "string" ? item.name.slice(0, 100) : "",
+      title: typeof item.title === "string" ? item.title.slice(0, 100) : "",
+      phone: typeof item.phone === "string" ? item.phone.slice(0, 30) : "",
+      email: typeof item.email === "string" ? item.email.slice(0, 320) : "",
+    };
+  });
+}
+
 export const organizationSchema = z.object({
   id: z.string().uuid(),
   organizationName: z.string(),
@@ -11,6 +50,7 @@ export const organizationSchema = z.object({
   contactPhone: z.string().nullable(),
   contactEmail: z.string().nullable(),
   address: z.string().nullable(),
+  muslimTeam: muslimTeamDraftSchema,
   updatedAt: z.string().datetime(),
 });
 
@@ -21,6 +61,7 @@ export const organizationPatchSchema = z
     contactPhone: nullableText(30).optional(),
     contactEmail: z.union([z.string().trim().email().max(320), z.null()]).optional(),
     address: nullableText(300).optional(),
+    muslimTeam: muslimTeamSchema.optional(),
   })
   .strict();
 
@@ -93,7 +134,29 @@ export const organizationProfileSchema = z.object({
   applicationsLimited: z.boolean(),
 });
 
+/** 單位資料可選檔案建議名稱（示範；正式清單待確認）。 */
+export const ORGANIZATION_DOCUMENT_LABEL_OPTIONS = [
+  "營業／公司設立登記影本",
+  "工廠登記證影本",
+  "行業許可執照影本",
+  "其他單位文件",
+] as const;
+
+export const organizationDocumentSchema = z.object({
+  id: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  fileId: z.string().uuid(),
+  label: z.string(),
+  originalName: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  createdAt: z.string().datetime(),
+});
+
+export const organizationDocumentLabelSchema = z.string().trim().min(1).max(120);
+
 export type Organization = z.infer<typeof organizationSchema>;
 export type OrganizationPatch = z.infer<typeof organizationPatchSchema>;
 export type OrganizationLookup = z.infer<typeof organizationLookupSchema>;
 export type OrganizationProfile = z.infer<typeof organizationProfileSchema>;
+export type OrganizationDocument = z.infer<typeof organizationDocumentSchema>;

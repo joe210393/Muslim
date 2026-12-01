@@ -7,6 +7,7 @@ import { ReceiptPreview } from "../../components/ReceiptPreview";
 import { Badge, Card, ContentImage, Empty, PageHeader } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { downloadRemittanceSlipPdf } from "../../lib/remittance-slip-pdf";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 
 const OPEN = new Set(["QUOTED", "PENDING", "PAID_PENDING", "PAID"]);
@@ -26,60 +27,73 @@ export function PortalPaymentsPage() {
   if (!query.data) return <p>無法載入方案與付款</p>;
   const { payments: rows, plans, serviceUnlocked: unlocked, remittance } = query.data;
   const openPlanIds = new Set(rows.filter((row) => OPEN.has(row.status)).map((row) => row.planId));
-  const inProgress = rows.filter((row) => row.status === "QUOTED" || row.status === "PENDING" || row.status === "PAID_PENDING");
+  const submittedRows = rows.filter((row) => row.status === "QUOTED");
+  const unpaidRows = rows.filter((row) => row.status === "PENDING" || row.status === "PAID_PENDING");
   const approvedRows = rows.filter((row) => row.status === "PAID");
   const voidRows = rows.filter((row) => row.status === "VOID");
   const selectablePlans = [...plans]
     .filter((plan) => !openPlanIds.has(plan.id))
     .sort((left, right) => left.name.localeCompare(right.name, "zh-Hant"));
   const detailPlan = plans.find((item) => item.id === detailPlanId) ?? null;
-  const refresh = () => client.invalidateQueries({ queryKey: ["my-payments"] });
-  const apply = async (plan: Pick<ServicePlanItem, "id" | "name">, again = false) => {
+  const refresh = async () => {
+    await client.invalidateQueries({ queryKey: ["my-payments"] });
+    await invalidateWorkspaceDesk(client);
+  };
+  const apply = async (plan: Pick<ServicePlanItem, "id" | "name" | "amount">) => {
     try {
-      await services.selectPlan({ planId: plan.id });
-      setMessage(`${again ? "已重新申請" : "已申請"}「${plan.name}」，等管理員確認後會產生匯款單。`);
+      const saved = await services.selectPlan({ planId: plan.id });
       await refresh();
+      if (saved.status === "PAID") {
+        setMessage(`已申請「${plan.name}」（免費方案已開通）。`);
+      } else {
+        setMessage(`已送出「${plan.name}」，等候管理員核定。`);
+      }
     } catch (error) {
       setMessage(error instanceof ClientError ? error.message : "無法申請方案");
     }
   };
-  const summary = unlocked
-    ? { title: "已核帳（未申請）", body: "已可使用教育訓練與合約。請先完成基礎教育訓練，才能建立驗證申請。" }
-    : inProgress.some((row) => row.status === "PAID_PENDING")
-      ? { title: "未核付款", body: "已收到你的繳費單據，管理員核帳後開通教育訓練。" }
-      : inProgress.some((row) => row.status === "PENDING")
-        ? { title: "未付款", body: "匯款單已產生，請在期限內繳費並上傳單據；逾期會變成未成立。" }
-        : inProgress.some((row) => row.status === "QUOTED")
-          ? { title: "未核案件", body: "已收到方案申請，等管理員確認。確認後這裡會出現匯款單。" }
-          : { title: "尚未申請", body: "從下方選擇方案送出申請。" };
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="業者會員區" title="註冊報價與繳費" lede="選方案 → 管理員確認 → 產生匯款單 → 繳費並上傳單據 → 管理員核帳 → 開通教育訓練。" />
+      <PageHeader eyebrow="業者會員區" title="選方案" />
       {message ? <p className="text-sm" role="status">{message}</p> : null}
-      <Card className="space-y-2">
-        <p className="font-medium">{summary.title}</p>
-        <p className="text-sm text-[var(--muted)]">{summary.body}</p>
-        {unlocked ? <Link className="btn btn-primary inline-flex rounded-md px-3 py-2 text-sm no-underline" to="/portal/enrollments">前往基礎教育訓練</Link> : null}
-      </Card>
+      {unlocked ? (
+        <Card className="space-y-2">
+          <p className="font-medium">已付款</p>
+          <Link className="btn btn-primary inline-flex rounded-md px-3 py-2 text-sm no-underline" to="/portal/training/basic">前往基礎課程</Link>
+        </Card>
+      ) : null}
 
-      <section className="space-y-3">
-        <h2 className="text-lg font-medium">處理中的方案</h2>
-        {inProgress.length === 0 ? (
-          <Empty title="沒有處理中的方案" body="從下方「可選擇的方案」申請後會出現在這裡。" />
-        ) : (
+      {submittedRows.length > 0 ? (
+        <section className="space-y-3">
+          <h2 className="text-lg font-medium">已送出方案</h2>
           <div className="space-y-3">
-            {inProgress.map((row) => (
+            {submittedRows.map((row) => (
+              <Card key={row.id} className="space-y-1">
+                <p className="font-medium">{row.planName}</p>
+                <p className="text-sm text-[var(--muted)]">
+                  {row.amount === 0 ? "免費" : formatTwd(row.amount)} · 送出於 {formatTaipei(row.createdAt)}
+                </p>
+                <p className="text-sm">已送出方案，等候管理員核定。</p>
+              </Card>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {unpaidRows.length > 0 ? (
+        <section className="space-y-3">
+          <h2 className="text-lg font-medium">未付款</h2>
+          <div className="space-y-3">
+            {unpaidRows.map((row) => (
               <PaymentCard key={row.id} row={row} remittance={remittance} onDone={async (text) => { setMessage(text); await refresh(); }} />
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      ) : null}
 
-      <section className="space-y-3">
-        <h2 className="text-lg font-medium">已核帳的方案</h2>
-        {approvedRows.length === 0 ? (
-          <Empty title="還沒有已核帳方案" body="上傳繳費單據並經管理員核帳後會出現在這裡。" />
-        ) : (
+      {approvedRows.length > 0 ? (
+        <section className="space-y-3">
+          <h2 className="text-lg font-medium">已付款的方案</h2>
           <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
             <table className="min-w-full text-left text-sm [&_th]:whitespace-nowrap">
               <thead className="border-b border-[var(--line)] text-[var(--muted)]">
@@ -104,15 +118,12 @@ export function PortalPaymentsPage() {
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        </section>
+      ) : null}
 
       {voidRows.length > 0 ? (
         <section className="space-y-3">
-          <div>
-            <h2 className="text-lg font-medium">未成立</h2>
-            <p className="text-sm text-[var(--muted)]">未成立的繳費不能再上傳單據。要繼續請重新申請，會重新等管理員確認並產生新的匯款單。</p>
-          </div>
+          <h2 className="text-lg font-medium">未成立</h2>
           <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
             <table className="min-w-full text-left text-sm [&_th]:whitespace-nowrap">
               <thead className="border-b border-[var(--line)] text-[var(--muted)]">
@@ -120,7 +131,6 @@ export function PortalPaymentsPage() {
                   <th className="p-3 font-medium">方案名稱</th>
                   <th className="p-3 font-medium">原因</th>
                   <th className="p-3 font-medium">時間</th>
-                  <th className="p-3 font-medium">繳費單據</th>
                   <th className="p-3 font-medium">操作</th>
                 </tr>
               </thead>
@@ -133,10 +143,9 @@ export function PortalPaymentsPage() {
                       <td className="p-3">{row.planName}</td>
                       <td className="p-3">{row.voidReason || "—"}</td>
                       <td className="p-3 whitespace-nowrap">{formatTaipei(row.voidedAt)}</td>
-                      <td className="p-3 text-[var(--muted)]">已鎖定</td>
                       <td className="p-3">
                         {canReapply && plan ? (
-                          <button type="button" className="text-[var(--link)] underline" onClick={() => void apply(plan, true)}>重新申請</button>
+                          <button type="button" className="text-[var(--link)] underline" onClick={() => void apply(plan)}>重新申請</button>
                         ) : (
                           <span className="text-[var(--muted)]">{plan ? "已重新申請" : "方案已關閉"}</span>
                         )}
@@ -150,11 +159,8 @@ export function PortalPaymentsPage() {
         </section>
       ) : null}
 
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-lg font-medium">可選擇的方案</h2>
-          <p className="text-sm text-[var(--muted)]">目前對你開放、沒有處理中或已核帳的方案。</p>
-        </div>
+      <section className="space-y-3" id="select-plan">
+        <h2 className="text-lg font-medium">可選擇的方案</h2>
         {selectablePlans.length === 0 ? (
           <Empty title="沒有可選方案" body={plans.length === 0 ? "窗口尚未開放方案。" : "你看得到的方案都已申請。"} />
         ) : (
@@ -263,7 +269,6 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
         </div>
         <StatusBadge row={row} />
       </div>
-      {row.status === "QUOTED" ? <p className="text-sm text-[var(--muted)]">等管理員確認方案內容。確認後會自動產生匯款單。</p> : null}
       {row.status === "PENDING" || row.status === "PAID_PENDING" ? (
         <div className="rounded-md border border-dashed border-[var(--line)] bg-[var(--bg)] p-4" aria-label="匯款單">
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--line)] pb-2">
@@ -304,7 +309,7 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
               }}
             />
           </label>
-          <span className="text-sm text-[var(--muted)]">PDF、JPEG 或 PNG。逾期未上傳會改為未成立並鎖定。</span>
+          <span className="text-sm text-[var(--muted)]">PDF、JPEG 或 PNG</span>
         </div>
       ) : null}
       {row.status === "PAID_PENDING" ? (

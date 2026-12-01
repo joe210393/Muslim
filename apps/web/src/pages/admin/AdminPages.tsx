@@ -1,20 +1,62 @@
-import { AUDIT_CATEGORIES, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, certificateDefaultUntil, courseDeliveryLabels, courseStatusLabels, layoutCertificateRowsHtml, matchCertificateTemplates, taipeiDateString, userRoleLabels, type ApplicationDetail, type CourseStatus } from "@mf/contracts";
+import { AUDIT_CATEGORIES, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, certificateDefaultUntil, courseDeliveryLabels, courseStatusLabels, formatSiteReviewSchedule, layoutCertificateRowsHtml, matchCertificateTemplates, taipeiDateString, type ApplicationDetail, type ApplicationListItem, type CourseStatus } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useServices, useSession } from "../../app/session";
 import { ApplicationReview } from "./ApplicationReview";
 import { OrgLink } from "../../components/OrgLink";
-import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Pager, SectionHeader, SelectInput, TextArea, TextInput, WorkTile, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
+import { SiteReviewCalendar } from "../../components/SiteReviewCalendar";
+import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Pager, SectionHeader, SelectInput, TextArea, TextInput, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
 import { PermissionsPage, SiteReviewBody } from "./InfoAdminPages";
 import { formatTaipei, labels } from "../../lib/format";
+import { invalidateWorkspaceDesk, useWorkspaceBadges } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 import type { NavFromState } from "../../components/shell/Shell";
 
+async function loadAllApplications(
+  fetchPage: (page: number, pageSize: number) => Promise<{ items: ApplicationListItem[]; meta: { totalPages: number } }>,
+) {
+  const pageSize = 50;
+  const first = await fetchPage(1, pageSize);
+  if (first.meta.totalPages <= 1) return first.items;
+  const rest = await Promise.all(
+    Array.from({ length: first.meta.totalPages - 1 }, (_, index) => fetchPage(index + 2, pageSize)),
+  );
+  return [...first.items, ...rest.flatMap((page) => page.items)];
+}
+
+function ModBadge({ count, tone }: { count?: number; tone?: "r" | "a" | "g" }) {
+  if (!count || count <= 0) return null;
+  const toneClass = tone === "a" ? "is-amber" : tone === "g" ? "is-green" : "";
+  return <span className={`mod-badge ${toneClass}`}>{count}</span>;
+}
+
+function ModTile({ label, to, count, tone }: { label: string; to: string; count?: number; tone?: "r" | "a" | "g" }) {
+  return (
+    <Link to={to} className="mod-tile">
+      <span>{label}</span>
+      <ModBadge count={count} tone={tone} />
+    </Link>
+  );
+}
+
+function ModCard({ title, items }: { title: string; items: Array<{ label: string; to: string; count?: number; tone?: "r" | "a" | "g" }> }) {
+  if (!items.length) return null;
+  return (
+    <div className="mod-card">
+      <div className="mod-card-head">{title}</div>
+      <div className="mod-card-body">
+        {items.map((item) => <ModTile key={item.label} {...item} />)}
+      </div>
+    </div>
+  );
+}
+
 export function AdminHome() {
-  const services = useServices();
   const session = useSession();
+  const services = useServices();
   const features = new Set(session.user?.featureKeys ?? []);
+  const badges = useWorkspaceBadges("admin");
   const canReview = features.has("applications.review") || features.has("applications.decide");
   const canDecide = features.has("applications.decide");
   const canPay = features.has("payments.manage");
@@ -24,68 +66,57 @@ export function AdminHome() {
   const canCms = features.has("cms.edit");
   const canReports = features.has("reports.export");
   const canAudit = features.has("audit.view");
-  const summary = useQuery({ queryKey: ["admin-summary"], queryFn: () => services.summary() });
-  const toCertify = useQuery({ queryKey: ["admin-applications", "", "APPROVED", "pending", 1], queryFn: () => services.applications({ status: "APPROVED", certification: "pending", page: 1 }), enabled: canDecide });
-  const payments = useQuery({ queryKey: ["payment-desk"], queryFn: () => services.paymentDesk(), enabled: canPay });
-  const contracts = useQuery({ queryKey: ["admin-contracts"], queryFn: () => services.adminContracts(), enabled: canContract });
-  const requests = useQuery({ queryKey: ["admin-company-training"], queryFn: () => services.adminCompanyTrainingRequests(), enabled: canTraining });
-  if (summary.isLoading) return <p>載入中…</p>;
-  if (!summary.data) return <ErrorText message="無法載入工作總覽" />;
-  const data = summary.data;
-  const pendingContracts = (contracts.data ?? []).filter((item) => item.status === "ISSUED").length;
-  const awaiting = payments.data?.awaitingReconciliation.length ?? 0;
-  const pendingRequests = (requests.data ?? []).filter((item) => item.status === "SUBMITTED").length;
-  const person = session.user;
-  const roleLabel = person ? userRoleLabels[person.role as keyof typeof userRoleLabels]?.label ?? person.role : "";
+  const scheduledReviews = useQuery({
+    queryKey: ["workspace-apps", "admin", "site-review-calendar"],
+    queryFn: () => loadAllApplications((page, pageSize) => services.applications({ status: "SECOND_REVIEW", page, pageSize })),
+    enabled: canReview,
+  });
+  const badge = (to: string) => badges[to];
   const cases = [
-    canPay ? { label: "未核案件", hint: "業者選了方案、等確認後產生匯款單", to: "/admin/payments/reconciliation", count: payments.data?.awaitingQuote.length ?? 0 } : null,
-    canPay ? { label: "未核付款", hint: "業者已上傳繳費單據、等核帳", to: "/admin/payments/reconciliation", count: awaiting } : null,
-    canReview ? { label: "審查中申請", hint: "數字是已送出、還沒核定或退件。清單從已送件開始。", to: "/admin/applications", count: data.submitted + data.initialReview + data.secondReview + data.finalReview } : null,
-    canReview ? { label: "未核申請", hint: "已送件、尚未開始審", to: "/admin/applications", count: data.submitted } : null,
-    canReview ? { label: "未核補件", hint: "退回後等業者補資料", to: "/admin/applications/need-supplement", count: data.needSupplement } : null,
-    canReview ? { label: "未核複審", hint: "停在複審中的案件", to: "/admin/applications/second-review", count: data.secondReview } : null,
-    canReview ? { label: "案件總覽", hint: "從已送件進入各審查階段", to: "/admin/applications" } : null,
-    canContract ? { label: "合約總覽", hint: "待回傳、已簽約與續約", to: "/admin/contracts", count: pendingContracts } : null,
-    canDecide ? { label: "證書總覽", hint: "待發證與已發證", to: "/admin/certificates", count: toCertify.data?.meta.total } : null,
-    canUsers ? { label: "會員總覽", hint: "業者資料與聯絡方式", to: "/admin/organizations" } : null,
-    canUsers ? { label: "寄信", hint: "指定一位、全部業者，以及自動通知內容", to: "/admin/notifications" } : null,
-    canContract ? { label: "範本管理", hint: "合約範本。證書範本在電子證書。", to: "/admin/contracts/templates" } : canDecide ? { label: "範本管理", hint: "證書範本", to: "/admin/certificates/templates" } : null,
+    canReview || canDecide ? { label: "案件總覽", to: "/admin/cases", count: badge("/admin/cases")?.count, tone: badge("/admin/cases")?.tone ?? ("g" as const) } : null,
+    canPay ? { label: "未核案件", to: "/admin/cases?focus=quoted", count: badge("/admin/cases?focus=quoted")?.count } : null,
+    canPay ? { label: "未核付款", to: "/admin/cases?focus=payment-review", count: badge("/admin/cases?focus=payment-review")?.count, tone: "a" as const } : null,
+    canContract ? { label: "未核合約", to: "/admin/cases?focus=unsigned", count: badge("/admin/cases?focus=unsigned")?.count, tone: "a" as const } : null,
+    canReview ? { label: "未核申請", to: "/admin/cases?focus=submitted", count: badge("/admin/cases?focus=submitted")?.count, tone: "a" as const } : null,
+    canReview ? { label: "未核補件", to: "/admin/cases?focus=supplement", count: badge("/admin/cases?focus=supplement")?.count } : null,
+    canReview ? { label: "未核複審", to: "/admin/cases?focus=second-review", count: badge("/admin/cases?focus=second-review")?.count, tone: "a" as const } : null,
+    canDecide ? { label: "未核證書", to: "/admin/cases?focus=certificate-review", count: badge("/admin/cases?focus=certificate-review")?.count, tone: "g" as const } : null,
+    canContract ? { label: "續約提醒", to: "/admin/cases?focus=renewal", count: badge("/admin/cases?focus=renewal")?.count, tone: "r" as const } : null,
+    canContract || canDecide ? { label: "範本管理", to: canContract ? "/admin/contracts/templates" : "/admin/certificates/templates" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   const learning = canTraining ? [
-    { label: "媒材管理", hint: "基礎課影片、教材與題庫", to: "/admin/training/basic" },
-    { label: "專案報名", hint: "業者提出的專班申請", to: "/admin/training/company-requests", count: pendingRequests },
-    { label: "專案會員", hint: "課程梯次與出席名單", to: "/admin/courses" },
-    { label: "證書管理", hint: "一般課結訓證書", to: "/admin/training/certificates" },
+    { label: "基礎課", to: "/admin/training/basic" },
+    { label: "課程管理", to: "/admin/courses" },
+    { label: "線下測驗邀請", to: "/admin/training/quiz-mail" },
+    { label: "訓練方案", to: "/admin/training/plans" },
+    { label: "資源下載", to: "/admin/training/resources/courses" },
+    { label: "管理", to: "/admin/training/manage", count: badge("/admin/training/company-requests")?.count },
   ] : [];
   const manage = [
-    canReports ? { label: "營運報表", hint: "固定報表與自訂匯出", to: "/admin/reports" } : null,
-    canUsers ? { label: "權限", hint: "員工帳號與功能勾選", to: "/admin/permissions" } : null,
-    canCms ? { label: "內容管理", hint: "前台頁面、消息、常見問題與課程介紹", to: "/admin/studio" } : null,
-    canAudit ? { label: "歷程紀錄", hint: "不可修改的操作紀錄", to: "/admin/audit-logs" } : null,
-    canUsers ? { label: "設定", hint: "附件大小、客服按鈕、郵件與金鑰", to: "/admin/settings" } : null,
+    canReports ? { label: "營運報表", to: "/admin/reports" } : null,
+    canUsers ? { label: "權限管理", to: "/admin/permissions" } : null,
+    canUsers ? { label: "訊息通知", to: "/admin/notifications" } : null,
+    canCms ? { label: "一頁式主頁", to: "/admin/studio" } : null,
+    canAudit ? { label: "歷程記錄", to: "/admin/audit-logs" } : null,
+    canUsers || canPay ? { label: "全域設定", to: "/admin/settings" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   return (
-    <div className="space-y-6">
-      <Card className="p-4">
-        <p className="text-xl font-semibold">{person?.displayName ?? "內部人員"}</p>
-        <p className="mt-1 text-sm text-[var(--muted)]">{roleLabel} · {person?.email ?? "尚未登入"}。系統目前沒有另外的人員編號。</p>
-      </Card>
-      {cases.length ? <TileSection title="案件" hint="有數字的是待處理件數。沒有的是總覽入口。" items={cases} /> : null}
-      {learning.length ? <TileSection title="教育訓練" hint="媒材、專班報名、上課名單與訓練證書。" items={learning} /> : null}
-      {manage.length ? <TileSection title="管理" hint="報表、權限、前台、紀錄與串接。" items={manage} /> : null}
-      {cases.length + learning.length + manage.length === 0 ? <Empty title="這個帳號沒有工作總覽項目" body="請管理員在權限裡勾選要使用的功能。" /> : null}
+    <div className="space-y-4">
+      {cases.length + learning.length + manage.length === 0 ? (
+        <Empty title="這個帳號沒有工作總覽項目" body="請管理員在權限裡勾選要使用的功能。" />
+      ) : (
+        <div className="mod-grid">
+          <ModCard title="１．申請驗證" items={cases} />
+          <ModCard title="２．教育訓練" items={learning} />
+          <ModCard title="３．營運管理" items={manage} />
+        </div>
+      )}
+      {canReview ? (
+        scheduledReviews.isLoading
+          ? <p className="text-sm text-[var(--muted)]">載入複審行事曆…</p>
+          : <SiteReviewCalendar apps={scheduledReviews.data ?? []} />
+      ) : null}
     </div>
-  );
-}
-
-function TileSection({ title, hint, items }: { title: string; hint: string; items: Array<{ label: string; hint: string; to: string; count?: number }> }) {
-  return (
-    <section className="space-y-3">
-      <SectionHeader title={title} hint={hint} />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {items.map((item) => <WorkTile key={item.label} {...item} />)}
-      </div>
-    </section>
   );
 }
 
@@ -140,7 +171,7 @@ export function AdminApplicationList() {
       {query.isLoading ? <p>載入中…</p> : null}
       {!query.isLoading && items.length === 0 ? <Empty title="沒有符合的案件" body="這裡只看已送出的案件。草稿留在業者會員區。" /> : null}
       {items.length > 0 ? (
-        <DataTable columns={["編號", "業者", "類別", "承辦", ...(status === "SECOND_REVIEW" ? ["複審人員"] : []), "送件時間", "狀態", "操作"]}>
+        <DataTable columns={["編號", "業者", "類別", "承辦", ...(status === "SECOND_REVIEW" ? ["複審人員", "複審時間"] : []), "送件時間", "狀態", "操作"]}>
           {items.map((item) => (
             <tr key={item.id} className={tableRowClass}>
               <td className="p-3 font-medium">{item.applicationNo}</td>
@@ -148,6 +179,7 @@ export function AdminApplicationList() {
               <td className="p-3">{item.categoryName}</td>
               <td className="p-3">{item.assignedToName ?? "未派案"}</td>
               {status === "SECOND_REVIEW" ? <td className="p-3">{item.siteReviewerName ?? "未指定"}</td> : null}
+              {status === "SECOND_REVIEW" ? <td className="p-3 whitespace-nowrap">{formatSiteReviewSchedule(item.siteReviewScheduledAt)}</td> : null}
               <td className="p-3 whitespace-nowrap">{formatTaipei(item.submittedAt)}</td>
               <td className="p-3"><Badge tone={applicationStatusLabels[item.status].tone}>{applicationStatusLabels[item.status].label}</Badge></td>
               <td className="p-3"><Link className="text-[var(--link)] underline" to={`/admin/applications/${item.id}`} state={{ navFrom: location.pathname } satisfies NavFromState}>審查</Link></td>
@@ -222,6 +254,7 @@ export function AdminApplicationDetail() {
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["application", applicationId] });
     await client.invalidateQueries({ queryKey: ["events", applicationId] });
+    await invalidateWorkspaceDesk(client);
   };
   const leadMain = item.status === "APPROVED" ? <Card id="case-certificate"><CertificationForm application={item} /></Card> : null;
   const leadJumps = item.status === "APPROVED" ? [{ id: "case-certificate", label: "核發證書" }] : [];
@@ -368,8 +401,8 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
             setMessage(null);
             try {
               const saved = await services.saveCertification(application.id, form);
-              await client.invalidateQueries({ queryKey: ["admin-applications"] });
               await client.invalidateQueries({ queryKey: ["application", application.id] });
+              await invalidateWorkspaceDesk(client);
               setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。`);
               setPreviewHtml(saved.bodyHtml ?? null);
             } catch (error) {
@@ -498,7 +531,7 @@ export function CourseFormPage() {
       </Field>
       {delivery === "ONLINE" ? (
         <div className="rounded-lg border border-dashed border-[var(--line)] bg-white p-4">
-          <p className="text-sm">上傳課程影片。業者至少看完影片時間的三分之二，才算通過。請用 MP4 或 WebM。</p>
+          <p className="text-sm">上傳課程影片。請用 MP4 或 WebM。</p>
           <label className="btn mt-3 inline-block cursor-pointer rounded-md px-3 py-2 text-sm">選擇課程影片
             <input className="sr-only" type="file" accept="video/mp4,video/webm" onChange={async (event) => {
               const files = Array.from(event.target.files ?? []);
@@ -522,7 +555,7 @@ export function CourseFormPage() {
             }} />
           </label>
           {pendingVideo ? <p className="mt-2 text-sm">已選擇 {pendingVideo.name}。按下儲存課程就會上傳。</p> : null}
-          {course?.hasVideo ? <p className="mt-2 text-sm">已上傳影片，長度 {course.videoDurationSeconds} 秒。通過門檻是三分之二。</p> : null}
+          {course?.hasVideo ? <p className="mt-2 text-sm">已上傳影片，長度 {course.videoDurationSeconds} 秒。觀看進度僅供參考；考試與課程報名分開，不在這裡連動。</p> : null}
         </div>
       ) : null}
       <div className="rounded-lg border border-dashed border-[var(--line)] bg-white p-4">
@@ -618,14 +651,14 @@ export function EnrollmentAdminPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="報名名單"
-        description="線下課程在這裡登錄出席與分鐘數；線上課程依觀看時間自動判定。"
+        description="線下課程在這裡登錄出席與分鐘數；線上課程顯示觀看秒數（參考）。考試與課程報名分開：請用「線下測驗邀請」或業者「線上測驗」寄信，不要在報名名單寄考。"
         actions={<>
           <Link className="text-sm text-[var(--link)] underline" to="/admin/courses">回到列表</Link>
           <Button variant="secondary" onClick={async () => downloadText("enrollments.csv", await services.exportEnrollments(courseId))}>匯出名單</Button>
         </>}
       />
       {(rows.data?.length ?? 0) === 0 ? <Empty title="還沒有報名" body="公開課程後，業者可以自行報名。" /> : (
-        <DataTable columns={["報名人", "Email", "完課狀態", "認可時數", "出席登錄", ""]}>
+        <DataTable columns={["報名人", "Email", "完課狀態", "認可時數", "出席／觀看", ""]}>
           {(rows.data ?? []).map((row) => <AttendanceRow key={row.id} row={row} onSaved={() => client.invalidateQueries({ queryKey: ["enrollments", courseId] })} />)}
         </DataTable>
       )}
@@ -643,9 +676,9 @@ function AttendanceRow({ row, onSaved }: { row: Awaited<ReturnType<ReturnType<ty
       <td className="p-3 font-medium"><OrgLink name={row.userName} userId={row.userId} /></td>
       <td className="p-3">{row.userEmail}</td>
       <td className="p-3"><Badge tone={labels.completion[row.completion].tone}>{labels.completion[row.completion].label}</Badge></td>
-      <td className="p-3 whitespace-nowrap">{row.quizPassed ? `${row.recognizedMinutes} 分鐘` : "尚未計入"}</td>
+      <td className="p-3 whitespace-nowrap">{row.quizPassed ? `${row.recognizedMinutes} 分鐘` : "—"}</td>
       <td className="p-3">
-        {row.delivery === "ONLINE" ? <span>已看 {row.watchedSeconds} 秒／需 {row.passSeconds} 秒</span> : (
+        {row.delivery === "ONLINE" ? <span>已看 {row.watchedSeconds} 秒（參考）</span> : (
           <div className="flex flex-wrap items-center gap-2">
             <SelectInput className="w-28" value={status} onChange={(event) => setStatus(event.target.value as typeof status)} aria-label="出席狀態">{Object.entries(labels.attendance).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</SelectInput>
             <TextInput className="w-24" type="number" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))} aria-label="分鐘數" />

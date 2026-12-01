@@ -19,6 +19,7 @@ import type {
   ImportPreview,
   LearningRecord,
   Organization,
+  OrganizationDocument,
   OrganizationLookup,
   OrganizationPatch,
   OrganizationProfile,
@@ -112,6 +113,10 @@ export type ContractItem = {
   contractNo: string;
   organizationId: string;
   organizationName: string;
+  /** 綁定的驗證申請；舊約或未綁定為 null。 */
+  applicationId: string | null;
+  /** 綁定的方案付款；一案一約，不可沿用別案合約狀態。 */
+  paymentId: string | null;
   title: string;
   status: "ISSUED" | "SIGNED" | "RENEWED" | "NOT_RENEWED" | "VOID";
   signerName: string | null;
@@ -159,11 +164,14 @@ export type Services = {
   changePassword: (currentPassword: string, password: string, confirmPassword: string) => Promise<{ message: string }>;
   organization: () => Promise<Organization>;
   updateOrganization: (patch: OrganizationPatch) => Promise<Organization>;
+  organizationDocuments: () => Promise<OrganizationDocument[]>;
+  uploadOrganizationDocument: (label: string, file: File) => Promise<OrganizationDocument>;
+  deleteOrganizationDocument: (documentId: string) => Promise<void>;
   categories: () => Promise<CategorySummary[]>;
   categoryForm: (categoryId: string) => Promise<CategoryFormView>;
   saveCategoryFormDraft: (categoryId: string, definition: CategoryDefinition) => Promise<CategoryFormView>;
   publishCategoryForm: (categoryId: string, definition: CategoryDefinition) => Promise<{ version: number; definition: CategoryDefinition }>;
-  applications: (query?: { q?: string; status?: string; categoryId?: string; certification?: "pending" | "issued"; page?: number }) => Promise<Page<ApplicationListItem>>;
+  applications: (query?: { q?: string; status?: string; categoryId?: string; certification?: "pending" | "issued"; page?: number; pageSize?: number }) => Promise<Page<ApplicationListItem>>;
   application: (id: string) => Promise<ApplicationDetail>;
   createApplication: (categoryId: string) => Promise<ApplicationDetail>;
   deleteDraft: (id: string) => Promise<void>;
@@ -171,10 +179,11 @@ export type Services = {
   submit: (id: string, expectedVersion: number, requestId: string) => Promise<ApplicationDetail>;
   resubmit: (id: string, expectedVersion: number, requestId: string) => Promise<ApplicationDetail>;
   assign: (id: string, assignedToId: string, expectedVersion: number, requestId: string) => Promise<ApplicationDetail>;
-  review: (id: string, input: { action: string; expectedVersion: number; requestId: string; publicComment?: string; internalNote?: string; fieldReviews?: ApplicationDetail["fieldReviews"]; siteReviewerId?: string }) => Promise<ApplicationDetail>;
+  review: (id: string, input: { action: string; expectedVersion: number; requestId: string; publicComment?: string; internalNote?: string; fieldReviews?: ApplicationDetail["fieldReviews"]; siteReviewerId?: string; siteReviewDate?: string; siteReviewSlot?: "MORNING" | "AFTERNOON" }) => Promise<ApplicationDetail>;
   saveFieldReviews: (id: string, expectedVersion: number, fieldReviews: ApplicationDetail["fieldReviews"]) => Promise<ApplicationDetail>;
   staffOptions: () => Promise<Array<{ id: string; displayName: string; role: string }>>;
-  saveSiteCheck: (id: string, input: { expectedVersion: number; requirementKey: string; result: "pass" | "fail" }) => Promise<ApplicationDetail>;
+  saveSiteCheck: (id: string, input: { expectedVersion: number; requirementKey: string; result: "pass" | "fail"; acknowledgerName: string; signatureDataUrl: string }) => Promise<ApplicationDetail>;
+  updateSiteReviewSchedule: (id: string, input: { expectedVersion: number; siteReviewDate: string; siteReviewSlot: "MORNING" | "AFTERNOON" }) => Promise<ApplicationDetail>;
   uploadSitePhoto: (applicationId: string, requirementKey: string, file: File) => Promise<void>;
   events: (id: string) => Promise<Array<{ id: string; action: string; publicComment: string | null; internalNote: string | null; actorName: string; createdAt: string; fromStatus: string | null; toStatus: string | null }>>;
   submissions: (id: string) => Promise<Array<{ id: string; revision: number; submittedAt: string; payloadSnapshot: Record<string, unknown> }>>;
@@ -200,13 +209,51 @@ export type Services = {
   recordBasicModuleWatch: (moduleId: string, input: { watchedSeconds: number; videoDurationSeconds: number }) => Promise<BasicTrainingStatus>;
   startCourseQuiz: (enrollmentId: string) => Promise<NonNullable<BasicTrainingStatus["activeAttempt"]>>;
   submitCourseQuiz: (enrollmentId: string, input: { attemptId: string; answers: Array<{ questionId: string; selectedIndex: number }> }) => Promise<{ passed: boolean; correctCount: number; drawCount: number; recognizedMinutes: number; record: LearningRecord }>;
+  sendCourseQuizInvite: (enrollmentId: string, input: { drawCount: 10 | 20 }) => Promise<{ sent: boolean; drawCount: number; passCount: number; expiresAt: string; recipientEmail: string; demoInviteUrl?: string }>;
+  redeemCourseQuizInvite: (token: string) => Promise<{ enrollmentId: string; courseTitle: string; attemptId: string; drawCount: number; passCount: number; questions: Array<{ id: string; prompt: string; options: string[]; sortOrder: number; isActive: boolean }> }>;
+  listQuizMailInvites: () => Promise<Array<{ id: string; purpose: "OFFLINE" | "ONLINE"; recipientEmail: string; drawCount: number; passCount: number; nameZh: string; nameEn: string; passed: boolean; correctCount: number; status: string; expiresAt: string; submittedAt: string | null; createdAt: string }>>;
+  sendQuizMailInvites: (input: { emails: string[]; drawCount: 10 | 20 }) => Promise<{ sent: number; purpose: "OFFLINE" | "ONLINE"; drawCount: number; passCount: number; expiresAt: string; items: Array<{ email: string; demoInviteUrl?: string }> }>;
+  quizMailPreview: (token: string) => Promise<{ status: string; purpose: "OFFLINE" | "ONLINE"; drawCount: number; passCount: number; expiresAt: string; maskedEmail: string; passed: boolean; nameZh: string | null; nameEn: string | null }>;
+  quizMailEnter: (token: string, input: { email: string }) => Promise<{ ok: boolean; purpose: "OFFLINE" | "ONLINE"; drawCount: number; passCount: number; submitted: boolean; passed: boolean; nameZh: string; nameEn: string; hasStarted: boolean }>;
+  quizMailStart: (token: string, input: { email: string; nameZh: string; nameEn: string }) => Promise<{ drawCount: number; passCount: number; nameZh: string; nameEn: string; questions: Array<{ id: string; prompt: string; options: string[]; sortOrder: number }> }>;
+  quizMailSubmit: (token: string, input: { email: string; answers: Array<{ questionId: string; selectedIndex: number }> }) => Promise<{ passed: boolean; correctCount: number; drawCount: number; nameZh: string; nameEn: string }>;
+  trainingPaymentDesk: () => Promise<{
+    plans: ServicePlanItem[];
+    awaitingPayment: PaymentItem[];
+    awaitingReconciliation: PaymentItem[];
+    paid: PaymentItem[];
+    recentVoid: PaymentItem[];
+    organizations: Array<{ id: string; organizationName: string }>;
+  }>;
+  createTrainingPlan: (input: ServicePlanWrite) => Promise<ServicePlanItem>;
+  issueTrainingPayment: (input: { organizationId: string; planId: string; note?: string }) => Promise<PaymentItem>;
+  confirmTrainingReconciliation: (input: { paymentId: string; note?: string }) => Promise<PaymentItem>;
   downloadCourseMaterial: (courseId: string) => Promise<{ blob: Blob; name: string }>;
   uploadCourseMaterial: (id: string, file: File) => Promise<Course>;
   startBasicQuiz: () => Promise<NonNullable<BasicTrainingStatus["activeAttempt"]>>;
   submitBasicQuiz: (input: { attemptId: string; answers: Array<{ questionId: string; selectedIndex: number }> }) => Promise<BasicTrainingStatus & { justPassed: boolean; scorePercent: number; correctCount: number; drawCount: number }>;
   downloadBasicModuleMaterial: (moduleId: string) => Promise<{ blob: Blob; name: string }>;
   trainingPolicy: () => Promise<TrainingPolicy>;
-  saveTrainingPolicy: (input: { requireBasicBeforeApply: boolean; quizDrawCount: number; quizPassCount: number; privateRequestMinHeadcount: number; expectedVersion: number }) => Promise<TrainingPolicy>;
+  saveTrainingPolicy: (input: {
+    requireBasicBeforeApply: boolean;
+    quizDrawCount: number;
+    quizPassCount: number;
+    courseQuizDrawCount: number;
+    courseQuizPassCount: number;
+    privateRequestMinHeadcount: number;
+    expectedVersion: number;
+  }) => Promise<TrainingPolicy>;
+  saveBasicTrainingPolicy: (input: {
+    requireBasicBeforeApply: boolean;
+    quizDrawCount: number;
+    quizPassCount: number;
+    expectedVersion: number;
+  }) => Promise<TrainingPolicy>;
+  saveCourseTrainingPolicy: (input: {
+    courseQuizDrawCount: number;
+    courseQuizPassCount: number;
+    expectedVersion: number;
+  }) => Promise<TrainingPolicy>;
   adminBasicModules: () => Promise<BasicTrainingStatus["modules"]>;
   saveBasicModule: (input: {
     title: string;
@@ -224,6 +271,11 @@ export type Services = {
   saveQuestion: (input: { prompt: string; options: string[]; correctIndex: number; sortOrder?: number; isActive?: boolean }, id?: string) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
   deleteQuestion: (id: string) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
   uploadQuestionBank: (file: File) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
+  adminCourseQuestionBank: () => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
+  replaceCourseQuestionBank: (input: { questions: Array<{ prompt: string; options: string[]; correctIndex: number }> }) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
+  saveCourseQuestion: (input: { prompt: string; options: string[]; correctIndex: number; sortOrder?: number; isActive?: boolean }, id?: string) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
+  deleteCourseQuestion: (id: string) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
+  uploadCourseQuestionBank: (file: File) => Promise<Array<{ id: string; prompt: string; options: string[]; correctIndex?: number; sortOrder: number; isActive?: boolean }>>;
   myCompanyTrainingRequests: () => Promise<CompanyTrainingRequest[]>;
   saveCompanyTrainingRequest: (input: {
     headcount: number;
@@ -297,7 +349,7 @@ export type Services = {
   uploadPlanImage: (planId: string, file: File, caption?: string) => Promise<ServicePlanItem>;
   removePlanImage: (planId: string, imageId: string) => Promise<ServicePlanItem>;
   selectPlan: (input: { planId: string }) => Promise<PaymentItem>;
-  confirmReconciliation: (input: { paymentId: string }) => Promise<PaymentItem>;
+  confirmReconciliation: (input: { paymentId: string; note?: string }) => Promise<PaymentItem>;
   reviewPayment: (input: PaymentReview) => Promise<PaymentItem>;
   uploadPaymentReceipt: (paymentId: string, file: File) => Promise<PaymentItem>;
   paymentReceipt: (paymentId: string) => Promise<{ blob: Blob; name: string }>;
@@ -373,6 +425,8 @@ export type Services = {
     organizationId: string;
     templateId: string;
     applicationId?: string | null;
+    paymentId?: string | null;
+    reconcileNote?: string;
     siteName: string;
     feeAmount: string;
     checkHalalKitchen?: boolean;

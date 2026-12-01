@@ -5,12 +5,16 @@ import {
   CourseStatus,
   EnrollmentStatus,
   ErrorCodes,
+  NotificationType,
   UserRole,
   acceptWatchProgress,
   basicQuizSubmitSchema,
   buildLearningRecord,
   canCancelEnrollment,
   canEnroll,
+  courseQuizInviteRedeemSchema,
+  courseQuizInviteSendSchema,
+  courseQuizPassCountForDraw,
   courseQuizState,
   detectCourseVideo,
   detectFileSignature,
@@ -31,12 +35,14 @@ import {
   type CourseWrite,
 } from "@mf/contracts";
 import { prisma, type Prisma } from "@mf/db/server";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { getEnv, publicSiteBaseUrl } from "../../config/env";
 import { ApiError } from "../../lib/errors";
 import { fieldFailure } from "../../lib/http";
 import type { SessionActor } from "../../middleware/auth";
 import type { StorageAdapter } from "../../storage/storage";
-import { assertIntegration } from "../platform/access";
+import { assertFeature, assertIntegration } from "../platform/access";
+import { deliverNotification } from "../notifications/mailer";
 
 function courseDto(course: {
   id: string;
@@ -510,7 +516,7 @@ function presentDrawnQuestion(row: { id: string; prompt: string; options: Prisma
   return { id: row.id, prompt: row.prompt, options: row.options as string[], sortOrder: row.sortOrder, isActive: true };
 }
 
-export async function startCourseQuiz(actor: SessionActor, enrollmentId: string) {
+async function beginCourseQuizAttempt(actor: SessionActor, enrollmentId: string, override?: { drawCount: number; passCount: number }) {
   if (actor.role === UserRole.APPLICANT) {
     const { assertServiceUnlocked } = await import("../payments/service");
     await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能使用教育訓練");
@@ -536,23 +542,146 @@ export async function startCourseQuiz(actor: SessionActor, enrollmentId: string)
   if (!policy) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "尚未設定測驗門檻");
   if (active) {
     const drawnIds = active.drawnQuestionIds as string[];
-    const rows = await prisma.basicTrainingQuestion.findMany({ where: { id: { in: drawnIds } } });
+    const rows = await prisma.courseQuestion.findMany({ where: { id: { in: drawnIds } } });
     const ordered = drawnIds.map((id) => rows.find((item) => item.id === id)).filter((item): item is NonNullable<typeof item> => Boolean(item));
-    return { attemptId: active.id, drawCount: active.drawCount, passCount: active.passCountSnapshot, questions: ordered.map(presentDrawnQuestion) };
+    return {
+      enrollmentId,
+      courseTitle: enrollment.course.title,
+      attemptId: active.id,
+      drawCount: active.drawCount,
+      passCount: active.passCountSnapshot,
+      questions: ordered.map(presentDrawnQuestion),
+    };
   }
-  const bank = await prisma.basicTrainingQuestion.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
-  if (bank.length < policy.quizDrawCount) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `題庫至少需要 ${policy.quizDrawCount} 題才能抽題`);
-  const drawn = drawRandomQuestions(bank, policy.quizDrawCount);
+  const drawCount = override?.drawCount ?? policy.courseQuizDrawCount;
+  const passCount = override?.passCount ?? policy.courseQuizPassCount;
+  const bank = await prisma.courseQuestion.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
+  if (bank.length < drawCount) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `一般課題庫至少需要 ${drawCount} 題才能抽題（與基礎課題庫分開）`);
+  }
+  const drawn = drawRandomQuestions(bank, drawCount);
   const attempt = await prisma.courseQuizAttempt.create({
     data: {
       enrollmentId,
       userId: actor.id,
       drawCount: drawn.length,
-      passCountSnapshot: policy.quizPassCount,
+      passCountSnapshot: passCount,
       drawnQuestionIds: drawn.map((item) => item.id),
     },
   });
-  return { attemptId: attempt.id, drawCount: attempt.drawCount, passCount: attempt.passCountSnapshot, questions: drawn.map(presentDrawnQuestion) };
+  return {
+    enrollmentId,
+    courseTitle: enrollment.course.title,
+    attemptId: attempt.id,
+    drawCount: attempt.drawCount,
+    passCount: attempt.passCountSnapshot,
+    questions: drawn.map(presentDrawnQuestion),
+  };
+}
+
+export async function startCourseQuiz(actor: SessionActor, enrollmentId: string) {
+  const session = await beginCourseQuizAttempt(actor, enrollmentId);
+  return { attemptId: session.attemptId, drawCount: session.drawCount, passCount: session.passCount, questions: session.questions };
+}
+
+export async function sendCourseQuizInvite(actor: SessionActor, enrollmentId: string, body: unknown) {
+  await assertFeature(actor, "training.manage");
+  const input = courseQuizInviteSendSchema.parse(body);
+  const enrollment = await prisma.enrollment.findUnique({
+    where: { id: enrollmentId },
+    include: { course: true, user: true },
+  });
+  if (!enrollment || enrollment.status !== EnrollmentStatus.CONFIRMED) {
+    throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到有效報名");
+  }
+  if (enrollment.quizPassedAt) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這位學員已通過測驗");
+  const quiz = courseQuizState({
+    enrollmentStatus: enrollment.status,
+    attendanceStatus: enrollment.attendanceStatus,
+    delivery: enrollment.course.delivery,
+    watchedSeconds: enrollment.watchedSeconds,
+    videoDurationSeconds: enrollment.course.videoDurationSeconds,
+    endsAtIso: enrollment.course.endsAt.toISOString(),
+    nowIso: new Date().toISOString(),
+    quizPassedAt: null,
+    recognizedMinutes: enrollment.recognizedMinutes,
+  });
+  if (!quiz.quizReady) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, quiz.quizBlockedReason || "目前還不能寄測驗連結");
+  const policy = await prisma.trainingPolicy.findFirst({ orderBy: { createdAt: "asc" } });
+  if (!policy) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "尚未設定測驗門檻");
+  const bankCount = await prisma.courseQuestion.count({ where: { isActive: true } });
+  if (bankCount < input.drawCount) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `一般課題庫至少需要 ${input.drawCount} 題才能寄出測驗連結`);
+  }
+  const passCount = courseQuizPassCountForDraw(input.drawCount, policy.courseQuizDrawCount, policy.courseQuizPassCount);
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await prisma.courseQuizInvite.create({
+    data: {
+      tokenHash,
+      enrollmentId: enrollment.id,
+      userId: enrollment.userId,
+      drawCount: input.drawCount,
+      passCountSnapshot: passCount,
+      expiresAt,
+      createdById: actor.id,
+    },
+  });
+  const env = getEnv();
+  const quizPath = `/portal/training/quiz?invite=${encodeURIComponent(token)}`;
+  const inviteUrl = `${publicSiteBaseUrl(env)}/login?next=${encodeURIComponent(quizPath)}`;
+  const subject = `【教育訓練】${enrollment.course.title} 測驗連結`;
+  const bodyText = [
+    `${enrollment.user.displayName} 您好：`,
+    "",
+    `請在 7 天內開啟下列連結，登入後參加「${enrollment.course.title}」線上測驗（隨機 ${input.drawCount} 題，答對 ${passCount} 題及格）。`,
+    inviteUrl,
+    "",
+    "若無法點擊，請複製完整網址到瀏覽器。連結僅供本人使用。",
+  ].join("\n");
+  const job = await prisma.notificationJob.create({
+    data: {
+      dedupeKey: `quiz-invite:${enrollment.id}:${tokenHash.slice(0, 12)}`,
+      type: NotificationType.QUIZ_INVITE,
+      recipientUserId: enrollment.userId,
+      recipientEmail: enrollment.user.email,
+      status: "PENDING",
+      subject,
+      body: bodyText,
+    },
+  });
+  await deliverNotification(env, job.id, bodyText);
+  return {
+    sent: true,
+    drawCount: input.drawCount,
+    passCount,
+    expiresAt: expiresAt.toISOString(),
+    recipientEmail: enrollment.user.email,
+    demoInviteUrl: env.APP_ENV === "local" ? inviteUrl : undefined,
+  };
+}
+
+export async function redeemCourseQuizInvite(actor: SessionActor, body: unknown) {
+  const input = courseQuizInviteRedeemSchema.parse(body);
+  const tokenHash = await sha256Hex(input.token);
+  const invite = await prisma.courseQuizInvite.findUnique({ where: { tokenHash } });
+  if (!invite || invite.expiresAt.getTime() < Date.now()) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "測驗連結無效或已過期");
+  }
+  if (invite.userId !== actor.id) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "此測驗連結屬於其他帳號，請用收到信件的帳號登入");
+  }
+  if (!invite.usedAt) {
+    await prisma.courseQuizInvite.update({ where: { id: invite.id }, data: { usedAt: new Date() } });
+  }
+  await prisma.courseQuizAttempt.deleteMany({
+    where: { enrollmentId: invite.enrollmentId, userId: actor.id, submittedAt: null },
+  });
+  return beginCourseQuizAttempt(actor, invite.enrollmentId, {
+    drawCount: invite.drawCount,
+    passCount: invite.passCountSnapshot,
+  });
 }
 
 export async function submitCourseQuiz(actor: SessionActor, enrollmentId: string, body: unknown) {
@@ -567,7 +696,7 @@ export async function submitCourseQuiz(actor: SessionActor, enrollmentId: string
   if (input.answers.length !== drawnIds.length || !drawnIds.every((id) => input.answers.some((answer) => answer.questionId === id))) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請答完本次抽出的全部題目");
   }
-  const rows = await prisma.basicTrainingQuestion.findMany({ where: { id: { in: drawnIds } } });
+  const rows = await prisma.courseQuestion.findMany({ where: { id: { in: drawnIds } } });
   const scored = scoreBasicQuiz(rows.map((item) => ({ id: item.id, correctIndex: item.correctIndex, options: item.options as string[] })), input.answers);
   const passed = quizPassedByCount(scored.correct, attempt.passCountSnapshot);
   const now = new Date();
@@ -581,5 +710,5 @@ export async function submitCourseQuiz(actor: SessionActor, enrollmentId: string
       data: { quizPassedAt: now, recognizedMinutes: enrollment.course.durationMinutes, version: { increment: 1 } },
     });
   }
-  return { passed, correctCount: scored.correct, drawCount: attempt.drawCount, recognizedMinutes: passed ? enrollment.course.durationMinutes : 0, record: await mapEnrollment(enrollment.id) };
+  return { passed, correctCount: scored.correct, drawCount: attempt.drawCount, recognizedMinutes: passed ? enrollment.course.durationMinutes : 0, detail: await mapEnrollment(enrollment.id) };
 }

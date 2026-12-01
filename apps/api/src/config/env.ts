@@ -59,6 +59,11 @@ export function getEnv(): Env {
   return cached;
 }
 
+/** 給前端頁面用的公開網址。本機 API 在 :4000，網站在 WEB_DEV_ORIGIN（通常 :5173）。 */
+export function publicSiteBaseUrl(env: Env = getEnv()) {
+  return env.APP_ENV === "local" ? env.WEB_DEV_ORIGIN : env.APP_BASE_URL;
+}
+
 export function repoRoot(): string {
   return root;
 }

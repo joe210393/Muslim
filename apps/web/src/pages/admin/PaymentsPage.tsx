@@ -1,21 +1,22 @@
-import { formatTwd, paymentDecisionLabels, paymentStatusLabels, type PaymentDecision, type PaymentDesk, type PaymentItem, type ServicePlanItem } from "@mf/contracts";
+import { formatTwd, paymentDecisionLabels, paymentDeskTabLabels, paymentStatusLabels, type PaymentDecision, type PaymentDesk, type PaymentItem, type ServicePlanItem } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { useServices } from "../../app/session";
 import { OrgLink } from "../../components/OrgLink";
 import { ReceiptPreview } from "../../components/ReceiptPreview";
 import { AdminPageHeader, Button, Card, ContentImage, DataTable, Empty, Field, Modal, SelectInput, StatCard, TextArea, TextInput, NoticeText, failNotice, tableRowClass, type Notice } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 
 const paymentPartLabels = { plans: "方案內容", reconciliation: "報價與核帳", month: "本月成交", record: "登錄付款" } as const;
 
 const paymentPartHints: Record<keyof typeof paymentPartLabels, string> = {
   plans: "業者可選多個方案；處理中或已核帳的不能重複申請，未成立的可重新申請。還沒有人選過的方案可以刪除。匯款帳戶與繳費期限在「設定」修改。",
-  reconciliation: "未核案件 → 未付款（已產生匯款單）→ 未核付款 → 核帳完成才開通教育訓練與合約。",
+  reconciliation: "",
   month: "本月已核帳完成的付款。",
-  record: "業者線下付款時在這裡登錄，登錄後到「報價與核帳」的未核付款完成。",
+  record: "業者線下付款時在這裡登錄，登錄後到「未核付款」完成核帳與發約。",
 };
 
 export function PaymentsPage() {
@@ -33,6 +34,7 @@ export function PaymentsPage() {
   const desk = useQuery({ queryKey: ["payment-desk"], queryFn: () => services.paymentDesk() });
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["payment-desk"] });
+    await invalidateWorkspaceDesk(client);
   };
   if (desk.isLoading) return <p>載入中…</p>;
   if (!desk.data) return <p>無法載入方案與付款</p>;
@@ -71,24 +73,27 @@ export function PaymentsPage() {
 type DeskTab = "QUOTED" | "PENDING" | "PAID_PENDING" | "VOID";
 
 const deskTabHints: Record<DeskTab, string> = {
-  QUOTED: "業者選了方案，確認沒問題後核准，系統會在業者端產生匯款單。免費方案核准即開通。",
-  PENDING: "已產生匯款單、等業者繳費上傳單據。超過繳費期限會自動改為未成立並鎖定上傳。",
-  PAID_PENDING: "業者已上傳繳費單據。核對入帳後按「完成核帳」，才會開通教育訓練與合約。",
-  VOID: "不核准或逾期的紀錄。業者要重新申請才會再產生新的匯款單。",
+  QUOTED: "業者已選方案，核定後才會產生匯款單並進入未付款。",
+  PENDING: "已發繳費單，等候業者繳費並上傳單據。",
+  PAID_PENDING: "業者已上傳繳費單據。前往填寫合約並送出後，才會同時完成核帳並進入未核合約；未送出前仍留在這裡。",
+  VOID: "未成立紀錄。業者可重新選方案申請。",
 };
 
 function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; onMessage: (message: Notice) => void; onSaved: () => Promise<void> }) {
   const services = useServices();
+  const navigate = useNavigate();
   const lists: Record<DeskTab, PaymentItem[]> = {
     QUOTED: data.awaitingQuote,
     PENDING: data.awaitingPayment,
     PAID_PENDING: data.awaitingReconciliation,
     VOID: data.recentVoid,
   };
-  const [tab, setTab] = useState<DeskTab>(() => (["QUOTED", "PAID_PENDING", "PENDING", "VOID"] as DeskTab[]).find((key) => lists[key].length > 0) ?? "QUOTED");
+  const [tab, setTab] = useState<DeskTab>(() => (["PAID_PENDING", "PENDING", "QUOTED", "VOID"] as DeskTab[]).find((key) => lists[key].length > 0) ?? "PAID_PENDING");
   const [pending, setPending] = useState<{ row: PaymentItem; decision: PaymentDecision } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [viewing, setViewing] = useState<PaymentItem | null>(null);
+  const [reconcileRow, setReconcileRow] = useState<PaymentItem | null>(null);
+  const [remitNote, setRemitNote] = useState("");
   const rows = lists[tab];
   async function approve(row: PaymentItem) {
     setBusyId(row.id);
@@ -102,17 +107,16 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
       setBusyId(null);
     }
   }
-  async function reconcile(row: PaymentItem) {
-    setBusyId(row.id);
-    try {
-      await services.confirmReconciliation({ paymentId: row.id });
-      onMessage(`已核帳完成，${row.organizationName} 可使用教育訓練與合約；通過基礎教育訓練後才能驗證申請。`);
-      await onSaved();
-    } catch (error) {
-      onMessage(failNotice(error instanceof ClientError ? error.message : "無法完成核帳"));
-    } finally {
-      setBusyId(null);
-    }
+  function goIssueContract(row: PaymentItem) {
+    const params = new URLSearchParams({
+      organizationId: row.organizationId,
+      paymentId: row.id,
+    });
+    const note = remitNote.trim();
+    if (note) params.set("remitNote", note);
+    setReconcileRow(null);
+    setRemitNote("");
+    navigate(`/admin/contracts/issue?${params.toString()}`);
   }
   return (
     <div className="space-y-3">
@@ -127,12 +131,12 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
             style={tab === key ? { color: "#fffaf3" } : undefined}
             onClick={() => setTab(key)}
           >
-            {paymentStatusLabels[key].label}（{lists[key].length}）
+            {paymentDeskTabLabels[key]}（{lists[key].length}）
           </button>
         ))}
       </div>
       <p className="text-sm text-[var(--muted)]">{deskTabHints[tab]}</p>
-      {rows.length === 0 ? <Empty title={`沒有${paymentStatusLabels[tab].label}`} body="有新資料時會出現在這裡。" /> : (
+      {rows.length === 0 ? <Empty title={`沒有${paymentDeskTabLabels[tab]}`} body="有新資料時會出現在這裡。" /> : (
         <DataTable columns={tab === "VOID" ? ["業者", "方案", "金額", "未成立時間", "原因"] : ["業者", "方案", "金額", tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間", "匯款單號", "操作"]}>
           {rows.map((row) => (
             <tr key={row.id} className={tableRowClass}>
@@ -159,8 +163,8 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
                       {tab === "PENDING" ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button> : null}
                       {tab === "PAID_PENDING" ? (
                         <>
-                          {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看單據</Button> : <span className="self-center text-sm text-[var(--muted)]">人工登錄</span>}
-                          <Button disabled={busyId === row.id} onClick={() => void reconcile(row)}>完成核帳</Button>
+                          {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看單據</Button> : null}
+                          <Button disabled={busyId === row.id} onClick={() => { setReconcileRow(row); setRemitNote(""); }}>核帳並發約</Button>
                           {row.receiptUploaded ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "RETURN_RECEIPT" })}>退回重傳</Button> : null}
                         </>
                       ) : null}
@@ -173,6 +177,21 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
         </DataTable>
       )}
       {viewing ? <ReceiptPreview paymentId={viewing.id} title={`繳費單據：${viewing.organizationName} · ${viewing.planName}`} onClose={() => setViewing(null)} /> : null}
+      {reconcileRow ? (
+        <Modal title={`核帳：${reconcileRow.organizationName}`} onClose={() => { setReconcileRow(null); setRemitNote(""); }}>
+          <div className="space-y-3">
+            <p className="text-sm">{reconcileRow.planName} · {reconcileRow.amount === 0 ? "免費" : formatTwd(reconcileRow.amount)}{reconcileRow.slipNo ? ` · ${reconcileRow.slipNo}` : ""}</p>
+            <Field label="匯款備註（選填）" hint="可記錄實際匯款資訊；不填也可以直接完成。">
+              <TextArea value={remitNote} onChange={(event) => setRemitNote(event.target.value)} rows={3} placeholder="例如匯款人、帳號末五碼、入帳日期" />
+            </Field>
+            <p className="text-sm text-[var(--muted)]">接下來請勾選合約內容並按「發出合約」。未發出前仍留在未核付款；核帳與發約會在送出合約時一併完成。</p>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => goIssueContract(reconcileRow)}>前往填寫合約</Button>
+              <Button variant="ghost" onClick={() => { setReconcileRow(null); setRemitNote(""); }}>取消</Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
       {pending ? (
         <ReasonModal
           row={pending.row}
@@ -445,7 +464,7 @@ function PlanEditorModal({
               setBusy(true);
               try {
                 if (creating) {
-                  await services.createPlan({ name, amount: parsed, description, paymentUrl: "", isActive, visibleUserIds });
+                  await services.createPlan({ name, amount: parsed, description, paymentUrl: "", isActive, kind: "VERIFICATION", visibleUserIds });
                   onMessage("已新增方案。");
                 } else if (plan) {
                   await services.updatePlan(plan.id, {
@@ -454,6 +473,7 @@ function PlanEditorModal({
                     description,
                     paymentUrl: plan.paymentUrl,
                     isActive,
+                    kind: plan.kind ?? "VERIFICATION",
                     visibleUserIds,
                     expectedVersion: plan.version,
                   });

@@ -145,11 +145,18 @@ export async function addSitePhoto(actor: SessionActor, storage: StorageAdapter,
 export async function readAuthorizedFile(actor: SessionActor, storage: StorageAdapter, fileId: string) {
   const file = await prisma.fileObject.findUnique({
     where: { id: fileId },
-    include: { attachments: { include: { application: true } } },
+    include: {
+      attachments: { include: { application: true } },
+      organizationDocuments: { select: { organizationId: true } },
+    },
   });
   if (!file) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到檔案");
-  const allowed = file.attachments.some((item) => canDownloadApplicationFile(actor, item.application));
-  if (!allowed) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到檔案");
+  const viaApplication = file.attachments.some((item) => canDownloadApplicationFile(actor, item.application));
+  const viaOrganization = file.organizationDocuments.some((item) => {
+    if (actor.role === UserRole.APPLICANT) return actor.organizationId === item.organizationId;
+    return actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER;
+  });
+  if (!viaApplication && !viaOrganization) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到檔案");
   const bytes = await storage.read(file.storageKey);
   return { bytes, mimeType: file.mimeType, originalName: file.originalName };
 }

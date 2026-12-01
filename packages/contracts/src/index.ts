@@ -14,6 +14,8 @@ export {
   ImportBatchType,
   NotificationJobStatus,
   NotificationType,
+  PlanKind,
+  QuizMailPurpose,
   SitePageKind,
   UserRole,
 } from "@mf/db/enums";
@@ -27,12 +29,14 @@ export * from "./domain/file-policy";
 export * from "./domain/category-definition";
 export * from "./domain/application-validation";
 export * from "./domain/field-reviews";
+export * from "./domain/site-review-schedule";
 export * from "./domain/training";
 export * from "./domain/basic-training";
 export * from "./domain/certification";
 export * from "./domain/csv";
 export * from "./domain/hash";
 export * from "./domain/platform-defaults";
+export * from "./domain/verification-categories";
 export * from "./domain/contract-fields";
 export * from "./domain/contract-applications";
 export * from "./domain/seal-layout";
@@ -74,5 +78,5 @@ export type {
   DemoOrganization,
 } from "./fixtures/demo-dataset";
 
-export const APP_NAME = "穆斯林友善驗證線上申請暨審核系統";
+export const APP_NAME = "穆斯林友善驗證數位化系統";
 export const DEMO_CONTACT_EMAIL = "contact@example.test";

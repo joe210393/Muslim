@@ -12,6 +12,8 @@
 | Organization | 聯絡電話 | contactPhone | contact_phone | string；字串，保留前導零 | 是 | 否 | 送件快照必填 | 高 | 可改 |
 | Organization | 聯絡 Email | contactEmail | contact_email | string；email | 是 | 否 | 送件快照必填 | 高 | 可改 |
 | Organization | 地址 | address | address | string；最多 300 字 | 是 | 否 | 送件時寫入 organizationAddress | 高 | 可改 |
+| Organization | 穆斯林小組清單 | muslimTeam | muslim_team | json；固定五人；每人姓名／職稱／電話／Email（示範欄位） | 否 | 人員資料必填五位 | 人員資料必填五位 | 高 | 業者在人員資料維護；正式欄位待確認 |
+| OrganizationDocument | 單位檔案 | label | label | string；營業登記等；最多 120 字標籤；業者自行決定是否上傳 | 否 | 選填上傳 | 選填 | 中 | 存 organization_documents；申請時可下載 |
 | User | 登入 Email | email | email | string；正規化小寫後唯一 | 否 | 必填 | 必填 | 高 | 不可改為他人帳號 |
 | User | 顯示名稱 | displayName | display_name | string；1–100 字 | 否 | 必填 | 必填 | 中 | 可改 |
 | User | 角色 | role | role | UserRole；APPLICANT / CASE_OFFICER / ADMIN | 否 | 必填 | 必填 | 中 | 僅管理員可改內部帳號 |
@@ -25,7 +27,8 @@
 | Application | 補件返回階段 | resumeStatus | resume_status | ApplicationStatus；只允許三種審查階段 | 是 | 否 | 補件時寫入 | 低 | 補件結束清空 |
 | Application | 承辦人 | assignedToId | assigned_to_id | uuid；必須是承辦或管理員 | 是 | 否 | 開始初審前需要 | 中 | 管理員派案。初審維持這位承辦 |
 | Application | 複審人員 | siteReviewerId | site_reviewer_id | uuid；必須是啟用中的承辦或管理員 | 是 | 否 | 初審通過時必填 | 中 | 初審通過時指定。之後現場複審由這位人員或管理員處理 |
-| Application | 現場附件結果 | siteChecks | site_checks | json；現場複審對送件附件點通過或沒通過 | 否 | 否 | 現場複審時寫入 | 中 | 現場複審人員或管理員可改 |
+| Application | 複審時間 | siteReviewScheduledAt | site_review_scheduled_at | timestamptz；存庫為上午 09:00／下午 14:00 台北時間 | 是 | 否 | 初審通過時必填（日期＋上午／下午） | 中 | 初審通過時指定；複審中可調整 |
+| Application | 現場附件結果 | siteChecks | site_checks | json；通過／沒通過＋業者簽名告知（acknowledgedAt／acknowledgerName／signatureDataUrl） | 否 | 否 | 現場複審時寫入 | 中 | 現場複審人員或管理員可改；每項結果都需簽名 |
 | Application | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
 | Application | 業者名稱快照 | organizationName | organization_name_snapshot | string；API 欄位 organizationName | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 統編快照 | taxId | tax_id_snapshot | string；API 欄位 taxId | 是 | 否 | 空白申請表寫無則免填；有填仍檢查 8 位數字 | 高 | 草稿／補件可改 |
@@ -42,15 +45,20 @@
 | Application | 外部來源 | sourceSystem | source_system | string；與 sourceRecordKey 聯合唯一 | 與 sourceRecordKey 同空或同有 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 外部鍵 | sourceRecordKey | source_record_key | string；不可只用公司名稱去重 | 與 sourceSystem 成對 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Enrollment | 實際時數 | attendedMinutes | attended_minutes | int；0 到課程 durationMinutes；缺席不可為正 | 否 | 否 | 登錄出席時 | 低 | 承辦登錄 |
-| Enrollment | 已看秒數 | watchedSeconds | watched_seconds | int；不可一次跳到結尾；須達影片秒數的三分之二才算通過 | 否 | 否 | 線上播放時累加 | 中 | 只有本人播放會增加 |
+| Enrollment | 已看秒數 | watchedSeconds | watched_seconds | int；不可一次跳到結尾；觀看僅供參考。考試與課程報名分開，不依觀看秒數開考 | 否 | 否 | 線上播放時累加 | 中 | 只有本人播放會增加 |
+| CourseQuizInvite | 抽題數 | drawCount | draw_count | int；寄送時勾選 10 或 20；每位學員隨機出題 | 否 | 必填 | 寄送時寫入 | 中 | 有 training.manage 的員工可寄 |
+| CourseQuizInvite | Token 雜湊 | tokenHash | token_hash | string；明文 token 只在 Email；庫內只存雜湊 | 否 | 系統寫入 | 寄送時寫入 | 高 | 寄出後不改 |
 | Enrollment | 完課門檻快照 | requiredAttendanceMinutes | required_attendance_minutes_snapshot | int；歷史完課不隨課程門檻默默改變 | 否 | 報名時寫入 | 報名時寫入 | 低 | 報名時固定 |
 | Enrollment | 出席狀態 | attendanceStatus | attendance_status | AttendanceStatus；未登錄不算不合格 | 否 | 否 | 否 | 低 | 承辦登錄 |
 | Enrollment | 測驗通過時間 | quizPassedAt | quiz_passed_at | timestamptz；這門課測驗通過後寫入。通過才計時數 | 是 | 否 | 否 | 低 | 系統寫入 |
 | Enrollment | 認可分鐘 | recognizedMinutes | recognized_minutes | int；通過當下的課程分鐘數，之後不隨課程時數改動 | 否 | 否 | 否 | 低 | 系統寫入 |
 | TrainingPolicy | 擋申請 | requireBasicBeforeApply | require_basic_before_apply | boolean；開啟時須先通過基礎教育訓練才能建立或送出驗證申請 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
-| TrainingPolicy | 抽題數 | quizDrawCount | quiz_draw_count | int；1–100；從題庫隨機抽出的題數 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
-| TrainingPolicy | 及格題數 | quizPassCount | quiz_pass_count | int；1–100；答對達此數即通過，不可大於抽題數 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
+| TrainingPolicy | 基礎課抽題數 | quizDrawCount | quiz_draw_count | int；1–100；只用於基礎課測驗 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
+| TrainingPolicy | 基礎課及格題數 | quizPassCount | quiz_pass_count | int；1–100；基礎課答對達此數即通過 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
+| TrainingPolicy | 一般課抽題數 | courseQuizDrawCount | course_quiz_draw_count | int；1–100；只用於課程梯次測驗，與基礎課分開 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
+| TrainingPolicy | 一般課及格題數 | courseQuizPassCount | course_quiz_pass_count | int；1–100；一般課答對達此數即通過 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
 | TrainingPolicy | 專班最低人數 | privateRequestMinHeadcount | private_request_min_headcount | int；正整數；業者專班申請送出門檻 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
+| CourseQuestion | 一般課題目 | prompt | prompt | string；一般課測驗題庫，與 BasicTrainingQuestion 完全分開 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
 | BasicTrainingModule | 基礎課標題 | title | title | string；1–200 字；可新增多門如基礎課1／2 | 否 | 必填 | 否 | 低 | 有 training.manage 的員工可改 |
 | BasicTrainingModule | 說明 | description | description | string；最多 4000 字 | 否 | 否 | 否 | 中 | 有 training.manage 的員工可改 |
 | BasicTrainingModule | YouTube 連結 | youtubeUrl | youtube_url | string；空字串或 youtube.com、youtu.be 影片網址 | 否 | 否 | 否 | 低 | 有 training.manage 的員工可改 |
@@ -59,7 +67,7 @@
 | BasicTrainingProgress | 已看秒數 | watchedSeconds | watched_seconds | int；不可一次跳到結尾；達影片長度×requiredWatchPercent 由系統寫入 completedAt | 否 | 否 | 播放時累加 | 中 | 只有本人播放會增加 |
 | BasicTrainingProgress | 影片秒數 | videoDurationSeconds | video_duration_seconds | int；由 YouTube 播放器回報 | 否 | 否 | 播放時寫入 | 低 | 系統寫入 |
 | BasicTrainingModule | 是否必做 | isRequired | is_required | boolean；必做基礎課都讀完才能測驗 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
-| BasicTrainingQuestion | 題庫題目 | prompt | prompt | string；全域題庫，與基礎課脫鉤；表單新增／編輯或進階檔案匯入後抽題 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
+| BasicTrainingQuestion | 基礎課題目 | prompt | prompt | string；只供基礎課測驗；與一般課 CourseQuestion 分開 | 否 | 必填 | 否 | 中 | 有 training.manage 的員工可改 |
 | UserBasicTraining | 通過時間 | passedAt | passed_at | datetime；通過後僅標示完成，不發證書 | 是 | 否 | 測驗通過時寫入 | 低 | 系統寫入 |
 | UserBasicTraining | 基礎證書編號 | certificateNo | certificate_no | string；保留欄位相容舊資料；現行基礎課不發證書 | 是 | 否 | 否 | 低 | 系統不再寫入 |
 | CompanyTrainingRequest | 預計人數 | headcount | headcount | int；送出時比對 TrainingPolicy.privateRequestMinHeadcount | 否 | 必填 | 送出時須達門檻 | 中 | 草稿可改 |
@@ -182,13 +190,21 @@
 | ServicePlan | 方案內容 | description | description | string；最多 4000 字。業者付款頁看到的方案說明 | 否 | 否 | 否 | 低 | 可改 |
 | ServicePlan | 付款連結 | paymentUrl | payment_url | string；空字串或 http/https 網址，最多 500 字。不代扣款 | 否 | 否 | 否 | 中 | 可改 |
 | ServicePlan | 是否開放 | isActive | is_active | boolean；關閉後業者付款頁看不到這個方案 | 否 | 否 | 否 | 低 | 可改 |
+| ServicePlan | 方案種類 | kind | kind | PlanKind；VERIFICATION＝驗證開通／TRAINING＝教育訓練開班收費。業者選購頁只顯示 VERIFICATION | 否 | 建立時寫入 | 必填 | 低 | 建立後不改 |
 | ServicePlan | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
+| QuizMailInvite | 用途 | purpose | purpose | QuizMailPurpose；OFFLINE＝管理員線下課準備；ONLINE＝業者公司內部線上課 | 否 | 寄送寫入 | 必填 | 低 | 寄送後不改 |
+| QuizMailInvite | 業者 | organizationId | organization_id | uuid；ONLINE 必填；OFFLINE 為空 | 是 | ONLINE 寫入 | 否 | 中 | 寄送後不改 |
+| QuizMailInvite | 收件信箱 | recipientEmail | recipient_email | string；與入場輸入比對（不分大小寫），不必註冊帳號 | 否 | 寄送必填 | 入場必填 | 中 | 寄送後不改 |
+| QuizMailInvite | 中文姓名 | nameZh | name_zh | string；最多 100 字；開始測驗前填寫，供後續發證 | 否 | 開始測驗必填 | 是 | 中 | 開始後可覆寫至交卷 |
+| QuizMailInvite | 英文姓名 | nameEn | name_en | string；最多 100 字；開始測驗前填寫 | 否 | 開始測驗必填 | 是 | 中 | 開始後可覆寫至交卷 |
+| QuizMailInvite | 抽題數／及格題數 | drawCount／passCountSnapshot | draw_count／pass_count_snapshot | int；寄送時鎖定 10 或 20 題與當時門檻 | 否 | 寄送寫入 | 否 | 低 | 寄送後不改 |
 | PaymentRecord | 業者 | organizationId | organization_id | uuid；必須是既有業者 | 否 | 登錄必填 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 業者名稱快照 | organizationName | organization_name | string；最多 200 字 | 否 | 登錄時寫入 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 方案 | planId | plan_id | uuid；必須是既有方案 | 否 | 登錄必填 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 方案名稱快照 | planName | plan_name | string；最多 80 字 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 付款金額 | amount | amount | int；新台幣整數元 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
-| PaymentRecord | 付款狀態 | status | status | PaymentStatus；QUOTED 未核案件 / PENDING 未付款（已產生匯款單）/ PAID_PENDING 未核付款 / PAID 已核帳（未申請）/ VOID 未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 核帳完成後才開通教育與合約；未成立後不可再上傳，須重新選方案 |
+| PaymentRecord | 方案種類 | kind | kind | PlanKind；與方案相同。TRAINING 出現在業者未付款，但核帳在教育訓練；VERIFICATION 核帳才開通服務 | 否 | 開單寫入 | 必填 | 低 | 開單後不改 |
+| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款。案件表付款欄：QUOTED 顯示 —，其後為未付款／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；發約確認後才算核帳開通 |
 | PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59 | 是 | 核准時寫入 | 否 | 低 | 核准時寫入，退回單據不延長 |
 | PaymentRecord | 繳費單據 | receiptFileId | receipt_file_id | uuid；PDF、JPEG、PNG；大小依附件上限。只有該業者與 payments.manage 可下載 | 是 | 業者上傳 | 否 | 中 | 退回重傳時換新檔，舊檔保留 |
 | PaymentRecord | 未成立時間 | voidedAt | voided_at | timestamptz；不核准、逾期或管理員改未成立時寫入 | 是 | server 寫入 | 否 | 低 | 寫入後不改 |
