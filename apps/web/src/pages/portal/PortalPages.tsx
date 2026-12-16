@@ -1503,7 +1503,7 @@ export function ApplicationDetailPage() {
   );
 }
 
-function PortalSiteCheckRecord({ item }: { item: ApplicationDetail }) {
+export function PortalSiteCheckRecord({ item }: { item: ApplicationDetail }) {
   const checks = item.siteChecks ?? [];
   const showEmpty = checks.length === 0
     && (item.status === "FINAL_REVIEW" || item.status === "APPROVED" || item.status === "REJECTED");

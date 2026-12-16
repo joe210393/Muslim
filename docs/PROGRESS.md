@@ -1789,6 +1789,18 @@ Mock 示範資料改為七類各兩筆已核定、尚未登錄證書的案件（
 - 本機狀態已推 `main`（`d03c07c`）至 GitHub，Railway `https://testhalal.up.railway.app` 部署 SUCCESS；`/health/ready` 200。
 - 測試期間 `DEMO_MODE=true`（`APP_ENV=staging`），切帳列依 `public-config.demoMode` 顯示。測完改回 `DEMO_MODE=false` 即可隱藏，不必刪程式。
 
+## 2026-12-16 清空 Railway 並還原本機資料
+
+- 已清空線上 DB／Volume，還原本機 Postgres dump 與 uploads（約 1.5G；本機 20213 檔、線上 20214 檔）。
+- 還原後全部使用者密碼重設為 `Demo1234!`；已驗證 admin／承辦／applicant001–200（`@example.test`）登入成功。
+- `DEMO_MODE` 仍為 true；測完請說「復原」再關。
+- **補修**：先前還原漏掉 `applications`（線上 0 筆，畫面改顯示付款單，故與本機案件號／狀態不同）。已用本機 fresh dump 完整還原；業者 1 現為 `MF-2026-00002`／APPROVED／穆斯林友善旅宿，與本機一致。
+
+## 2026-12-16 驗證歷程預覽／下載改同頁 PDF
+
+- 全部歷程：申請表／查核預覽改本頁 Modal；合約／證書預覽同頁 PDF；下載改真的存 PDF（不再跳轉申請／合約頁）。
+- 新增 `GET /applications/:id/document`（`kind=application|site-review`）產申請表／查核摘要 PDF。
+
 ## 如實標示
 
 - 新草稿使用七個資料夾各自固定的申請內容與附件；不可跨類勾選。舊案件維持原表單。教育時數仍待確認，見 `docs/OPEN_QUESTIONS.md`。

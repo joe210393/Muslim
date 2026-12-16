@@ -489,6 +489,11 @@ export function createHttpServices(): Services {
     async saveCertification(applicationId, input) {
       return (await request("POST", `/admin/applications/${applicationId}/certification`, input)).data as Awaited<ReturnType<Services["saveCertification"]>>;
     },
+    async applicationDocument(applicationId, kind = "application") {
+      const query = kind === "site-review" ? "?kind=site-review" : "";
+      const result = await request("GET", `/applications/${applicationId}/document${query}`);
+      return { blob: result.data as Blob, name: kind === "site-review" ? "site-review.pdf" : "application.pdf" };
+    },
     async certificationDocument(applicationId) {
       const result = await request("GET", `/applications/${applicationId}/certification/document`);
       return { blob: result.data as Blob, name: "certificate.pdf" };

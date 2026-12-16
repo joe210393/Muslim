@@ -361,6 +361,7 @@ export type Services = {
   certifications: () => Promise<Certification[]>;
   saveCertification: (applicationId: string, input: { certificateNo: string; issuedOnDate: string; validUntilDate: string; templateKey?: string }) => Promise<Certification>;
   certificationDocument: (applicationId: string) => Promise<{ blob: Blob; name: string }>;
+  applicationDocument: (applicationId: string, kind?: "application" | "site-review") => Promise<{ blob: Blob; name: string }>;
   users: (q?: string) => Promise<Array<{ id: string; email: string; displayName: string; role: string; organizationName: string | null; isActive: boolean }>>;
   createUser: (input: { email: string; displayName: string; password: string; role?: "CASE_OFFICER" | "ADMIN"; features: string[] }) => Promise<void>;
   updateUser: (id: string, input: { isActive?: boolean; role?: "CASE_OFFICER" | "ADMIN" }) => Promise<void>;

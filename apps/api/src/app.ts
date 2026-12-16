@@ -580,6 +580,13 @@ export function createApp() {
     const requirementKey = String(req.body.requirementKey ?? "");
     ok(res, req, await files.addSitePhoto(actor, storage, String(req.params.id), requirementKey, req.file));
   }));
+  api.get("/applications/:id/document", route(async (req, res) => {
+    const kind = String(req.query.kind ?? "application") === "site-review" ? "site-review" : "application";
+    const file = await applications.applicationDocument(await requireActor(req), repoRoot(), String(req.params.id), kind);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(file.name)}"`);
+    res.send(Buffer.from(file.bytes));
+  }));
   api.get("/applications/:id/certification/document", route(async (req, res) => {
     const file = await certificates.certificationDocument(await requireActor(req), storage, repoRoot(), String(req.params.id));
     res.setHeader("Content-Type", "application/pdf");

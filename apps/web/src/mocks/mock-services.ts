@@ -2356,6 +2356,27 @@ export async function createMockServices(): Promise<Services> {
       await save();
       return (await services.certifications()).find((item) => item.applicationId === applicationId)!;
     },
+    async applicationDocument(applicationId, kind = "application") {
+      const actor = requireActor(state);
+      const app = state.data.applications.find((row) => row.id === applicationId);
+      if (!app) throw new ClientError("找不到案件");
+      const canSee =
+        actor.role === UserRole.ADMIN
+        || actor.role === UserRole.CASE_OFFICER
+        || app.organizationId === actor.organizationId;
+      if (!canSee) throw new ClientError("沒有權限下載此文件", { status: 403 });
+      const cert = state.data.certifications.find((row) => row.applicationId === applicationId);
+      if (kind === "site-review" && app.status !== "APPROVED" && !cert) {
+        throw new ClientError("查核通過後才可下載查核結果");
+      }
+      if (kind === "application" && app.status === "DRAFT") {
+        throw new ClientError("草稿尚未送件，無法下載申請表");
+      }
+      const label = kind === "site-review" ? "查核結果" : "申請表";
+      const body = `%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%% mock ${label} ${app.applicationNo}\n`;
+      const bytes = new TextEncoder().encode(body);
+      return { blob: new Blob([bytes], { type: "application/pdf" }), name: `${app.applicationNo}-${label}.pdf` };
+    },
     async certificationDocument(applicationId) {
       const actor = requireActor(state);
       const item = state.data.certifications.find((row) => row.applicationId === applicationId);

@@ -4,6 +4,7 @@ import {
   ConfigurationStatus,
   ErrorCodes,
   UserRole,
+  applicationStatusLabels,
   applyTypeForWizardCard,
   attachmentIsVisible,
   baseVerificationCategoryCode,
@@ -1598,6 +1599,69 @@ export async function saveSiteCheck(
     if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
   });
   return getApplication(actor, id);
+}
+
+/** 業者／承辦於驗證歷程同頁預覽或下載用的申請表／查核摘要 PDF。 */
+export async function applicationDocument(
+  actor: Actor,
+  repoRoot: string,
+  id: string,
+  kind: "application" | "site-review" = "application",
+) {
+  const detail = await getApplication(actor, id);
+  if (kind === "site-review") {
+    if (detail.status !== ApplicationStatus.APPROVED && !detail.certificateNo) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "查核通過後才可下載查核結果");
+    }
+    const labelsByKey = new Map(
+      detail.definition.attachmentRequirements.map((requirement) => [requirement.key, requirement.label] as const),
+    );
+    const rows = (detail.siteChecks ?? []).map((check) => ({
+      label: labelsByKey.get(check.key) ?? check.key,
+      result: check.result === "pass" ? "通過" : "沒通過",
+      signer: check.acknowledgerName?.trim() ?? "",
+    }));
+    const { renderSiteReviewSummaryPdf } = await import("./application-pdf");
+    const bytes = await renderSiteReviewSummaryPdf(repoRoot, {
+      applicationNo: detail.applicationNo,
+      categoryName: detail.categoryName,
+      rows,
+    });
+    return { bytes, name: `${detail.applicationNo}-查核結果.pdf` };
+  }
+
+  if (detail.status === ApplicationStatus.DRAFT) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "草稿尚未送件，無法下載申請表");
+  }
+  const definition = detail.definition;
+  const formData = detail.formData ?? {};
+  const rows: Array<{ label: string; value: string }> = [
+    { label: "單位名稱（中文）", value: detail.organizationName ?? "" },
+    { label: "統一編號", value: detail.taxId ?? "" },
+    { label: "負責人", value: detail.contactName ?? "" },
+    { label: "單位電話", value: detail.contactPhone ?? "" },
+    { label: "Email", value: detail.contactEmail ?? "" },
+    { label: "單位地址（中文）", value: detail.organizationAddress ?? "" },
+    { label: "營業登記名稱", value: detail.businessRegistrationName ?? "" },
+    { label: "營業登記地址", value: detail.businessRegistrationAddress ?? "" },
+    { label: "場域名稱", value: detail.siteName ?? "" },
+    { label: "場域地址", value: detail.siteAddress ?? "" },
+    { label: "申請說明", value: detail.applicationDescription ?? "" },
+  ];
+  for (const field of definition.fields) {
+    const raw = formData[field.key];
+    if (raw == null || raw === "") continue;
+    const value = Array.isArray(raw) ? raw.map(String).join("、") : typeof raw === "boolean" ? (raw ? "是" : "否") : String(raw);
+    rows.push({ label: field.label, value });
+  }
+  const { renderApplicationSummaryPdf } = await import("./application-pdf");
+  const bytes = await renderApplicationSummaryPdf(repoRoot, {
+    applicationNo: detail.applicationNo,
+    categoryName: detail.categoryName,
+    statusLabel: applicationStatusLabels[detail.status]?.label ?? detail.status,
+    rows,
+  });
+  return { bytes, name: `${detail.applicationNo}-申請表.pdf` };
 }
 
 export type { Actor };

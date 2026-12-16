@@ -13,6 +13,7 @@ import {
   planWizardIdentityLabel,
   planWizardSummaryLabel,
   trainingTrackLabels,
+  type ApplicationDetail,
   type ApplicationListItem,
   type Course,
   type LearningRecord,
@@ -29,7 +30,22 @@ import { Empty, ErrorText, Modal, PageHeader } from "../../components/ui";
 import { resolveApplicationForPayment } from "../../lib/desk-counts";
 import { formatTaipei } from "../../lib/format";
 import { ClientError, type ContractItem } from "../../services/types";
+import { ApplicationPreview, PortalSiteCheckRecord } from "./PortalPages";
 import "../../styles/case-overview.css";
+
+type PdfPreview = { title: string; url: string; name: string };
+type HtmlPreview =
+  | { kind: "application"; title: string; detail: ApplicationDetail }
+  | { kind: "site-review"; title: string; detail: ApplicationDetail };
+
+function triggerBlobDownload(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
 const SHORT_STATUS = ["確認中", "已付款", "已送件", "已初審", "已通過", "待續約"] as const;
 const FULL_STATUS = [
@@ -278,8 +294,15 @@ function CaseOverviewCard({
   courses,
   learning,
   defaultOpen,
-  onOpenCertificate,
-  certBusy,
+  busyKey,
+  onPreviewApplication,
+  onDownloadApplication,
+  onPreviewSiteReview,
+  onDownloadSiteReview,
+  onPreviewContract,
+  onDownloadContract,
+  onPreviewCertificate,
+  onDownloadCertificate,
 }: {
   bundle: OverviewBundle;
   org: Organization | undefined;
@@ -287,8 +310,15 @@ function CaseOverviewCard({
   courses: Course[];
   learning: LearningRecord[];
   defaultOpen: boolean;
-  onOpenCertificate: (applicationId: string, certificateNo: string | null) => void;
-  certBusy: boolean;
+  busyKey: string | null;
+  onPreviewApplication: (applicationId: string) => void;
+  onDownloadApplication: (applicationId: string) => void;
+  onPreviewSiteReview: (applicationId: string) => void;
+  onDownloadSiteReview: (applicationId: string) => void;
+  onPreviewContract: (contractId: string, label: string) => void;
+  onDownloadContract: (contractId: string, label: string) => void;
+  onPreviewCertificate: (applicationId: string, certificateNo: string | null) => void;
+  onDownloadCertificate: (applicationId: string, certificateNo: string | null) => void;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const { payment, contract, application } = bundle;
@@ -560,8 +590,19 @@ function CaseOverviewCard({
               >
                 {needsSupplement ? "前往補件" : application ? "編輯" : "填寫申請"}
               </MiniBtn>
-              <MiniBtn to={application ? `/portal/applications/${application.id}` : undefined} disabled={!application}>預覽</MiniBtn>
-              <MiniBtn to={application ? `/portal/applications/${application.id}` : undefined} primary disabled={application?.status !== "APPROVED"}>下載</MiniBtn>
+              <MiniBtn
+                disabled={!application || busyKey === `app-preview-${application?.id}`}
+                onClick={() => application && onPreviewApplication(application.id)}
+              >
+                {busyKey === `app-preview-${application?.id}` ? "開啟中…" : "預覽"}
+              </MiniBtn>
+              <MiniBtn
+                primary
+                disabled={!application || application.status === "DRAFT" || busyKey === `app-dl-${application?.id}`}
+                onClick={() => application && onDownloadApplication(application.id)}
+              >
+                {busyKey === `app-dl-${application?.id}` ? "下載中…" : "下載"}
+              </MiniBtn>
             </div>
           </div>
 
@@ -594,11 +635,11 @@ function CaseOverviewCard({
             </div>
             <div className="co-btns">
               <MiniBtn
-                to={application && (siteSupplement || step >= 3) ? `/portal/applications/${application.id}` : undefined}
-                disabled={!application || auditPassed || (step < 3 && !siteSupplement)}
+                disabled={!application || (!siteSupplement && step < 3) || busyKey === `site-preview-${application?.id}`}
                 primary={siteSupplement}
+                onClick={() => application && onPreviewSiteReview(application.id)}
               >
-                {siteSupplement ? "查看結果" : "查看"}
+                {busyKey === `site-preview-${application?.id}` ? "開啟中…" : siteSupplement ? "查看結果" : "預覽"}
               </MiniBtn>
               <MiniBtn
                 to={siteSupplement && application ? `/portal/applications/${application.id}/edit` : undefined}
@@ -607,7 +648,13 @@ function CaseOverviewCard({
               >
                 前往補件
               </MiniBtn>
-              <MiniBtn to={application && auditPassed ? `/portal/applications/${application.id}` : undefined} primary disabled={!auditPassed}>下載</MiniBtn>
+              <MiniBtn
+                primary
+                disabled={!application || !auditPassed || busyKey === `site-dl-${application?.id}`}
+                onClick={() => application && onDownloadSiteReview(application.id)}
+              >
+                {busyKey === `site-dl-${application?.id}` ? "下載中…" : "下載"}
+              </MiniBtn>
             </div>
           </div>
 
@@ -673,8 +720,19 @@ function CaseOverviewCard({
               <MiniBtn to={contractHref} disabled={!auditPassed || signed || !hasContract}>
                 {hasContract && !signed ? "立即簽約" : "編輯"}
               </MiniBtn>
-              <MiniBtn to={contractHref} disabled={!signed}>預覽</MiniBtn>
-              <MiniBtn to={contractHref} primary disabled={!signed}>下載</MiniBtn>
+              <MiniBtn
+                disabled={!signed || !contract || busyKey === `contract-preview-${contract?.id}`}
+                onClick={() => contract && onPreviewContract(contract.id, contract.contractNo)}
+              >
+                {busyKey === `contract-preview-${contract?.id}` ? "開啟中…" : "預覽"}
+              </MiniBtn>
+              <MiniBtn
+                primary
+                disabled={!signed || !contract || busyKey === `contract-dl-${contract?.id}`}
+                onClick={() => contract && onDownloadContract(contract.id, contract.contractNo)}
+              >
+                {busyKey === `contract-dl-${contract?.id}` ? "下載中…" : "下載"}
+              </MiniBtn>
             </div>
           </div>
 
@@ -695,23 +753,17 @@ function CaseOverviewCard({
             <div className="co-btns">
               <MiniBtn to="/portal/renewals" renew disabled={!certified}>前往續約</MiniBtn>
               <MiniBtn
-                disabled={!certified || certBusy || !application?.id}
-                onClick={() => {
-                  if (!application?.id) return;
-                  onOpenCertificate(application.id, application.certificateNo);
-                }}
+                disabled={!certified || !application?.id || busyKey === `cert-preview-${application?.id}`}
+                onClick={() => application && onPreviewCertificate(application.id, application.certificateNo)}
               >
-                {certBusy ? "開啟中…" : "預覽"}
+                {busyKey === `cert-preview-${application?.id}` ? "開啟中…" : "預覽"}
               </MiniBtn>
               <MiniBtn
                 primary
-                disabled={!certified || certBusy || !application?.id}
-                onClick={() => {
-                  if (!application?.id) return;
-                  onOpenCertificate(application.id, application.certificateNo);
-                }}
+                disabled={!certified || !application?.id || busyKey === `cert-dl-${application?.id}`}
+                onClick={() => application && onDownloadCertificate(application.id, application.certificateNo)}
               >
-                {certBusy ? "開啟中…" : "下載"}
+                {busyKey === `cert-dl-${application?.id}` ? "下載中…" : "下載"}
               </MiniBtn>
             </div>
           </div>
@@ -740,31 +792,80 @@ export function PortalCaseOverviewPage() {
   const basic = useQuery({ queryKey: ["basic-training"], queryFn: () => services.basicTrainingStatus() });
   const courses = useQuery({ queryKey: ["courses", "public", "overview"], queryFn: () => services.courses("public") });
   const learning = useQuery({ queryKey: ["learning", "overview"], queryFn: () => services.learning() });
-  const [certPreview, setCertPreview] = useState<{ title: string; url: string; name: string } | null>(null);
-  const [certBusyId, setCertBusyId] = useState<string | null>(null);
-  const [certError, setCertError] = useState<string | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<PdfPreview | null>(null);
+  const [htmlPreview, setHtmlPreview] = useState<HtmlPreview | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
 
   useEffect(() => () => {
-    if (certPreview?.url) URL.revokeObjectURL(certPreview.url);
-  }, [certPreview]);
+    if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url);
+  }, [pdfPreview]);
 
-  async function openCertificate(applicationId: string, certificateNo: string | null) {
-    setCertError(null);
-    setCertBusyId(applicationId);
+  async function withBusy<T>(key: string, run: () => Promise<T>) {
+    setDocError(null);
+    setBusyKey(key);
     try {
-      const file = await services.certificationDocument(applicationId);
-      if (certPreview?.url) URL.revokeObjectURL(certPreview.url);
-      const url = URL.createObjectURL(file.blob);
-      setCertPreview({
-        title: certificateNo ? `證書 ${certificateNo}` : "電子證書",
-        url,
-        name: file.name || `${certificateNo || "certificate"}.pdf`,
-      });
+      return await run();
     } catch (error) {
-      setCertError(error instanceof ClientError ? error.message : "無法開啟證書");
+      setDocError(error instanceof ClientError ? error.message : "無法開啟文件");
+      return null;
     } finally {
-      setCertBusyId(null);
+      setBusyKey(null);
     }
+  }
+
+  async function showPdf(title: string, file: { blob: Blob; name: string }, fallbackName: string) {
+    if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url);
+    const url = URL.createObjectURL(file.blob);
+    setPdfPreview({ title, url, name: file.name || fallbackName });
+  }
+
+  async function previewApplication(applicationId: string) {
+    const detail = await withBusy(`app-preview-${applicationId}`, () => services.application(applicationId));
+    if (!detail) return;
+    setHtmlPreview({ kind: "application", title: `申請表 ${detail.applicationNo}`, detail });
+  }
+
+  async function downloadApplication(applicationId: string) {
+    const file = await withBusy(`app-dl-${applicationId}`, () => services.applicationDocument(applicationId, "application"));
+    if (!file) return;
+    triggerBlobDownload(file.blob, file.name || "application.pdf");
+  }
+
+  async function previewSiteReview(applicationId: string) {
+    const detail = await withBusy(`site-preview-${applicationId}`, () => services.application(applicationId));
+    if (!detail) return;
+    setHtmlPreview({ kind: "site-review", title: `查核結果 ${detail.applicationNo}`, detail });
+  }
+
+  async function downloadSiteReview(applicationId: string) {
+    const file = await withBusy(`site-dl-${applicationId}`, () => services.applicationDocument(applicationId, "site-review"));
+    if (!file) return;
+    triggerBlobDownload(file.blob, file.name || "site-review.pdf");
+  }
+
+  async function previewContract(contractId: string, label: string) {
+    const file = await withBusy(`contract-preview-${contractId}`, () => services.contractDocument(contractId));
+    if (!file) return;
+    await showPdf(`合約 ${label}`, file, `${label || "contract"}.pdf`);
+  }
+
+  async function downloadContract(contractId: string, label: string) {
+    const file = await withBusy(`contract-dl-${contractId}`, () => services.contractDocument(contractId));
+    if (!file) return;
+    triggerBlobDownload(file.blob, file.name || `${label || "contract"}.pdf`);
+  }
+
+  async function previewCertificate(applicationId: string, certificateNo: string | null) {
+    const file = await withBusy(`cert-preview-${applicationId}`, () => services.certificationDocument(applicationId));
+    if (!file) return;
+    await showPdf(certificateNo ? `證書 ${certificateNo}` : "電子證書", file, `${certificateNo || "certificate"}.pdf`);
+  }
+
+  async function downloadCertificate(applicationId: string, certificateNo: string | null) {
+    const file = await withBusy(`cert-dl-${applicationId}`, () => services.certificationDocument(applicationId));
+    if (!file) return;
+    triggerBlobDownload(file.blob, file.name || `${certificateNo || "certificate"}.pdf`);
   }
 
   const loading = payments.isLoading || contracts.isLoading || applications.isLoading || organization.isLoading;
@@ -792,35 +893,51 @@ export function PortalCaseOverviewPage() {
               courses={courses.data ?? []}
               learning={learning.data ?? []}
               defaultOpen={false}
-              onOpenCertificate={(applicationId, certificateNo) => {
-                void openCertificate(applicationId, certificateNo);
-              }}
-              certBusy={Boolean(bundle.application?.id && certBusyId === bundle.application.id)}
+              busyKey={busyKey}
+              onPreviewApplication={(id) => { void previewApplication(id); }}
+              onDownloadApplication={(id) => { void downloadApplication(id); }}
+              onPreviewSiteReview={(id) => { void previewSiteReview(id); }}
+              onDownloadSiteReview={(id) => { void downloadSiteReview(id); }}
+              onPreviewContract={(id, label) => { void previewContract(id, label); }}
+              onDownloadContract={(id, label) => { void downloadContract(id, label); }}
+              onPreviewCertificate={(id, no) => { void previewCertificate(id, no); }}
+              onDownloadCertificate={(id, no) => { void downloadCertificate(id, no); }}
             />
           ))}
         </div>
       )}
 
-      {certError ? <ErrorText message={certError} /> : null}
-      {certPreview ? (
+      {docError ? <ErrorText message={docError} /> : null}
+      {pdfPreview ? (
         <Modal
-          title={certPreview.title}
+          title={pdfPreview.title}
           wide
           onClose={() => {
-            URL.revokeObjectURL(certPreview.url);
-            setCertPreview(null);
+            URL.revokeObjectURL(pdfPreview.url);
+            setPdfPreview(null);
           }}
         >
           <div className="space-y-3">
             <div className="flex flex-wrap gap-2">
-              <a className="inline-flex items-center justify-center rounded-md bg-[var(--pri)] px-3 py-2 text-sm font-medium text-white no-underline" href={certPreview.url} download={certPreview.name}>
+              <a className="inline-flex items-center justify-center rounded-md bg-[var(--pri)] px-3 py-2 text-sm font-medium text-white no-underline" href={pdfPreview.url} download={pdfPreview.name}>
                 下載 PDF
               </a>
-              <a className="inline-flex items-center justify-center rounded-md border border-[var(--line)] px-3 py-2 text-sm no-underline" href={certPreview.url} target="_blank" rel="noopener noreferrer">
+              <a className="inline-flex items-center justify-center rounded-md border border-[var(--line)] px-3 py-2 text-sm no-underline" href={pdfPreview.url} target="_blank" rel="noopener noreferrer">
                 另開視窗
               </a>
             </div>
-            <iframe title={certPreview.title} src={certPreview.url} className="h-[70vh] w-full rounded-md border border-[var(--line)] bg-white" />
+            <iframe title={pdfPreview.title} src={pdfPreview.url} className="h-[70vh] w-full rounded-md border border-[var(--line)] bg-white" />
+          </div>
+        </Modal>
+      ) : null}
+      {htmlPreview ? (
+        <Modal title={htmlPreview.title} wide onClose={() => setHtmlPreview(null)}>
+          <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1">
+            {htmlPreview.kind === "application" ? (
+              <ApplicationPreview item={htmlPreview.detail} categoryName={htmlPreview.detail.categoryName} />
+            ) : (
+              <PortalSiteCheckRecord item={htmlPreview.detail} />
+            )}
           </div>
         </Modal>
       ) : null}
