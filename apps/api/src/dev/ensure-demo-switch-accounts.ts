@@ -40,8 +40,20 @@ async function ensureUser(input: {
   features: string[];
   forceFeatures?: boolean;
 }) {
+  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
   const existing = await prisma.user.findUnique({ where: { email: input.email }, select: { id: true } });
   if (existing) {
+    // 切帳列固定用 DEMO_PASSWORD；既有帳也一律重設，避免線上舊雜湊對不上。
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: {
+        displayName: input.displayName,
+        role: input.role,
+        isActive: true,
+        passwordHash,
+        organizationId: input.organizationId ?? null,
+      },
+    });
     for (const feature of PLATFORM_FEATURES) {
       const enabled = input.features.includes(feature.key);
       await prisma.userFeature.upsert({
@@ -52,7 +64,6 @@ async function ensureUser(input: {
     }
     return { id: existing.id, email: input.email, created: false };
   }
-  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
   const user = await prisma.user.create({
     data: {
       email: input.email,
@@ -152,18 +163,17 @@ async function ensureApplicant(n: number, uploadRoot: string) {
     await prisma.organization.update({ where: { id: orgId }, data: orgFields });
   }
 
-  if (!user) {
+  {
     const made = await ensureUser({
       email,
       displayName: `示範業者${n}申請人`,
       role: UserRole.APPLICANT,
       organizationId: orgId,
       features: PLATFORM_FEATURES.filter((item) => defaultFeatureEnabled(UserRole.APPLICANT, item.key)).map((item) => item.key),
+      forceFeatures: true,
     });
     user = { id: made.id, organizationId: orgId };
     created = made.created;
-  } else if (user.organizationId !== orgId) {
-    await prisma.user.update({ where: { id: user.id }, data: { organizationId: orgId, displayName: `示範業者${n}申請人` } });
   }
 
   const biz = await ensureOrgDoc({

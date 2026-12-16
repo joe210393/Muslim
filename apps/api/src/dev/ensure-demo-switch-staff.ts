@@ -108,11 +108,25 @@ export async function ensureDemoSwitchStaffAccounts() {
   return results;
 }
 
-/** 登入前：若信箱是切帳員工且密碼為示範密碼，先確保帳號存在。 */
+/** 登入前：切帳員工用示範密碼則補齊／重設；業者 applicantNNN 亦同。 */
 export async function ensureDemoSwitchStaffForLogin(email: string, password: string) {
   if (password !== DEMO_PASSWORD) return;
   const normalized = email.trim().toLowerCase();
   const spec = demoSwitchStaffSpecs().find((item) => item.email === normalized);
-  if (!spec) return;
-  await ensureDemoSwitchStaffUser(spec);
+  if (spec) {
+    await ensureDemoSwitchStaffUser(spec);
+    return;
+  }
+  const applicant = /^applicant(\d{3})@example\.test$/.exec(normalized);
+  if (!applicant) return;
+  const n = Number(applicant[1]);
+  if (!Number.isInteger(n) || n < 1 || n > 200) return;
+  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const existing = await prisma.user.findUnique({ where: { email: normalized }, select: { id: true } });
+  if (existing) {
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { passwordHash, isActive: true, displayName: `示範業者${n}申請人` },
+    });
+  }
 }
