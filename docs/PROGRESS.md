@@ -1784,6 +1784,11 @@ Mock 示範資料改為七類各兩筆已核定、尚未登錄證書的案件（
 - 授權資源改為可上傳／發布／下載／刪除（`AuthorizedResource`）；業者端「授權資源下載」改讀真實清單。
 - migration `20261216140000_course_login_enroll_and_authorized_resources`。未驗證：瀏覽器實點上傳與訪客／登入報名切換。
 
+## 2026-12-16 推上 Railway 並暫開切帳列
+
+- 本機狀態已推 `main`（`d03c07c`）至 GitHub，Railway `https://testhalal.up.railway.app` 部署 SUCCESS；`/health/ready` 200。
+- 測試期間 `DEMO_MODE=true`（`APP_ENV=staging`），切帳列依 `public-config.demoMode` 顯示。測完改回 `DEMO_MODE=false` 即可隱藏，不必刪程式。
+
 ## 如實標示
 
 - 新草稿使用七個資料夾各自固定的申請內容與附件；不可跨類勾選。舊案件維持原表單。教育時數仍待確認，見 `docs/OPEN_QUESTIONS.md`。
