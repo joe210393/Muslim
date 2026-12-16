@@ -26,6 +26,7 @@ import {
   createStaffUserSchema,
   forgotPasswordRequestSchema,
   loginRequestSchema,
+  normalizeCategoryStaffMap,
   normalizeMuslimTeam,
   organizationLookupSchema,
   organizationPatchSchema,
@@ -89,6 +90,8 @@ import * as systemConnection from "./modules/platform/system-connection";
 import * as certificates from "./modules/platform/certificates";
 import * as reports from "./modules/reports/service";
 import * as payments from "./modules/payments/service";
+import * as renewals from "./modules/platform/renewals";
+import * as surveys from "./modules/platform/surveys";
 import * as notices from "./modules/notifications/list";
 import * as mailDesk from "./modules/notifications/desk";
 import { createStorage } from "./storage/storage";
@@ -159,12 +162,18 @@ export function createApp() {
     ok(res, req, {
       id: org.id,
       organizationName: org.organizationName,
+      organizationNameEn: org.organizationNameEn,
       taxId: org.taxId,
       contactName: org.contactName,
       contactPhone: org.contactPhone,
       contactEmail: org.contactEmail,
       address: org.address,
+      addressEn: org.addressEn,
+      businessRegistrationName: org.businessRegistrationName,
+      businessRegistrationAddress: org.businessRegistrationAddress,
+      companyScale: org.companyScale,
       muslimTeam: normalizeMuslimTeam(org.muslimTeam),
+      categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
       updatedAt: org.updatedAt.toISOString(),
     });
   }));
@@ -177,23 +186,36 @@ export function createApp() {
       where: { id: actor.organizationId },
       data: {
         ...(patch.organizationName !== undefined ? { organizationName: patch.organizationName } : {}),
+        ...(patch.organizationNameEn !== undefined ? { organizationNameEn: patch.organizationNameEn } : {}),
+        ...(patch.taxId !== undefined ? { taxId: patch.taxId || null } : {}),
         ...(patch.contactName !== undefined ? { contactName: patch.contactName } : {}),
         ...(patch.contactPhone !== undefined ? { contactPhone: patch.contactPhone } : {}),
         ...(patch.contactEmail !== undefined ? { contactEmail: patch.contactEmail } : {}),
         ...(patch.address !== undefined ? { address: patch.address } : {}),
+        ...(patch.addressEn !== undefined ? { addressEn: patch.addressEn } : {}),
+        ...(patch.businessRegistrationName !== undefined ? { businessRegistrationName: patch.businessRegistrationName } : {}),
+        ...(patch.businessRegistrationAddress !== undefined ? { businessRegistrationAddress: patch.businessRegistrationAddress } : {}),
+        ...(patch.companyScale !== undefined ? { companyScale: patch.companyScale } : {}),
         ...(patch.muslimTeam !== undefined ? { muslimTeam: patch.muslimTeam } : {}),
+        ...(patch.categoryStaff !== undefined ? { categoryStaff: patch.categoryStaff } : {}),
       },
     });
     await prisma.auditLog.create({ data: { actorId: actor.id, action: "ORGANIZATION_UPDATE", entityType: "Organization", entityId: org.id, requestId: crypto.randomUUID(), safeChanges: { fields: Object.keys(patch) } } });
     ok(res, req, {
       id: org.id,
       organizationName: org.organizationName,
+      organizationNameEn: org.organizationNameEn,
       taxId: org.taxId,
       contactName: org.contactName,
       contactPhone: org.contactPhone,
       contactEmail: org.contactEmail,
       address: org.address,
+      addressEn: org.addressEn,
+      businessRegistrationName: org.businessRegistrationName,
+      businessRegistrationAddress: org.businessRegistrationAddress,
+      companyScale: org.companyScale,
       muslimTeam: normalizeMuslimTeam(org.muslimTeam),
+      categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
       updatedAt: org.updatedAt.toISOString(),
     });
   }));
@@ -205,7 +227,8 @@ export function createApp() {
     requireRoles(actor, [UserRole.APPLICANT]);
     if (!req.file) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請選擇檔案");
     const label = typeof req.body?.label === "string" ? req.body.label : "";
-    ok(res, req, await organizationDocuments.uploadOrganizationDocument(actor, storage, label, req.file));
+    const kind = typeof req.body?.kind === "string" ? req.body.kind : undefined;
+    ok(res, req, await organizationDocuments.uploadOrganizationDocument(actor, storage, label, req.file, kind));
   }));
   api.delete("/organizations/me/documents/:id", route(async (req, res) => {
     ok(res, req, await organizationDocuments.deleteOrganizationDocument(await requireActor(req), String(req.params.id)));
@@ -223,6 +246,7 @@ export function createApp() {
         description: category.description,
         isActive: category.isActive,
         displayOrder: category.displayOrder,
+        wizardCardId: category.wizardCardId ?? null,
         latestVersion: { id: version.id, version: version.version, configurationStatus: version.configurationStatus, definition: parseCategoryDefinition(version.definition) },
       }];
     }));
@@ -237,7 +261,8 @@ export function createApp() {
   api.post("/applications", route(async (req, res) => {
     const actor = await requireActor(req);
     await access.assertFeature(actor, "applications.create");
-    ok(res, req, await applications.createDraft(actor, createApplicationSchema.parse(req.body).categoryId));
+    const body = createApplicationSchema.parse(req.body);
+    ok(res, req, await applications.createDraft(actor, body.categoryId, body.staff));
   }));
   api.delete("/applications/:id", route(async (req, res) => {
     const actor = await requireActor(req);
@@ -282,9 +307,12 @@ export function createApp() {
 
   api.get("/courses", route(async (req, res) => ok(res, req, await training.listCourses("public"))));
   api.get("/courses/:id", route(async (req, res) => ok(res, req, await training.getCourse(null, String(req.params.id)))));
+  api.post("/courses/:id/public-registrations", route(async (req, res) => ok(res, req, await training.registerPublicCourse(String(req.params.id), req.body))));
   api.post("/courses/:id/enrollments", route(async (req, res) => ok(res, req, await training.enroll(await requireActor(req), String(req.params.id)))));
   api.post("/enrollments/:id/cancel", route(async (req, res) => ok(res, req, await training.cancelEnrollment(await requireActor(req), String(req.params.id)))));
   api.post("/enrollments/:id/watch", route(async (req, res) => ok(res, req, await training.recordWatch(await requireActor(req), String(req.params.id), watchProgressSchema.parse(req.body)))));
+  api.get("/enrollments/:id/completion-nominees", route(async (req, res) => ok(res, req, await training.listCourseCompletionNominees(await requireActor(req), String(req.params.id)))));
+  api.post("/enrollments/:id/completion-nominees", route(async (req, res) => ok(res, req, await training.submitCourseCompletionNominees(await requireActor(req), String(req.params.id), req.body))));
   api.get("/enrollments/:id/video", route(async (req, res) => {
     const file = await training.readCourseVideo(await requireActor(req), storage, String(req.params.id));
     res.setHeader("Content-Type", file.mimeType);
@@ -299,6 +327,11 @@ export function createApp() {
     ok(res, req, await basicTraining.getPolicy());
   }));
   api.get("/training/basic", route(async (req, res) => ok(res, req, await basicTraining.basicStatus(await requireActor(req)))));
+  api.get("/training/certificates", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.APPLICANT]);
+    ok(res, req, await basicTraining.listMyCertificates(actor));
+  }));
   api.post("/training/basic/modules/:moduleId/watch", route(async (req, res) => ok(res, req, await basicTraining.recordModuleWatch(await requireActor(req), String(req.params.moduleId), req.body))));
   api.get("/training/basic/modules/:moduleId/material", route(async (req, res) => {
     const file = await basicTraining.downloadModuleMaterial(await requireActor(req), storage, String(req.params.moduleId));
@@ -315,20 +348,42 @@ export function createApp() {
   api.post("/public/quiz-mail/:token/start", route(async (req, res) => ok(res, req, await quizMail.publicQuizMailStart(String(req.params.token), quizMailStartSchema.parse(req.body)))));
   api.post("/public/quiz-mail/:token/submit", route(async (req, res) => ok(res, req, await quizMail.publicQuizMailSubmit(String(req.params.token), quizMailSubmitSchema.parse(req.body)))));
   api.get("/training/quiz-mail", route(async (req, res) => {
-    ok(res, req, await quizMail.listQuizMailInvites(await requireActor(req)));
+    const track = typeof req.query.track === "string" && (req.query.track === "BASIC" || req.query.track === "ADVANCED")
+      ? req.query.track
+      : undefined;
+    ok(res, req, await quizMail.listQuizMailInvites(await requireActor(req), track));
   }));
   api.post("/training/quiz-mail", route(async (req, res) => {
     ok(res, req, await quizMail.sendQuizMailInvites(await requireActor(req), quizMailInviteSendSchema.parse(req.body)));
   }));
+  api.patch("/training/quiz-mail/:id/assembled", route(async (req, res) => {
+    ok(res, req, await quizMail.setQuizMailAssembled(await requireActor(req), String(req.params.id), req.body));
+  }));
+  api.post("/training/quiz-mail/:id/certificate", route(async (req, res) => {
+    ok(res, req, await quizMail.issueQuizMailCertificate(await requireActor(req), String(req.params.id)));
+  }));
   api.get("/admin/training/quiz-mail", route(async (req, res) => {
     const actor = await requireActor(req);
     requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
-    ok(res, req, await quizMail.listQuizMailInvites(actor));
+    const track = typeof req.query.track === "string" && (req.query.track === "BASIC" || req.query.track === "ADVANCED")
+      ? req.query.track
+      : undefined;
+    ok(res, req, await quizMail.listQuizMailInvites(actor, track));
   }));
   api.post("/admin/training/quiz-mail", route(async (req, res) => {
     const actor = await requireActor(req);
     requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
     ok(res, req, await quizMail.sendQuizMailInvites(actor, quizMailInviteSendSchema.parse(req.body)));
+  }));
+  api.patch("/admin/training/quiz-mail/:id/assembled", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await quizMail.setQuizMailAssembled(actor, String(req.params.id), req.body));
+  }));
+  api.post("/admin/training/quiz-mail/:id/certificate", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await quizMail.issueQuizMailCertificate(actor, String(req.params.id)));
   }));
   api.get("/admin/training/payments", route(async (req, res) => {
     const actor = await requireActor(req);
@@ -356,6 +411,43 @@ export function createApp() {
     const asciiName = file.name.replace(/[^\x20-\x7e]/g, "_") || "download";
     res.setHeader("Content-Disposition", `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
     res.send(Buffer.from(file.bytes));
+  }));
+  api.get("/training/authorized-resources", route(async (req, res) => {
+    ok(res, req, await training.listAuthorizedResources(await requireActor(req), "portal"));
+  }));
+  api.get("/training/authorized-resources/:id/download", route(async (req, res) => {
+    const file = await training.readAuthorizedResourceFile(await requireActor(req), storage, String(req.params.id));
+    res.setHeader("Content-Type", file.mimeType);
+    const asciiName = file.name.replace(/[^\x20-\x7e]/g, "_") || "download";
+    res.setHeader("Content-Disposition", `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    res.send(Buffer.from(file.bytes));
+  }));
+  api.get("/admin/training/authorized-resources", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await training.listAuthorizedResources(actor, "manage"));
+  }));
+  api.post("/admin/training/authorized-resources", upload.single("file"), route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    if (!req.file) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請選擇檔案");
+    const meta = {
+      title: String(req.body?.title ?? ""),
+      description: String(req.body?.description ?? ""),
+      sortOrder: req.body?.sortOrder != null && req.body.sortOrder !== "" ? Number(req.body.sortOrder) : 0,
+      isPublished: req.body?.isPublished === "false" || req.body?.isPublished === false ? false : true,
+    };
+    ok(res, req, await training.createAuthorizedResource(actor, storage, meta, req.file));
+  }));
+  api.patch("/admin/training/authorized-resources/:id", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await training.updateAuthorizedResource(actor, String(req.params.id), req.body));
+  }));
+  api.delete("/admin/training/authorized-resources/:id", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await training.deleteAuthorizedResource(actor, String(req.params.id)));
   }));
   api.post("/training/basic/quiz/start", route(async (req, res) => ok(res, req, await basicTraining.startQuiz(await requireActor(req)))));
   api.post("/training/basic/quiz", route(async (req, res) => ok(res, req, await basicTraining.submitQuiz(await requireActor(req), req.body))));
@@ -438,26 +530,26 @@ export function createApp() {
   api.post("/admin/applications/:id/actions", route(async (req, res) => {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有審查權限");
-    await access.assertFeature(actor, "applications.review");
+    await access.assertAnyFeature(actor, ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"]);
     ok(res, req, await applications.reviewApplication(env, actor, String(req.params.id), reviewActionSchema.parse(req.body)));
   }));
   api.put("/admin/applications/:id/field-reviews", route(async (req, res) => {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有審查權限");
-    await access.assertFeature(actor, "applications.review");
+    await access.assertAnyFeature(actor, ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"]);
     const body = saveFieldReviewsSchema.parse(req.body);
     ok(res, req, await applications.saveFieldReviews(actor, String(req.params.id), body.expectedVersion, body.fieldReviews));
   }));
   api.get("/admin/staff-options", route(async (req, res) => {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有審查權限");
-    await access.assertFeature(actor, "applications.review");
+    await access.assertAnyFeature(actor, ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"]);
     ok(res, req, await applications.listStaffOptions());
   }));
   api.put("/admin/applications/:id/site-checks", route(async (req, res) => {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有審查權限");
-    await access.assertFeature(actor, "applications.review");
+    await access.assertAnyFeature(actor, ["applications.site_review", "applications.review", "applications.decide"]);
     const body = saveSiteCheckSchema.parse(req.body);
     ok(
       res,
@@ -476,14 +568,14 @@ export function createApp() {
   api.put("/admin/applications/:id/site-review-schedule", route(async (req, res) => {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有審查權限");
-    await access.assertFeature(actor, "applications.review");
+    await access.assertAnyFeature(actor, ["applications.site_review", "applications.review", "applications.decide"]);
     const body = updateSiteReviewScheduleSchema.parse(req.body);
     ok(res, req, await applications.updateSiteReviewSchedule(actor, String(req.params.id), body.expectedVersion, body.siteReviewDate, body.siteReviewSlot));
   }));
   api.post("/admin/applications/:id/site-photos", uploadAttachment.single("file"), route(async (req, res) => {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有審查權限");
-    await access.assertFeature(actor, "applications.review");
+    await access.assertAnyFeature(actor, ["applications.site_review", "applications.review", "applications.decide"]);
     if (!req.file) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請選擇照片");
     const requirementKey = String(req.body.requirementKey ?? "");
     ok(res, req, await files.addSitePhoto(actor, storage, String(req.params.id), requirementKey, req.file));
@@ -708,6 +800,24 @@ export function createApp() {
     const { toCsv } = await import("@mf/contracts");
     res.type("text/csv").send(toCsv(["userName", "userEmail", "status", "attendanceStatus", "attendedMinutes", "recognizedMinutes", "completion", "trainingCertificateNo", "trainingCertificateIssuedOn", "trainingCertificateValidUntil"], result.items.map((item) => [item.userName, item.userEmail, item.status, item.attendanceStatus, item.attendedMinutes, item.recognizedMinutes, item.completion, item.trainingCertificateNo ?? "", item.trainingCertificateIssuedOn ?? "", item.trainingCertificateValidUntil ?? ""])));
   }));
+  api.get("/admin/courses/:id/roster", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    await access.assertFeature(actor, "training.manage");
+    ok(res, req, await training.listCourseRosterStats(actor, String(req.params.id)));
+  }));
+  api.get("/admin/training/students", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    await access.assertFeature(actor, "training.manage");
+    ok(res, req, await training.listAllCourseStudents(actor));
+  }));
+  api.post("/admin/courses/:id/roster/:nomineeId/attend", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    await access.assertFeature(actor, "training.manage");
+    ok(res, req, await training.markCourseNomineeAttended(actor, String(req.params.id), String(req.params.nomineeId)));
+  }));
   api.get("/admin/courses/:id/enrollments", route(async (req, res) => {
     const actor = await requireActor(req);
     requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
@@ -808,7 +918,7 @@ export function createApp() {
     const actor = await requireActor(req);
     if (!isStaff(actor.role)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有此操作的權限");
     const keys = await access.enabledFeatureKeys(actor.id, actor.role);
-    if (!keys.some((key) => key === "applications.review" || key === "applications.decide" || key === "audit.view")) {
+    if (!keys.some((key) => key === "applications.initial_review" || key === "applications.site_review" || key === "applications.review" || key === "applications.decide" || key === "audit.view")) {
       throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號目前沒有此功能");
     }
     ok(res, req, await notices.listStaffNotices());
@@ -941,6 +1051,82 @@ export function createApp() {
   api.post("/payments/select-plan", route(async (req, res) => {
     ok(res, req, await payments.selectPlan(await requireActor(req), req.body));
   }));
+  api.post("/payments/select-plans", route(async (req, res) => {
+    ok(res, req, await payments.selectPlans(await requireActor(req), req.body));
+  }));
+  api.post("/payments/select-plan-wizard", route(async (req, res) => {
+    ok(res, req, await payments.selectPlanWizard(await requireActor(req), req.body));
+  }));
+  api.get("/renewals/mine", route(async (req, res) => {
+    ok(res, req, await renewals.listRenewalCases(await requireActor(req)));
+  }));
+  api.get("/renewals/:id", route(async (req, res) => {
+    ok(res, req, await renewals.getRenewalCase(await requireActor(req), String(req.params.id)));
+  }));
+  api.post("/renewals/:id/intent", route(async (req, res) => {
+    ok(res, req, await renewals.decideRenewalIntent(await requireActor(req), String(req.params.id), req.body));
+  }));
+  api.post("/renewals/:id/survey", route(async (req, res) => {
+    ok(res, req, await renewals.saveRenewalSurvey(await requireActor(req), String(req.params.id), req.body));
+  }));
+  api.get("/admin/renewals", route(async (req, res) => {
+    ok(res, req, await renewals.listAdminRenewalCases(await requireActor(req)));
+  }));
+  api.get("/admin/renewals/:id", route(async (req, res) => {
+    ok(res, req, await renewals.adminRenewalSurvey(await requireActor(req), String(req.params.id)));
+  }));
+  api.get("/surveys/renewal-outcome", route(async (req, res) => {
+    await requireActor(req);
+    ok(res, req, await surveys.getRenewalSurveyDefinition(false));
+  }));
+  api.get("/admin/surveys/questions", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await surveys.listSurveyQuestions(actor));
+  }));
+  api.post("/admin/surveys/questions", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await surveys.createSurveyQuestion(actor, req.body));
+  }));
+  api.patch("/admin/surveys/questions/:id", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await surveys.updateSurveyQuestion(actor, String(req.params.id), req.body));
+  }));
+  api.delete("/admin/surveys/questions/:id", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    await surveys.deleteSurveyQuestion(actor, String(req.params.id));
+    ok(res, req, { ok: true });
+  }));
+  api.get("/admin/surveys/definition", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await surveys.getAdminRenewalSurveyDefinition(actor));
+  }));
+  api.patch("/admin/surveys/definition", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await surveys.saveRenewalSurveyDefinition(actor, req.body));
+  }));
+  api.get("/admin/surveys/responses", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    ok(res, req, await surveys.listSurveyResponses(actor));
+  }));
+  api.post("/admin/surveys/data/preview", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    const columns = z.object({ columns: z.array(z.string().min(1)).max(40).default([]) }).parse(req.body).columns;
+    ok(res, req, await surveys.surveyDataTable(actor, columns));
+  }));
+  api.post("/admin/surveys/data/export", route(async (req, res) => {
+    const actor = await requireActor(req);
+    requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
+    const columns = z.object({ columns: z.array(z.string().min(1)).max(40).default([]) }).parse(req.body).columns;
+    res.type("text/csv; charset=utf-8").send(await surveys.exportSurveyDataCsv(actor, columns));
+  }));
   api.post("/payments/pay", route(async (req, res) => {
     const paymentId = z.string().uuid().parse((req.body as { paymentId?: unknown } | undefined)?.paymentId);
     ok(res, req, await payments.markPaidPending(await requireActor(req), paymentId));
@@ -987,6 +1173,13 @@ export function createApp() {
   api.post("/admin/plans", route(async (req, res) => ok(res, req, await payments.createPlan(await requireActor(req), servicePlanWriteSchema.parse(req.body)))));
   api.patch("/admin/plans/:id", route(async (req, res) => ok(res, req, await payments.updatePlan(await requireActor(req), String(req.params.id), servicePlanUpdateSchema.parse(req.body)))));
   api.delete("/admin/plans/:id", route(async (req, res) => ok(res, req, await payments.deletePlan(await requireActor(req), storage, String(req.params.id)))));
+  api.get("/admin/wizard-categories", route(async (req, res) => {
+    await requireActor(req);
+    ok(res, req, await payments.listWizardCategories(false));
+  }));
+  api.post("/admin/wizard-categories", route(async (req, res) => ok(res, req, await payments.createWizardCategory(await requireActor(req), req.body))));
+  api.patch("/admin/wizard-categories/:id", route(async (req, res) => ok(res, req, await payments.updateWizardCategory(await requireActor(req), String(req.params.id), req.body))));
+  api.delete("/admin/wizard-categories/:id", route(async (req, res) => ok(res, req, await payments.deleteWizardCategory(await requireActor(req), String(req.params.id)))));
   api.post("/admin/plans/:id/images", upload.single("file"), route(async (req, res) => {
     if (!req.file) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請選擇圖片");
     const caption = typeof (req.body as { caption?: unknown })?.caption === "string" ? String((req.body as { caption?: string }).caption) : "";
@@ -996,6 +1189,7 @@ export function createApp() {
     ok(res, req, await payments.removePlanImage(await requireActor(req), String(req.params.id), String(req.params.imageId)));
   }));
   api.post("/admin/payments/review", route(async (req, res) => ok(res, req, await payments.reviewPayment(await requireActor(req), req.body))));
+  api.post("/admin/payments/extend-due", route(async (req, res) => ok(res, req, await payments.extendPaymentDue(await requireActor(req), req.body))));
   api.post("/admin/payments/confirm-reconciliation", route(async (req, res) => ok(res, req, await payments.confirmReconciliation(await requireActor(req), req.body))));
   api.post("/admin/payments/confirm-accounting", route(async (req, res) => ok(res, req, await payments.confirmReconciliation(await requireActor(req), req.body))));
   api.post("/admin/payments", route(async (req, res) => ok(res, req, await payments.recordPayment(await requireActor(req), paymentRecordWriteSchema.parse(req.body)))));

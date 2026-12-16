@@ -1,11 +1,12 @@
 import { getEnv, repoRoot } from "../config/env";
-import { CONTRACT_TEMPLATE_CODE, DEMO_PASSWORD, DEMO_SOURCE_SYSTEM, OFFICIAL_SERVICE_PLANS_2026, buildDefaultCertificateTemplates, buildDemoDataset, categoryBlueprints, formatContractNo, officialCategoryDefinition, renderContractBody, sha256Hex, taipeiDateLabel, taipeiYear } from "@mf/contracts";
+import { CONTRACT_TEMPLATE_CODE, DEMO_PASSWORD, DEMO_SOURCE_SYSTEM, OFFICIAL_SERVICE_PLANS_2026, PRODUCT_PLAN_RENAMES, RETIRED_OFFICIAL_SERVICE_PLAN_NAMES, buildDefaultCertificateTemplates, buildDemoDataset, categoryBlueprints, formatContractNo, officialCategoryDefinition, renderContractBody, sha256Hex, taipeiDateLabel, taipeiYear } from "@mf/contracts";
 import { ConfigurationStatus, ContractStatus } from "@mf/db/enums";
 import { prisma, type Prisma } from "@mf/db/server";
 import bcrypt from "bcryptjs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { createStorage } from "../storage/storage";
+import { ensurePlanWizardCategories } from "../modules/payments/wizard-categories";
 
 const env = getEnv();
 const boot = process.argv.includes("--boot");
@@ -236,6 +237,7 @@ async function maybePurgeOnlineData() {
           description: blueprint.description,
           isActive: true,
           displayOrder: blueprint.displayOrder,
+          wizardCardId: blueprint.wizardCardId,
         },
       });
       await tx.categoryFormVersion.create({
@@ -255,6 +257,9 @@ async function maybePurgeOnlineData() {
           description: plan.description,
           paymentUrl: "",
           isActive: true,
+          categoryCode: plan.categoryCode,
+          wizardCardId: plan.wizardCardId,
+          sizeMatch: plan.sizeMatch,
         },
       });
     }
@@ -357,10 +362,16 @@ for (const org of data.organizations) {
     create: { ...org },
     update: {
       organizationName: org.organizationName,
+      organizationNameEn: org.organizationNameEn,
       contactName: org.contactName,
       contactPhone: org.contactPhone,
       contactEmail: org.contactEmail,
       address: org.address,
+      addressEn: org.addressEn,
+      businessRegistrationName: org.businessRegistrationName,
+      businessRegistrationAddress: org.businessRegistrationAddress,
+      companyScale: org.companyScale,
+      categoryStaff: org.categoryStaff,
     },
   });
 }
@@ -377,28 +388,204 @@ for (const category of data.categories) {
   await prisma.applicationCategory.upsert({
     where: { code: category.code },
     create: category,
-    update: { name: category.name, description: category.description, isActive: category.isActive, displayOrder: category.displayOrder },
+    update: {
+      name: category.name,
+      description: category.description,
+      isActive: category.isActive,
+      displayOrder: category.displayOrder,
+      wizardCardId: category.wizardCardId ?? null,
+    },
   });
 }
 
 {
-  const existingPlans = await prisma.servicePlan.findMany({ select: { name: true } });
-  const names = new Set(existingPlans.map((item) => item.name));
-  let created = 0;
-  for (const plan of OFFICIAL_SERVICE_PLANS_2026) {
-    if (names.has(plan.name)) continue;
-    await prisma.servicePlan.create({
+  // 既有庫：補齊九卡申請表（含 Halal廚房／Halal餐廳），並把舊 CAT_01 併入 CAT_01F。
+  for (const blueprint of categoryBlueprints) {
+    const existing = await prisma.applicationCategory.findUnique({ where: { code: blueprint.code } });
+    if (existing) {
+      await prisma.applicationCategory.update({
+        where: { id: existing.id },
+        data: {
+          name: blueprint.name,
+          description: blueprint.description,
+          displayOrder: blueprint.displayOrder,
+          wizardCardId: blueprint.wizardCardId,
+          isActive: true,
+        },
+      });
+      continue;
+    }
+    const created = await prisma.applicationCategory.create({
       data: {
-        name: plan.name,
-        amount: plan.amount,
-        description: plan.description,
-        paymentUrl: "",
+        code: blueprint.code,
+        name: blueprint.name,
+        description: blueprint.description,
+        isActive: true,
+        displayOrder: blueprint.displayOrder,
+        wizardCardId: blueprint.wizardCardId,
+      },
+    });
+    await prisma.categoryFormVersion.create({
+      data: {
+        categoryId: created.id,
+        version: 1,
+        configurationStatus: ConfigurationStatus.CONFIRMED,
+        definition: officialCategoryDefinition(blueprint.code) as Prisma.InputJsonValue,
+      },
+    });
+    console.info(`已補上申請類別 ${blueprint.code}（${blueprint.name}）。`);
+  }
+  const legacy = await prisma.applicationCategory.findUnique({ where: { code: "CAT_01" } });
+  const friendly = await prisma.applicationCategory.findUnique({
+    where: { code: "CAT_01F" },
+    include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+  });
+  if (legacy && friendly) {
+    const legacyVersions = await prisma.categoryFormVersion.findMany({ where: { categoryId: legacy.id }, select: { id: true } });
+    const targetVersionId = friendly.versions[0]?.id;
+    if (targetVersionId && legacyVersions.length) {
+      await prisma.application.updateMany({
+        where: { categoryFormVersionId: { in: legacyVersions.map((item) => item.id) } },
+        data: { categoryId: friendly.id, categoryFormVersionId: targetVersionId },
+      });
+    }
+    await prisma.application.updateMany({
+      where: { categoryId: legacy.id },
+      data: { categoryId: friendly.id, ...(targetVersionId ? { categoryFormVersionId: targetVersionId } : {}) },
+    });
+    await prisma.applicationCategory.update({
+      where: { id: legacy.id },
+      data: { isActive: false, code: "CAT_01_LEGACY", wizardCardId: null },
+    });
+    console.info("已將舊 CAT_01 案件併入 CAT_01F，並停用舊類別列。");
+  } else if (legacy && !friendly) {
+    await prisma.applicationCategory.update({
+      where: { id: legacy.id },
+      data: {
+        code: "CAT_01F",
+        name: "穆斯林友善餐廳",
+        description: "部分菜單為 Halal，廚具設備與 Halal 備餐有區隔。",
+        displayOrder: 3,
+        wizardCardId: "frest",
+      },
+    });
+    console.info("已將舊 CAT_01 申請類別改為 CAT_01F（穆斯林友善餐廳）。");
+  }
+}
+
+{
+  let renamed = 0;
+  for (const item of PRODUCT_PLAN_RENAMES) {
+    const targetExists = await prisma.servicePlan.findFirst({ where: { name: item.to }, select: { id: true } });
+    if (targetExists) {
+      const retiredOld = await prisma.servicePlan.updateMany({
+        where: { name: item.from },
+        data: { isActive: false },
+      });
+      renamed += retiredOld.count;
+      continue;
+    }
+    const hit = await prisma.servicePlan.updateMany({
+      where: { name: item.from },
+      data: {
+        name: item.to,
+        description: OFFICIAL_SERVICE_PLANS_2026.find((plan) => plan.name === item.to)?.description,
+        categoryCode: "CAT_02",
         isActive: true,
       },
     });
-    created += 1;
+    renamed += hit.count;
   }
+  const existingPlans = await prisma.servicePlan.findMany({ select: { id: true, name: true, categoryCode: true, isActive: true } });
+  const byName = new Map(existingPlans.map((item) => [item.name, item]));
+  let created = 0;
+  let linked = 0;
+  for (const plan of OFFICIAL_SERVICE_PLANS_2026) {
+    const current = byName.get(plan.name);
+    if (!current) {
+      await prisma.servicePlan.create({
+        data: {
+          name: plan.name,
+          amount: plan.amount,
+          description: plan.description,
+          paymentUrl: "",
+          isActive: true,
+          categoryCode: plan.categoryCode,
+          wizardCardId: plan.wizardCardId,
+          sizeMatch: plan.sizeMatch,
+        },
+      });
+      created += 1;
+      continue;
+    }
+    await prisma.servicePlan.update({
+      where: { id: current.id },
+      data: {
+        amount: plan.amount,
+        description: plan.description,
+        categoryCode: plan.categoryCode,
+        wizardCardId: plan.wizardCardId,
+        sizeMatch: plan.sizeMatch,
+        isActive: true,
+      },
+    });
+    if (current.categoryCode !== plan.categoryCode) linked += 1;
+  }
+  const retired = await prisma.servicePlan.updateMany({
+    where: { name: { in: [...RETIRED_OFFICIAL_SERVICE_PLAN_NAMES] }, isActive: true },
+    data: { isActive: false },
+  });
   if (created > 0) console.info(`已補上 ${created} 筆 2026 官方方案目錄。`);
+  if (linked > 0) console.info(`已補上 ${linked} 筆方案的對應申請類別。`);
+  if (renamed > 0) console.info(`已處理 ${renamed} 筆產品方案更名／併入 Halal產線／食用品。`);
+  if (retired.count > 0) console.info(`已停用 ${retired.count} 筆下架方案（印尼／食用品產線等），種子不再重建。`);
+}
+
+await ensurePlanWizardCategories();
+
+// 基礎課門檻與模組不依賴展示類別 UUID；類別編號不符而提早結束時也要對齊，避免無必做／無影片自動通過。
+if (data.trainingPolicy) {
+  const existingPolicy = await prisma.trainingPolicy.findFirst({ orderBy: { createdAt: "asc" } });
+  if (!existingPolicy) {
+    await prisma.trainingPolicy.create({
+      data: {
+        id: data.trainingPolicy.id,
+        requireBasicBeforeApply: data.trainingPolicy.requireBasicBeforeApply,
+        quizDrawCount: data.trainingPolicy.quizDrawCount,
+        quizPassCount: data.trainingPolicy.quizPassCount,
+        privateRequestMinHeadcount: data.trainingPolicy.privateRequestMinHeadcount,
+        updatedById: data.trainingPolicy.updatedById,
+        version: data.trainingPolicy.version,
+      },
+    });
+  }
+}
+for (const module of data.basicModules) {
+  await prisma.basicTrainingModule.upsert({
+    where: { id: module.id },
+    create: {
+      id: module.id,
+      title: module.title,
+      description: module.description,
+      youtubeUrl: module.youtubeUrl,
+      requiredWatchPercent: module.requiredWatchPercent,
+      sortOrder: module.sortOrder,
+      isRequired: module.isRequired,
+      isActive: module.isActive,
+      materialFileId: module.materialFileId,
+      updatedById: module.updatedById,
+      version: module.version,
+    },
+    update: {
+      title: module.title,
+      description: module.description,
+      youtubeUrl: module.youtubeUrl,
+      requiredWatchPercent: module.requiredWatchPercent,
+      sortOrder: module.sortOrder,
+      isRequired: module.isRequired,
+      isActive: module.isActive,
+    },
+  });
 }
 
 const liveCategoryIds = new Set((await prisma.applicationCategory.findMany({ select: { id: true } })).map((item) => item.id));
@@ -415,6 +602,102 @@ for (const version of data.formVersions) {
     create: version,
     update: referenced === 0 ? { definition: version.definition, configurationStatus: version.configurationStatus } : {},
   });
+}
+
+{
+  // CAT_02：補上產品 1～7 項中英文名稱欄；舊案件仍綁舊版表單。
+  const productCategory = await prisma.applicationCategory.findUnique({ where: { code: "CAT_02" } });
+  if (productCategory) {
+    const newest = await prisma.categoryFormVersion.findFirst({
+      where: { categoryId: productCategory.id },
+      orderBy: { version: "desc" },
+    });
+    const definition = newest ? (newest.definition as { fields?: Array<{ key?: string }> }) : null;
+    const fields = definition?.fields ?? [];
+    const hasProductNames = fields.some((field) => field.key === "productNameZh1");
+    const hasProductKind = fields.some((field) => field.key === "applyType");
+    if (!hasProductNames || !hasProductKind) {
+      const nextVersion = (newest?.version ?? 0) + 1;
+      await prisma.categoryFormVersion.create({
+        data: {
+          categoryId: productCategory.id,
+          version: nextVersion,
+          configurationStatus: ConfigurationStatus.CONFIRMED,
+          definition: officialCategoryDefinition("CAT_02") as Prisma.InputJsonValue,
+        },
+      });
+      console.info(`已新增 CAT_02 申請表第 ${nextVersion} 版（食品／非食品＋產品 1～7 項）。`);
+    }
+  }
+}
+
+{
+  // 廚房家族／旅宿：Halal 原物料明細改表格；舊案件仍綁舊版表單。
+  for (const code of ["CAT_01K", "CAT_01R", "CAT_01F", "CAT_03"] as const) {
+    const category = await prisma.applicationCategory.findUnique({ where: { code } });
+    if (!category) continue;
+    const newest = await prisma.categoryFormVersion.findFirst({
+      where: { categoryId: category.id },
+      orderBy: { version: "desc" },
+    });
+    const fields = (newest?.definition as { fields?: Array<{ key?: string; inputType?: string }> } | null)?.fields ?? [];
+    const hasIngredientTable = fields.some((field) => field.key === "ingredientDetail" && field.inputType === "table");
+    if (hasIngredientTable) continue;
+    const nextVersion = (newest?.version ?? 0) + 1;
+    await prisma.categoryFormVersion.create({
+      data: {
+        categoryId: category.id,
+        version: nextVersion,
+        configurationStatus: ConfigurationStatus.CONFIRMED,
+        definition: officialCategoryDefinition(code) as Prisma.InputJsonValue,
+      },
+    });
+    console.info(`已新增 ${code} 申請表第 ${nextVersion} 版（原物料明細表格）。`);
+  }
+}
+
+{
+  // 舊友善餐廳列上的廚房／餐廳案件遷到對應卡。
+  const friendly = await prisma.applicationCategory.findUnique({ where: { code: "CAT_01F" } });
+  const kitchen = await prisma.applicationCategory.findUnique({
+    where: { code: "CAT_01K" },
+    include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+  });
+  const restaurant = await prisma.applicationCategory.findUnique({
+    where: { code: "CAT_01R" },
+    include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+  });
+  if (friendly && kitchen?.versions[0]) {
+    const kitchenApps = await prisma.application.findMany({
+      where: { categoryId: friendly.id },
+      select: { id: true, formData: true },
+    });
+    let movedKitchen = 0;
+    let movedRest = 0;
+    for (const app of kitchenApps) {
+      const data = (app.formData ?? {}) as Record<string, unknown>;
+      const applyType = typeof data.applyType === "string" ? data.applyType : "";
+      const checks = data as Record<string, boolean | undefined>;
+      if (applyType === "halal_kitchen" || (checks.checkHalalKitchen && !checks.checkHalalRestaurant && !checks.checkMuslimFriendlyRestaurant)) {
+        await prisma.application.update({
+          where: { id: app.id },
+          data: { categoryId: kitchen.id, categoryFormVersionId: kitchen.versions[0]!.id },
+        });
+        movedKitchen += 1;
+        continue;
+      }
+      if (restaurant?.versions[0] && (applyType === "halal_restaurant" || checks.checkHalalRestaurant)) {
+        await prisma.application.update({
+          where: { id: app.id },
+          data: { categoryId: restaurant.id, categoryFormVersionId: restaurant.versions[0]!.id },
+        });
+        movedRest += 1;
+      }
+    }
+    if (movedKitchen || movedRest) {
+      console.info(`已將舊 CAT_01／友善餐廳案件遷到對應卡：廚房 ${movedKitchen}、Halal餐廳 ${movedRest}。`);
+    }
+  }
 }
 
 if (!purgedAll) {

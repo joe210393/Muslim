@@ -3,10 +3,9 @@ import {
   CourseDelivery,
   UserRole,
   buildLearningRecord,
+  basicGateModuleIds,
   canStartVerificationApplication,
   requiredModulesComplete,
-  scoreBasicQuiz,
-  quizPassedByCount,
   validateCompanyTrainingRequest,
   validateTrainingPolicy,
   drawRandomQuestions,
@@ -14,6 +13,7 @@ import {
   parseQuestionBankUpload,
   DEFAULT_TRAINING_POLICY,
   acceptWatchProgress,
+  BASIC_WATCH_MIN_DURATION_SECONDS,
   type DemoDataset,
   basicTrainingModuleWriteSchema,
   basicQuestionBankReplaceSchema,
@@ -25,7 +25,6 @@ import {
   companyTrainingReviewSchema,
   trainingCertificateWriteSchema,
   trainingPolicyWriteSchema,
-  basicQuizSubmitSchema,
   youtubeVideoId,
 } from "@mf/contracts";
 import { ClientError } from "../services/types";
@@ -158,13 +157,16 @@ function moduleDto(data: Data, module: Data["basicModules"][number], actor: Acto
   };
 }
 
-function questionDto(item: Data["basicQuestions"][number], includeAnswers: boolean) {
+function questionDto(item: Data["basicQuestions"][number] | Data["courseQuestions"][number], includeAnswers: boolean) {
+  const courseFields = item as { wizardCardId?: string | null; track?: "BASIC" | "ADVANCED" | null };
   return {
     id: item.id,
     prompt: item.prompt,
     options: item.options,
     sortOrder: item.sortOrder,
     isActive: item.isActive,
+    wizardCardId: courseFields.wizardCardId?.trim() || "general",
+    track: courseFields.track ?? "BASIC",
     ...(includeAnswers ? { correctIndex: item.correctIndex } : {}),
   };
 }
@@ -189,27 +191,77 @@ function basicStatus(data: Data, actor: Actor) {
     .filter((item) => item.isActive)
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((item) => moduleDto(data, item, actor));
-  const requiredIds = modules.filter((item) => item.isRequired).map((item) => item.id);
+  if (actor.role === UserRole.APPLICANT) {
+    const now = new Date().toISOString();
+    for (const item of modules) {
+      if (!item.completed) continue;
+      const row = data.basicProgress.find((progress) => progress.userId === actor.id && progress.moduleId === item.id);
+      if (row?.completedAt) continue;
+      if (row) {
+        row.completedAt = now;
+        row.watchedSeconds = item.watchedSeconds;
+        row.videoDurationSeconds = item.videoDurationSeconds;
+        row.watchUpdatedAt = now;
+      } else {
+        data.basicProgress.push({
+          id: crypto.randomUUID(),
+          userId: actor.id,
+          moduleId: item.id,
+          watchedSeconds: item.watchedSeconds,
+          videoDurationSeconds: item.videoDurationSeconds,
+          watchUpdatedAt: now,
+          completedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+  }
+  const gateIds = basicGateModuleIds(modules);
   const completedIds = modules.filter((item) => item.completed).map((item) => item.id);
-  const requiredComplete = requiredModulesComplete({ requiredModuleIds: requiredIds, completedModuleIds: completedIds });
+  // 無門檻影片時不永久卡住業者（設定空模組＝不擋申請）。
+  const requiredComplete =
+    gateIds.length === 0
+      ? true
+      : requiredModulesComplete({ requiredModuleIds: gateIds, completedModuleIds: completedIds });
   const record = data.userBasicTrainings.find((item) => item.userId === actor.id);
   const last = [...data.basicAttempts]
     .filter((item) => item.userId === actor.id && item.submittedAt != null)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const bankCount = data.basicQuestions.filter((item) => item.isActive).length;
+  let passedAt = record?.passedAt ?? null;
+  if (requiredComplete && !passedAt && actor.role === UserRole.APPLICANT) {
+    const now = new Date().toISOString();
+    if (record) {
+      record.passedAt = now;
+      record.updatedAt = now;
+      passedAt = now;
+    } else {
+      data.userBasicTrainings.push({
+        id: crypto.randomUUID(),
+        userId: actor.id,
+        passedAt: now,
+        certificateNo: null,
+        certificateFileId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      passedAt = now;
+    }
+  }
   return {
     policy,
     modules,
     questionBankCount: bankCount,
     requiredComplete,
-    passed: Boolean(record?.passedAt),
-    passedAt: record?.passedAt ?? null,
+    passed: Boolean(passedAt),
+    passedAt,
     certificateNo: null,
     hasCertificate: false,
     lastCorrectCount: last?.correctCount ?? null,
     lastDrawCount: last?.drawCount ?? null,
     lastScorePercent: last?.scorePercent ?? null,
-    canTakeQuiz: requiredComplete && !record?.passedAt && bankCount >= policy.quizDrawCount,
+    canTakeQuiz: false,
     activeAttempt: activeAttempt(data, actor),
   };
 }
@@ -283,21 +335,37 @@ export function assertCanApply(
   data: Data,
   actor: Actor,
   platform?: {
-    payments?: Array<{ organizationId: string; status?: string; kind?: string }>;
-    contracts?: Array<{ organizationId: string; status?: string }>;
+    payments?: Array<{ organizationId: string; status?: string; kind?: string; id?: string }>;
+    contracts?: Array<{ organizationId: string; status?: string; paymentId?: string | null }>;
   },
 ) {
   if (!actor.organizationId) return;
   if (platform?.payments) {
-    const unlocked = platform.payments.some((item) => item.organizationId === actor.organizationId && item.status === "PAID" && (item.kind ?? "VERIFICATION") === "VERIFICATION");
-    if (!unlocked) throw new ClientError("請先完成方案付款與核帳後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
+    const paid = platform.payments.filter(
+      (item) => item.organizationId === actor.organizationId && item.status === "PAID" && (item.kind ?? "VERIFICATION") === "VERIFICATION",
+    );
+    if (!paid.length) throw new ClientError("請先完成方案付款與核帳後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
+    // 必須是「該筆已核帳付款」對到的 PREPARED 合約；不可 paymentId 空或跨案湊合。
+    const preparedOk = paid.some((pay) =>
+      Boolean(pay.id)
+      && (platform.contracts ?? []).some(
+        (item) =>
+          item.organizationId === actor.organizationId
+          && item.status === "PREPARED"
+          && item.paymentId === pay.id,
+      ),
+    );
+    if (!preparedOk) {
+      throw new ClientError("請待承辦確認合約內容後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
+    }
   }
-  if (platform?.contracts) {
-    const signed = platform.contracts.some((item) => item.organizationId === actor.organizationId && (item.status === "SIGNED" || item.status === "RENEWED"));
-    if (!signed) throw new ClientError("請先完成合約簽署後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
-  }
+  // 建立／送件要求 PAID＋PREPARED；業者端簽約仍在核定後自動送出。
   const policy = policyOf(data);
-  const passed = Boolean(data.userBasicTrainings.find((item) => item.userId === actor.id)?.passedAt);
+  let passed = Boolean(data.userBasicTrainings.find((item) => item.userId === actor.id)?.passedAt);
+  if (!passed && policy.requireBasicBeforeApply) {
+    // 觸發 basicStatus 補寫 passedAt（必做影片已達標時）。
+    passed = Boolean(basicStatus(data, actor).passed);
+  }
   const gate = canStartVerificationApplication({ requireBasicBeforeApply: policy.requireBasicBeforeApply, basicPassed: passed });
   if (!gate.ok) throw new ClientError(gate.message, { status: 403, code: "BASIC_TRAINING_REQUIRED" });
 }
@@ -319,14 +387,20 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
       const existing = data.basicProgress.find((item) => item.userId === actor.id && item.moduleId === moduleId);
       if (existing?.completedAt) return basicStatus(data, actor);
       const now = new Date().toISOString();
-      const durationSeconds = Math.max(existing?.videoDurationSeconds ?? 0, parsed.videoDurationSeconds);
-      const accepted = acceptWatchProgress({
-        currentSeconds: existing?.watchedSeconds ?? 0,
-        reportedSeconds: parsed.watchedSeconds,
-        videoDurationSeconds: durationSeconds,
-        lastReportedAt: existing?.watchUpdatedAt ?? null,
-        nowIso: now,
-      });
+      const previousDuration = existing?.videoDurationSeconds ?? 0;
+      const durationSeconds = Math.max(previousDuration, parsed.videoDurationSeconds);
+      const durationJustReady =
+        previousDuration < BASIC_WATCH_MIN_DURATION_SECONDS
+        && durationSeconds >= BASIC_WATCH_MIN_DURATION_SECONDS;
+      const accepted = durationJustReady
+        ? Math.min(durationSeconds, Math.max(0, Math.floor(parsed.watchedSeconds)))
+        : acceptWatchProgress({
+          currentSeconds: existing?.watchedSeconds ?? 0,
+          reportedSeconds: parsed.watchedSeconds,
+          videoDurationSeconds: durationSeconds,
+          lastReportedAt: existing?.watchUpdatedAt ?? null,
+          nowIso: now,
+        });
       const completed = canCompleteBasicWatch(durationSeconds, accepted, module.requiredWatchPercent);
       if (existing) {
         existing.watchedSeconds = accepted;
@@ -350,74 +424,10 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
       return basicStatus(data, actor);
     },
     async startBasicQuiz() {
-      if (actor.role !== UserRole.APPLICANT) throw new ClientError("只有業者可參加測驗", { status: 403 });
-      const status = basicStatus(data, actor);
-      if (status.passed) throw new ClientError("已通過基礎教育訓練");
-      if (status.activeAttempt) return status.activeAttempt;
-      if (!status.canTakeQuiz) throw new ClientError("請先讀完所有必做基礎課，並確認題庫足夠");
-      const policy = policyOf(data);
-      const bank = data.basicQuestions.filter((item) => item.isActive);
-      if (bank.length < policy.quizDrawCount) throw new ClientError(`題庫至少需要 ${policy.quizDrawCount} 題才能抽題`);
-      const drawn = drawRandomQuestions(bank, policy.quizDrawCount);
-      const now = new Date().toISOString();
-      const attempt = {
-        id: crypto.randomUUID(),
-        userId: actor.id,
-        scorePercent: 0,
-        correctCount: 0,
-        drawCount: drawn.length,
-        passCountSnapshot: policy.quizPassCount,
-        passed: false,
-        drawnQuestionIds: drawn.map((item) => item.id),
-        answers: null,
-        submittedAt: null,
-        createdAt: now,
-      };
-      data.basicAttempts.push(attempt);
-      return {
-        attemptId: attempt.id,
-        drawCount: attempt.drawCount,
-        passCount: attempt.passCountSnapshot,
-        questions: drawn.map((item) => questionDto(item, false)),
-      };
+      throw new ClientError("驗證須知只需觀看影片，不需考試");
     },
-    async submitBasicQuiz(input: unknown) {
-      if (actor.role !== UserRole.APPLICANT) throw new ClientError("只有業者可參加測驗", { status: 403 });
-      const parsed = basicQuizSubmitSchema.parse(input);
-      const status = basicStatus(data, actor);
-      if (status.passed) throw new ClientError("已通過基礎教育訓練");
-      const attempt = data.basicAttempts.find((item) => item.id === parsed.attemptId && item.userId === actor.id && item.submittedAt == null);
-      if (!attempt) throw new ClientError("找不到進行中的測驗，請重新開始");
-      if (parsed.answers.length !== attempt.drawnQuestionIds.length || !attempt.drawnQuestionIds.every((id) => parsed.answers.some((answer) => answer.questionId === id))) {
-        throw new ClientError("請答完本次抽出的全部題目");
-      }
-      const questions = data.basicQuestions.filter((item) => attempt.drawnQuestionIds.includes(item.id));
-      const scored = scoreBasicQuiz(questions, parsed.answers);
-      const passed = quizPassedByCount(scored.correct, attempt.passCountSnapshot);
-      const now = new Date().toISOString();
-      attempt.scorePercent = scored.scorePercent;
-      attempt.correctCount = scored.correct;
-      attempt.passed = passed;
-      attempt.answers = parsed.answers;
-      attempt.submittedAt = now;
-      if (passed) {
-        const existing = data.userBasicTrainings.find((item) => item.userId === actor.id);
-        if (existing) {
-          existing.passedAt = now;
-          existing.updatedAt = now;
-        } else {
-          data.userBasicTrainings.push({
-            id: crypto.randomUUID(),
-            userId: actor.id,
-            passedAt: now,
-            certificateNo: null,
-            certificateFileId: null,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-      }
-      return { ...basicStatus(data, actor), justPassed: passed, scorePercent: scored.scorePercent, correctCount: scored.correct, drawCount: scored.total };
+    async submitBasicQuiz(_input: unknown) {
+      throw new ClientError("驗證須知只需觀看影片，不需考試");
     },
     async downloadBasicModuleMaterial(moduleId: string) {
       const module = data.basicModules.find((item) => item.id === moduleId);
@@ -605,6 +615,10 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
     async adminCourseQuestionBank() {
       if (!canManage) throw new ClientError("沒有權限", { status: 403 });
       data.courseQuestions ??= [];
+      for (const item of data.courseQuestions) {
+        const row = item as { wizardCardId?: string | null };
+        if (!row.wizardCardId?.trim()) row.wizardCardId = "general";
+      }
       return data.courseQuestions.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => questionDto(item, true));
     },
     async replaceCourseQuestionBank(input: unknown) {
@@ -618,6 +632,8 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
         correctIndex: question.correctIndex,
         sortOrder: index + 1,
         isActive: true,
+        wizardCardId: question.wizardCardId ?? "general",
+        track: question.track ?? "BASIC",
         createdAt: now,
         updatedAt: now,
       }));
@@ -637,13 +653,15 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
       if (parsed.correctIndex >= parsed.options.length) throw new ClientError("正解索引超出選項範圍");
       const now = new Date().toISOString();
       if (id) {
-        const current = data.courseQuestions.find((item) => item.id === id);
+        const current = data.courseQuestions.find((item) => item.id === id) as (typeof data.courseQuestions)[number] & { wizardCardId?: string | null; track?: "BASIC" | "ADVANCED" } | undefined;
         if (!current) throw new ClientError("找不到題目", { status: 404 });
         current.prompt = parsed.prompt;
         current.options = parsed.options;
         current.correctIndex = parsed.correctIndex;
         current.sortOrder = parsed.sortOrder ?? current.sortOrder;
         current.isActive = parsed.isActive;
+        current.wizardCardId = parsed.wizardCardId ?? current.wizardCardId ?? "general";
+        current.track = parsed.track ?? current.track ?? "BASIC";
         current.updatedAt = now;
       } else {
         const last = [...data.courseQuestions].sort((a, b) => b.sortOrder - a.sortOrder)[0];
@@ -654,9 +672,11 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
           correctIndex: parsed.correctIndex,
           sortOrder: parsed.sortOrder ?? ((last?.sortOrder ?? 0) + 1),
           isActive: parsed.isActive,
+          wizardCardId: parsed.wizardCardId ?? "general",
+          track: parsed.track ?? "BASIC",
           createdAt: now,
           updatedAt: now,
-        });
+        } as (typeof data.courseQuestions)[number]);
       }
       return data.courseQuestions.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => questionDto(item, true));
     },
@@ -797,6 +817,35 @@ export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolea
           registeredAt: item.registeredAt,
         };
       });
+    },
+    async listMyTrainingCertificates() {
+      if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+        throw new ClientError("只有業者可以查看本單位訓練證書", { status: 403, code: "FORBIDDEN" });
+      }
+      const orgId = actor.organizationId;
+      return data.trainingCertificates
+        .filter((item) => {
+          const enrollment = data.enrollments.find((row) => row.id === item.enrollmentId);
+          const user = data.users.find((row) => row.id === enrollment?.userId);
+          return user?.organizationId === orgId;
+        })
+        .map((item) => {
+          const enrollment = data.enrollments.find((row) => row.id === item.enrollmentId);
+          const course = data.courses.find((row) => row.id === enrollment?.courseId);
+          const user = data.users.find((row) => row.id === enrollment?.userId);
+          return {
+            id: item.id,
+            enrollmentId: item.enrollmentId,
+            courseId: enrollment?.courseId ?? "",
+            courseTitle: course?.title ?? "",
+            userId: enrollment?.userId ?? "",
+            userName: user?.displayName ?? "",
+            certificateNo: item.certificateNo,
+            issuedOnDate: item.issuedOnDate,
+            validUntilDate: item.validUntilDate,
+            registeredAt: item.registeredAt,
+          };
+        });
     },
     async registerTrainingCertificate(input: unknown) {
       if (!canManage) throw new ClientError("沒有權限", { status: 403 });

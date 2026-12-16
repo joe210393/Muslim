@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import type { Response } from "express";
 import { publicSiteBaseUrl, type Env } from "../../config/env";
 import { ApiError } from "../../lib/errors";
-import { rateLimit, type SessionActor } from "../../middleware/auth";
+import { clearRateLimits, rateLimit, type SessionActor } from "../../middleware/auth";
 import { deliverNotification } from "../notifications/mailer";
 import { enabledFeatureKeys } from "../platform/access";
 
@@ -78,9 +78,15 @@ export async function register(env: Env, res: Response, input: RegisterRequest, 
     const organization = await tx.organization.create({
       data: {
         organizationName: input.organizationName,
+        organizationNameEn: input.organizationNameEn,
         taxId: input.taxId,
-        contactName: input.displayName,
+        contactName: input.contactName,
+        contactPhone: input.contactPhone,
         contactEmail: email,
+        address: input.address,
+        addressEn: input.addressEn,
+        businessRegistrationName: input.businessRegistrationName,
+        businessRegistrationAddress: input.businessRegistrationAddress,
       },
     });
     return tx.user.create({
@@ -108,7 +114,14 @@ export async function register(env: Env, res: Response, input: RegisterRequest, 
 
 export async function login(env: Env, res: Response, input: LoginRequest, ip: string) {
   const email = input.email.trim().toLowerCase();
-  rateLimit(`login:${ip}:${email}`, env.NODE_ENV === "test" ? 100 : 10);
+  // DEMO_MODE 本機切帳會連點多帳，不可套正式登入限流（否則 15 分鐘內 10 次就 429）。
+  if (env.DEMO_MODE) {
+    clearRateLimits("login:");
+    const { ensureDemoSwitchStaffForLogin } = await import("../../dev/ensure-demo-switch-staff");
+    await ensureDemoSwitchStaffForLogin(email, input.password);
+  } else {
+    rateLimit(`login:${ip}:${email}`, env.NODE_ENV === "test" ? 100 : 10);
+  }
   const user = await prisma.user.findUnique({ where: { email } });
   const valid = user ? await bcrypt.compare(input.password, user.passwordHash) : false;
   if (!user || !valid) {

@@ -163,7 +163,7 @@ export function SiteStudio() {
   if (list.error) return <p className="studio-loading" role="alert">頁面清單載入失敗：{errorText(list.error)}</p>;
   if (site.error) return <p className="studio-loading" role="alert">網站內容載入失敗：{errorText(site.error)}</p>;
 
-  const headerNames = ["驗證好處", "驗證類別", "驗證流程", "教育訓練", "常見問題", "聯絡我們"];
+  const headerNames = ["驗證好處", "驗證類別", "驗證流程", "常見問題", "聯絡我們"];
   const sections = working?.sections ?? [];
 
   function locatedWidget(widgetId: string) {
@@ -242,7 +242,9 @@ export function SiteStudio() {
     <div className={`studio${showPages ? "" : " is-pages-collapsed"}${showInspector ? "" : " is-inspector-collapsed"}`}>
       <aside className="studio-side">
         <button className="studio-collapse" type="button" aria-expanded={showPages} onClick={() => setShowPages((value) => !value)}>{showPages ? "收合說明" : "說明"}</button>
-        <img src={brand.logoSrc} alt={brand.logoAlt} />
+        <a href={brand.companyHomeUrl} target="_blank" rel="noreferrer" aria-label={`${brand.companyName}官網`}>
+          <img src={brand.logoSrc} alt={brand.logoAlt} />
+        </a>
         <p className="studio-side-title">一頁式主頁</p>
         <p>前台固定顯示一頁式雛型（好處／類別／流程／訓練／FAQ／聯絡）。此處可改章節文案草稿；若畫布還是舊多頁內容，請按「改回預設版面」。</p>
         <p className="studio-help">目前前台以一頁式雛型為準，不會被舊 CMS 發布蓋過。</p>
@@ -301,6 +303,7 @@ export function SiteStudio() {
               <div className="pv studio-sheet pv-build" style={working.backgroundImage ? { backgroundImage: `linear-gradient(rgba(244, 239, 230, 0.88), rgba(244, 239, 230, 0.92)), url(${JSON.stringify(working.backgroundImage)})`, backgroundSize: "cover", backgroundPosition: "center", backgroundAttachment: "local" } : undefined}>
                 <div className={`studio-site-header${headerCollapsed ? " is-collapsed" : ""}`}>
                   <strong>{brand.name}</strong>
+                  <span className="studio-site-login studio-site-auth">登入／註冊</span>
                   {headerCollapsed ? (
                     <button type="button" className="studio-site-menu" aria-expanded={headerMenuOpen} aria-label={headerMenuOpen ? "關閉選單" : "打開選單"} onClick={() => setHeaderMenuOpen((value) => !value)}>
                       <span aria-hidden="true"><i /><i /><i /></span>
@@ -310,7 +313,6 @@ export function SiteStudio() {
                     <nav aria-label="頁首示意">
                       {headerNames.map((name) => <span key={name}>{name}</span>)}
                       {!fixedInfo && working.inHeader && !record?.publishedAt ? <span>{working.name}（發布後）</span> : null}
-                      <span className="studio-site-login">業者登入</span>
                     </nav>
                   ) : null}
                 </div>

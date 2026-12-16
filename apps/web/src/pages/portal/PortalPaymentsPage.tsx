@@ -1,216 +1,80 @@
-import { ecpayMethodLabel, formatTwd, paymentStatusLabels, type PaymentItem, type RemittanceInfo, type ServicePlanItem } from "@mf/contracts";
+import {
+  formatTwd,
+  paymentStatusLabels,
+  type PaymentItem,
+  type RemittanceInfo,
+} from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useServices } from "../../app/session";
 import { ReceiptPreview } from "../../components/ReceiptPreview";
-import { Badge, Card, ContentImage, Empty, PageHeader } from "../../components/ui";
+import { Badge, Card, Empty, PageHeader } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { downloadRemittanceSlipPdf } from "../../lib/remittance-slip-pdf";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
-
-const OPEN = new Set(["QUOTED", "PENDING", "PAID_PENDING", "PAID"]);
+import { PlanSelectionWizard } from "./PlanSelectionWizard";
 
 function StatusBadge({ row }: { row: PaymentItem }) {
   const label = paymentStatusLabels[row.status];
   return <Badge tone={label.tone}>{label.label}</Badge>;
 }
 
-export function PortalPaymentsPage() {
+export function PortalUnpaidPaymentsPage() {
   const services = useServices();
   const client = useQueryClient();
   const [message, setMessage] = useState("");
-  const [detailPlanId, setDetailPlanId] = useState<string | null>(null);
   const query = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
   if (query.isLoading) return <p>載入中…</p>;
-  if (!query.data) return <p>無法載入方案與付款</p>;
-  const { payments: rows, plans, serviceUnlocked: unlocked, remittance } = query.data;
-  const openPlanIds = new Set(rows.filter((row) => OPEN.has(row.status)).map((row) => row.planId));
-  const submittedRows = rows.filter((row) => row.status === "QUOTED");
-  const unpaidRows = rows.filter((row) => row.status === "PENDING" || row.status === "PAID_PENDING");
-  const approvedRows = rows.filter((row) => row.status === "PAID");
-  const voidRows = rows.filter((row) => row.status === "VOID");
-  const selectablePlans = [...plans]
-    .filter((plan) => !openPlanIds.has(plan.id))
-    .sort((left, right) => left.name.localeCompare(right.name, "zh-Hant"));
-  const detailPlan = plans.find((item) => item.id === detailPlanId) ?? null;
+  if (!query.data) return <p>無法載入付款資料</p>;
+  const unpaidRows = query.data.payments.filter((row) => row.status === "PENDING" || row.status === "PAID_PENDING");
+  const remittance = query.data.remittance;
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["my-payments"] });
     await invalidateWorkspaceDesk(client);
   };
-  const apply = async (plan: Pick<ServicePlanItem, "id" | "name" | "amount">) => {
-    try {
-      const saved = await services.selectPlan({ planId: plan.id });
-      await refresh();
-      if (saved.status === "PAID") {
-        setMessage(`已申請「${plan.name}」（免費方案已開通）。`);
-      } else {
-        setMessage(`已送出「${plan.name}」，等候管理員核定。`);
-      }
-    } catch (error) {
-      setMessage(error instanceof ClientError ? error.message : "無法申請方案");
-    }
-  };
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="業者會員區" title="選方案" />
+      <PageHeader eyebrow="業者會員區" title="未付款" />
+      <p className="text-sm text-[var(--muted)]">下載匯款單、上傳繳費單據。選方案請到「選方案」頁。</p>
       {message ? <p className="text-sm" role="status">{message}</p> : null}
-      {unlocked ? (
-        <Card className="space-y-2">
-          <p className="font-medium">已付款</p>
-          <Link className="btn btn-primary inline-flex rounded-md px-3 py-2 text-sm no-underline" to="/portal/training/basic">前往基礎課程</Link>
-        </Card>
-      ) : null}
+      {unpaidRows.length === 0 ? (
+        <Empty
+          title="目前沒有待付款項目"
+          body="管理員核定報價並發出匯款單後，會出現在這裡。"
+        />
+      ) : (
+        <div className="space-y-3">
+          {unpaidRows.map((row) => (
+            <PaymentCard
+              key={row.id}
+              row={row}
+              remittance={remittance}
+              onDone={async (text) => {
+                setMessage(text);
+                await refresh();
+              }}
+            />
+          ))}
+        </div>
+      )}
+      <p className="text-sm">
+        <Link className="text-[var(--link)]" to="/portal/payments">前往選方案</Link>
+      </p>
+    </div>
+  );
+}
 
-      {submittedRows.length > 0 ? (
-        <section className="space-y-3">
-          <h2 className="text-lg font-medium">已送出方案</h2>
-          <div className="space-y-3">
-            {submittedRows.map((row) => (
-              <Card key={row.id} className="space-y-1">
-                <p className="font-medium">{row.planName}</p>
-                <p className="text-sm text-[var(--muted)]">
-                  {row.amount === 0 ? "免費" : formatTwd(row.amount)} · 送出於 {formatTaipei(row.createdAt)}
-                </p>
-                <p className="text-sm">已送出方案，等候管理員核定。</p>
-              </Card>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {unpaidRows.length > 0 ? (
-        <section className="space-y-3">
-          <h2 className="text-lg font-medium">未付款</h2>
-          <div className="space-y-3">
-            {unpaidRows.map((row) => (
-              <PaymentCard key={row.id} row={row} remittance={remittance} onDone={async (text) => { setMessage(text); await refresh(); }} />
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {approvedRows.length > 0 ? (
-        <section className="space-y-3">
-          <h2 className="text-lg font-medium">已付款的方案</h2>
-          <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
-            <table className="min-w-full text-left text-sm [&_th]:whitespace-nowrap">
-              <thead className="border-b border-[var(--line)] text-[var(--muted)]">
-                <tr>
-                  <th className="p-3 font-medium">方案名稱</th>
-                  <th className="p-3 font-medium">金額（未稅）</th>
-                  <th className="p-3 font-medium">狀態</th>
-                  <th className="p-3 font-medium">方式</th>
-                  <th className="p-3 font-medium">核帳時間</th>
-                </tr>
-              </thead>
-              <tbody>
-                {approvedRows.map((row) => (
-                  <tr key={row.id} className="border-t border-[var(--line)]">
-                    <td className="p-3">{row.planName}</td>
-                    <td className="p-3 whitespace-nowrap">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</td>
-                    <td className="p-3"><StatusBadge row={row} /></td>
-                    <td className="p-3">{row.paymentMethod === "TRANSFER" ? "匯款" : row.paymentMethod === "FREE" ? "免費" : ecpayMethodLabel(row.paymentMethod)}</td>
-                    <td className="p-3 whitespace-nowrap">{formatTaipei(row.accountingConfirmedAt ?? row.paidAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
-      {voidRows.length > 0 ? (
-        <section className="space-y-3">
-          <h2 className="text-lg font-medium">未成立</h2>
-          <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
-            <table className="min-w-full text-left text-sm [&_th]:whitespace-nowrap">
-              <thead className="border-b border-[var(--line)] text-[var(--muted)]">
-                <tr>
-                  <th className="p-3 font-medium">方案名稱</th>
-                  <th className="p-3 font-medium">原因</th>
-                  <th className="p-3 font-medium">時間</th>
-                  <th className="p-3 font-medium">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {voidRows.map((row) => {
-                  const plan = plans.find((item) => item.id === row.planId);
-                  const canReapply = Boolean(plan) && !openPlanIds.has(row.planId);
-                  return (
-                    <tr key={row.id} className="border-t border-[var(--line)]">
-                      <td className="p-3">{row.planName}</td>
-                      <td className="p-3">{row.voidReason || "—"}</td>
-                      <td className="p-3 whitespace-nowrap">{formatTaipei(row.voidedAt)}</td>
-                      <td className="p-3">
-                        {canReapply && plan ? (
-                          <button type="button" className="text-[var(--link)] underline" onClick={() => void apply(plan)}>重新申請</button>
-                        ) : (
-                          <span className="text-[var(--muted)]">{plan ? "已重新申請" : "方案已關閉"}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
-      <section className="space-y-3" id="select-plan">
-        <h2 className="text-lg font-medium">可選擇的方案</h2>
-        {selectablePlans.length === 0 ? (
-          <Empty title="沒有可選方案" body={plans.length === 0 ? "窗口尚未開放方案。" : "你看得到的方案都已申請。"} />
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
-            <table className="min-w-full text-left text-sm [&_th]:whitespace-nowrap">
-              <thead className="border-b border-[var(--line)] text-[var(--muted)]">
-                <tr>
-                  <th className="p-3 font-medium">方案名稱</th>
-                  <th className="p-3 font-medium">金額（未稅）</th>
-                  <th className="p-3 font-medium">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {selectablePlans.map((plan) => (
-                  <tr key={plan.id} className="border-t border-[var(--line)]">
-                    <td className="p-3">{plan.name}</td>
-                    <td className="p-3 whitespace-nowrap">{plan.amount === 0 ? "免費" : formatTwd(plan.amount)}</td>
-                    <td className="p-3">
-                      <div className="flex flex-wrap gap-3">
-                        <button type="button" className="text-[var(--link)] underline" onClick={() => setDetailPlanId(plan.id)}>內容</button>
-                        <button type="button" className="text-[var(--link)] underline" onClick={() => void apply(plan)}>申請</button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {detailPlan ? (
-        <Card className="space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="text-lg font-medium">{detailPlan.name}</h3>
-              <p className="mt-1 text-sm text-[var(--muted)]">{detailPlan.amount === 0 ? "免費" : formatTwd(detailPlan.amount)}</p>
-            </div>
-            <button type="button" className="text-sm text-[var(--link)] underline" onClick={() => setDetailPlanId(null)}>關閉</button>
-          </div>
-          {detailPlan.description ? <p className="whitespace-pre-wrap text-sm leading-6">{detailPlan.description}</p> : <p className="text-sm text-[var(--muted)]">沒有說明文字。</p>}
-          {(detailPlan.images ?? []).length ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              {detailPlan.images.map((image) => (
-                <ContentImage key={image.id} src={image.imageUrl} className="h-40 w-full rounded-md object-cover" fallback={<div className="h-40 rounded-md bg-[var(--panel)]" />} />
-              ))}
-            </div>
-          ) : null}
-        </Card>
-      ) : null}
+/** 選方案：四步精靈（示意對齊）；申請端不勾價目表。 */
+export function PortalPaymentsPage() {
+  return (
+    <div className="space-y-4">
+      <PageHeader eyebrow="業者會員區" title="選方案" />
+      <p className="text-sm text-[var(--muted)]">
+        一次申請一個驗證類別；送出後等待專員報價。匯款與上傳單據請到「未付款」。
+      </p>
+      <PlanSelectionWizard />
     </div>
   );
 }

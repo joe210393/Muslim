@@ -4,6 +4,7 @@ import {
   ConfigurationStatus,
   CourseStatus,
   CourseDelivery,
+  TrainingTrack,
   EnrollmentStatus,
   ImportBatchStatus,
   ContractStatus,
@@ -47,9 +48,25 @@ export const courseStatusLabels = record<CourseStatus>({
   [CourseStatus.COMPLETED]: { label: "已結束", tone: "neutral" },
 });
 
+/** 畫面顯示用：公開且學員名額已滿時顯示「已額滿」（不改 DB 狀態）。remainingSeats＝-1 表示不限名額。 */
+export function courseDisplayStatus(input: {
+  status: CourseStatus;
+  remainingSeats: number;
+}): { label: string; tone: StatusTone } {
+  if (input.status === CourseStatus.PUBLISHED && input.remainingSeats === 0) {
+    return { label: "已額滿", tone: "warning" };
+  }
+  return courseStatusLabels[input.status];
+}
+
 export const courseDeliveryLabels = record<CourseDelivery>({
   [CourseDelivery.ONLINE]: { label: "線上課程", tone: "info" },
   [CourseDelivery.OFFLINE]: { label: "線下課程", tone: "neutral" },
+});
+
+export const trainingTrackLabels = record<TrainingTrack>({
+  [TrainingTrack.BASIC]: { label: "基礎課程", tone: "info" },
+  [TrainingTrack.ADVANCED]: { label: "進階課程", tone: "success" },
 });
 
 export const enrollmentStatusLabels = record<EnrollmentStatus>({
@@ -90,6 +107,7 @@ export const importBatchStatusLabels = record<ImportBatchStatus>({
 });
 
 export const contractStatusLabels = record<ContractStatus>({
+  [ContractStatus.PREPARED]: { label: "已確認內容", tone: "info" },
   [ContractStatus.ISSUED]: { label: "待上傳合約", tone: "warning" },
   [ContractStatus.SIGNED]: { label: "已簽約", tone: "success" },
   [ContractStatus.RENEWED]: { label: "已續約", tone: "success" },
@@ -97,8 +115,9 @@ export const contractStatusLabels = record<ContractStatus>({
   [ContractStatus.VOID]: { label: "已收回", tone: "neutral" },
 });
 
-/** 合約指揮台分頁（可續約為依效期計算，不是獨立狀態）。 */
+/** 合約指揮台分頁（可續約為依效期計算，不是獨立狀態）。PREPARED 另列於待確認合約。 */
 export const contractAdminTabs = [
+  { id: "prepared", label: "已確認內容", status: "PREPARED" as const },
   { id: "pending", label: "待上傳合約", status: "ISSUED" as const },
   { id: "signed", label: "已簽約", status: "SIGNED" as const },
   { id: "renewable", label: "可續約", status: null },

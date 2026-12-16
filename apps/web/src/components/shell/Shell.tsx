@@ -1,11 +1,22 @@
 import { homePathForRole, userRoleLabels, type PlatformFeatureKey, type UserRole } from "@mf/contracts";
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { Link, NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
 import { useServices, useSession } from "../../app/session";
 import { brand } from "../../content/site-content";
 import { useWorkspaceBadges, type NavBadge } from "../../lib/workspace-badges";
 import { AdminPageHeader } from "../ui";
+
+function RedCrownIcon({ className = "h-3.5 w-3.5 shrink-0" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path
+        fill="#dc2626"
+        d="M3.5 17.5 5 8.5l4.2 3.6L12 5l2.8 7.1L19 8.5l1.5 9H3.5Zm1.2 1.5h14.6v1.5H4.7V19Z"
+      />
+    </svg>
+  );
+}
 
 const publicNav = [
   ["/", "首頁"],
@@ -23,6 +34,9 @@ type NavChild = {
   anyOf?: string[];
   children?: NavChild[];
   matchPrefixes?: string[];
+  leadingIcon?: "red-crown";
+  /** true＝不因目前路徑自動展開，需使用者自行點開 */
+  manualExpand?: boolean;
 };
 
 type NavItem = {
@@ -31,6 +45,9 @@ type NavItem = {
   anyOf?: string[];
   children?: NavChild[];
   matchPrefixes?: string[];
+  leadingIcon?: "red-crown";
+  /** true＝不因目前路徑自動展開，需使用者自行點開 */
+  manualExpand?: boolean;
 };
 
 type NavSection = { title?: string; numbered?: boolean; items: NavItem[] };
@@ -40,34 +57,66 @@ const portalSections: NavSection[] = [
   {
     title: "１．申請驗證",
     items: [
-      { href: "/portal/cases", label: "案件查詢", anyOf: ["applications.create"], matchPrefixes: ["/portal/cases"] },
-      { href: "/portal/payments", label: "選方案", matchPrefixes: ["/portal/payments"] },
-      { href: "/portal/cases?focus=unpaid", label: "未付款" },
-      { href: "/portal/cases?focus=unsigned", label: "未簽約", anyOf: ["contracts.sign"] },
-      { href: "/portal/cases?focus=draft", label: "未申請", anyOf: ["applications.create"] },
-      { href: "/portal/cases?focus=supplement", label: "未補件", anyOf: ["applications.create"] },
-      { href: "/portal/cases?focus=second-review", label: "未複審", anyOf: ["applications.create"] },
-      { href: "/portal/cases?focus=learning", label: "未學習" },
-      { href: "/portal/cases?focus=certified", label: "核發證書" },
-      { href: "/portal/cases?focus=renewal", label: "續約提醒", anyOf: ["contracts.sign"] },
+      {
+        href: "/portal/cases",
+        label: "驗證歷程",
+        anyOf: ["applications.create"],
+        matchPrefixes: ["/portal/cases", "/portal/case-overview"],
+        manualExpand: true,
+        children: [
+          { href: "/portal/cases", label: "全部歷程" },
+          { href: "/portal/cases?focus=draft", label: "未申請", anyOf: ["applications.create"] },
+          { href: "/portal/cases?focus=supplement", label: "未補件", anyOf: ["applications.create"] },
+          { href: "/portal/cases?focus=second-review", label: "未複審", anyOf: ["applications.create"] },
+          { href: "/portal/cases?focus=review-result", label: "查核結果", anyOf: ["applications.create"] },
+          { href: "/portal/cases?focus=unsigned", label: "未簽約", anyOf: ["contracts.sign"] },
+          { href: "/portal/cases?focus=learning", label: "未學習" },
+          { href: "/portal/cases?focus=certified", label: "核發證書" },
+          { href: "/portal/renewals", label: "續約提醒", anyOf: ["contracts.sign"] },
+          { href: "/portal/cases?focus=void", label: "未成立" },
+        ],
+      },
+      { href: "/portal/payments", label: "選方案" },
+      { href: "/portal/payments/unpaid", label: "未付款" },
     ],
   },
   {
     title: "２．教育訓練",
     items: [
       {
-        href: "/portal/training/basic",
+        href: "/portal/training/notice",
+        label: "驗證須知",
+        leadingIcon: "red-crown",
+        matchPrefixes: ["/portal/training/notice", "/portal/training/basic", "/portal/training/basic-videos", "/portal/training/basic-quiz"],
+      },
+      {
+        href: "/portal/training/foundation-online",
         label: "基礎課程",
-        matchPrefixes: ["/portal/training/basic", "/portal/training/basic-videos", "/portal/training/basic-quiz"],
+        matchPrefixes: ["/portal/training/foundation-online", "/portal/training/foundation-offline"],
         children: [
-          { href: "/portal/training/basic-videos", label: "基礎課程影片" },
-          { href: "/portal/training/basic-quiz", label: "基礎課程測驗" },
+          { href: "/portal/training/foundation-online", label: "線上課程" },
+          { href: "/portal/training/foundation-offline", label: "實體課程" },
         ],
       },
-      { href: "/portal/training/online", label: "線上課程", matchPrefixes: ["/portal/training/online", "/portal/enrollments"] },
-      { href: "/portal/training/offline", label: "實體課程" },
-      { href: "/portal/training/quiz", label: "線上測驗" },
-      { href: "/portal/training/hours", label: "時數證明", matchPrefixes: ["/portal/training/hours", "/portal/learning-records"] },
+      {
+        href: "/portal/training/advanced-online",
+        label: "進階課程",
+        matchPrefixes: ["/portal/training/advanced-online", "/portal/training/advanced-offline"],
+        children: [
+          { href: "/portal/training/advanced-online", label: "線上課程" },
+          { href: "/portal/training/advanced-offline", label: "實體課程" },
+        ],
+      },
+      {
+        href: "/portal/training/quiz",
+        label: "線上測驗",
+        matchPrefixes: ["/portal/training/quiz", "/portal/training/foundation-quiz", "/portal/training/advanced-quiz"],
+        children: [
+          { href: "/portal/training/foundation-quiz", label: "基礎測驗" },
+          { href: "/portal/training/advanced-quiz", label: "進階測驗" },
+        ],
+      },
+      { href: "/portal/training/certificates", label: "測驗證書", matchPrefixes: ["/portal/training/certificates", "/portal/training/hours", "/portal/learning-records"] },
       {
         href: "/portal/training/materials",
         label: "資源下載",
@@ -80,7 +129,7 @@ const portalSections: NavSection[] = [
     ],
   },
   {
-    title: "３．帳戶管理",
+    title: "３．基本資料",
     items: [
       { href: "/portal/profile", label: "單位資料" },
       { href: "/portal/account", label: "人員資料" },
@@ -95,22 +144,32 @@ const adminSections: NavSection[] = [
   {
     title: "１．申請驗證",
     items: [
-      { href: "/admin/cases", label: "案件總覽", anyOf: ["applications.review", "applications.decide"], matchPrefixes: ["/admin/cases"] },
-      { href: "/admin/cases?focus=quoted", label: "未核案件", anyOf: ["payments.manage"] },
-      { href: "/admin/cases?focus=payment-review", label: "未核付款", anyOf: ["payments.manage"] },
+      { href: "/admin/cases", label: "案件總覽", anyOf: ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"], matchPrefixes: ["/admin/cases"] },
+      { href: "/admin/cases?focus=quoted", label: "未核案件", anyOf: ["payments.quote"] },
+      { href: "/admin/cases?focus=payment-review", label: "未核付款", anyOf: ["payments.reconcile"] },
+      { href: "/admin/contracts/issue", label: "確認合約內容", anyOf: ["contracts.issue"], matchPrefixes: ["/admin/contracts/issue"] },
+      { href: "/admin/cases?focus=submitted", label: "未核申請", anyOf: ["applications.initial_review", "applications.review", "applications.decide"] },
+      { href: "/admin/cases?focus=supplement", label: "未核補件", anyOf: ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"] },
+      { href: "/admin/cases?focus=second-review", label: "未核複審", anyOf: ["applications.site_review", "applications.review", "applications.decide"] },
       { href: "/admin/cases?focus=unsigned", label: "未核合約", anyOf: ["contracts.issue"] },
-      { href: "/admin/cases?focus=submitted", label: "未核申請", anyOf: ["applications.review", "applications.decide"] },
-      { href: "/admin/cases?focus=supplement", label: "未核補件", anyOf: ["applications.review", "applications.decide"] },
-      { href: "/admin/cases?focus=second-review", label: "未核複審", anyOf: ["applications.review", "applications.decide"] },
       { href: "/admin/cases?focus=certificate-review", label: "未核證書", anyOf: ["applications.decide"] },
       { href: "/admin/cases?focus=renewal", label: "續約提醒", anyOf: ["contracts.issue"] },
       {
         href: "/admin/templates",
         label: "範本管理",
-        anyOf: ["contracts.issue", "applications.decide"],
+        anyOf: ["contracts.issue", "applications.decide", "payments.manage"],
+        matchPrefixes: [
+          "/admin/templates",
+          "/admin/application-forms",
+          "/admin/contracts/templates",
+          "/admin/certificates/templates",
+          "/admin/payments/plans",
+        ],
         children: [
+          { href: "/admin/application-forms", label: "申請單管理", anyOf: ["applications.decide"] },
           { href: "/admin/contracts/templates", label: "合約範本", anyOf: ["contracts.issue"] },
           { href: "/admin/certificates/templates", label: "證書範本", anyOf: ["applications.decide"] },
+          { href: "/admin/payments/plans", label: "方案管理", anyOf: ["payments.manage"] },
         ],
       },
     ],
@@ -120,23 +179,33 @@ const adminSections: NavSection[] = [
     items: [
       {
         href: "/admin/training/basic",
-        label: "基礎課",
+        label: "驗證須知",
         anyOf: ["training.manage"],
-        matchPrefixes: ["/admin/training/basic", "/admin/training/basic-questions", "/admin/training/basic-policy", "/admin/training/policy"],
+        matchPrefixes: ["/admin/training/basic", "/admin/training/basic-policy", "/admin/training/policy"],
         children: [
-          { href: "/admin/training/basic", label: "基礎課設定" },
-          { href: "/admin/training/basic-questions", label: "基礎題目檢測" },
+          { href: "/admin/training/basic", label: "驗證須知設定" },
           { href: "/admin/training/basic-policy", label: "門檻設定" },
         ],
       },
-      { href: "/admin/courses", label: "課程管理", anyOf: ["training.manage"], matchPrefixes: ["/admin/courses"] },
-      { href: "/admin/training/quiz-mail", label: "線下測驗邀請", anyOf: ["training.manage"] },
       {
-        href: "/admin/training/plans",
-        label: "訓練方案",
+        href: "/admin/courses",
+        label: "課程安排",
         anyOf: ["training.manage"],
-        matchPrefixes: ["/admin/training/plans", "/admin/training/payments"],
+        matchPrefixes: ["/admin/courses"],
+      },
+      {
+        href: "/admin/training/quiz-mail",
+        label: "測驗邀請",
+        anyOf: ["training.manage"],
+        matchPrefixes: ["/admin/training/quiz-mail"],
+      },
+      {
+        href: "/admin/training/company",
+        label: "專班申請",
+        anyOf: ["training.manage"],
+        matchPrefixes: ["/admin/training/company", "/admin/training/company-requests", "/admin/training/plans", "/admin/training/payments"],
         children: [
+          { href: "/admin/training/company-requests", label: "申請審核" },
           { href: "/admin/training/plans/catalog", label: "方案" },
           { href: "/admin/training/plans/reconcile", label: "核帳" },
         ],
@@ -155,11 +224,10 @@ const adminSections: NavSection[] = [
         href: "/admin/training/manage",
         label: "管理",
         anyOf: ["training.manage"],
-        matchPrefixes: ["/admin/training/manage", "/admin/training/company-requests", "/admin/training/certificates", "/admin/training/question-bank"],
+        matchPrefixes: ["/admin/training/manage", "/admin/training/students", "/admin/training/certificates", "/admin/training/question-bank"],
         children: [
-          { href: "/admin/training/company-requests", label: "報名表管理" },
-          { href: "/admin/training/certificates", label: "證明管理" },
-          { href: "/admin/training/question-bank", label: "一般課題庫" },
+          { href: "/admin/training/students", label: "學員管理" },
+          { href: "/admin/training/question-bank", label: "題庫管理" },
         ],
       },
     ],
@@ -168,6 +236,24 @@ const adminSections: NavSection[] = [
     title: "３．營運管理",
     items: [
       { href: "/admin/reports", label: "營運報表", anyOf: ["reports.export"] },
+      { href: "/admin/tracking", label: "追蹤成效", anyOf: ["reports.export"], matchPrefixes: ["/admin/tracking"] },
+      {
+        href: "/admin/surveys",
+        label: "問卷調查",
+        anyOf: ["reports.export"],
+        matchPrefixes: ["/admin/surveys"],
+        children: [
+          { href: "/admin/surveys/questions", label: "問題管理" },
+          { href: "/admin/surveys", label: "問卷管理" },
+          { href: "/admin/surveys/data", label: "數據下載" },
+        ],
+      },
+      {
+        href: "/admin/organizations",
+        label: "會員管理",
+        anyOf: ["users.manage"],
+        matchPrefixes: ["/admin/organizations", "/admin/imports"],
+      },
       { href: "/admin/permissions", label: "權限管理", anyOf: ["users.manage"] },
       {
         href: "/admin/notifications",
@@ -208,7 +294,7 @@ function leafSelected(pathname: string, search: string, item: { href: string; ma
   const { path, query } = splitHref(item.href);
   if (query) return pathname === path && (search === query || search.startsWith(`${query}&`));
   if (pathname !== path && !(item.matchPrefixes && pathMatches(pathname, search, item))) return false;
-  // 無 query 的案件查詢／總覽：僅在未帶 focus 時選取
+  // 無 query 的驗證歷程／案件總覽：僅在未帶 focus 時選取
   if ((path === "/portal/cases" || path === "/admin/cases") && new URLSearchParams(search).get("focus")) return false;
   return pathname === path || Boolean(item.matchPrefixes && pathMatches(pathname, search, item));
 }
@@ -220,7 +306,8 @@ function activeGroups(sections: NavSection[], pathname: string, search: string) 
   const walk = (items: Array<NavChild | NavItem>) => {
     for (const item of items) {
       if (!item.children?.length) continue;
-      if (pathMatches(pathname, search, item)) open[item.href] = true;
+      // manualExpand：預設收合，不因目前路徑自動展開。
+      if (!item.manualExpand && pathMatches(pathname, search, item)) open[item.href] = true;
       walk(item.children);
     }
   };
@@ -298,23 +385,32 @@ function NavTree({
       {items.map((item, index) => {
         const children = item.children ?? [];
         const active = pathMatches(pathname, search, item);
-        const label = numbered ? <><span className="mr-2 inline-block w-4 text-center text-xs font-semibold text-[var(--muted)]">{index + 1}</span>{item.label}</> : item.label;
+        const leading: ReactNode = item.leadingIcon === "red-crown"
+          ? <RedCrownIcon className="mr-1.5 inline-block h-3.5 w-3.5 align-[-0.125em]" />
+          : null;
+        const label = numbered
+          ? <><span className="mr-2 inline-block w-4 text-center text-xs font-semibold text-[var(--muted)]">{index + 1}</span>{leading}{item.label}</>
+          : <>{leading}{item.label}</>;
         if (children.length) {
           const open = Boolean(openGroups[item.href]);
+          // manualExpand（驗證歷程）：只有真的展開時才套 is-open，不因目前路徑看起來像開著。
+          const lookOpen = open || (active && !item.manualExpand);
           return (
             <div key={item.href} className={`space-y-1 ${indent}`}>
               <button
-                className={`nav-item text-sm ${active ? "is-open" : ""}`}
+                className={`nav-item text-sm ${lookOpen ? "is-open" : ""}`}
                 type="button"
                 aria-expanded={open}
                 onClick={() => {
                   const next = !open;
                   setOpenGroups((current) => ({ ...current, [item.href]: next }));
+                  // 驗證歷程等 manualExpand：只展開／收合，不強制導頁。
+                  if (item.manualExpand) return;
                   const first = firstLeafHref(item);
                   if (next && first && !active) navigate(first);
                 }}
               >
-                <span>{label}</span>
+                <span className="inline-flex items-center">{label}</span>
                 <span aria-hidden="true" className="text-xs text-[var(--muted)]">{open ? "▾" : "▸"}</span>
               </button>
               {open ? (
@@ -334,14 +430,15 @@ function NavTree({
         }
         const selected = leafSelected(pathname, search, item);
         const badge = badges[item.href];
+        const remind = Boolean(badge && badge.count > 0 && badge.remind !== false);
         return (
           <Link
             key={item.href}
             to={item.href}
             aria-current={selected ? "page" : undefined}
-            className={`nav-item text-sm ${indent} ${selected ? "is-selected" : ""}`}
+            className={`nav-item text-sm ${indent} ${selected ? "is-selected" : ""}${remind ? " has-count" : ""}`}
           >
-            <span>{label}</span>
+            <span className="inline-flex items-center">{label}</span>
             <NavCount badge={badge} />
           </Link>
         );
@@ -372,7 +469,8 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
   const organization = useQuery({
     queryKey: ["organization"],
     queryFn: () => services.organization(),
-    enabled: area === "portal" && Boolean(session.user),
+    // 切帳當下可能仍停在 /portal，職員沒有業者資料會 404；只讓業者打。
+    enabled: area === "portal" && session.user?.role === "APPLICANT",
   });
   const badges = useWorkspaceBadges(area === "public" ? "portal" : area);
   const sections = sectionsByArea[area];
@@ -393,6 +491,9 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
   const homeHref = area === "portal" ? "/portal" : area === "admin" ? "/admin" : "/";
   const isOverview = area !== "public" && (location.pathname === "/portal" || location.pathname === "/admin");
   const showAside = area !== "public" && !isOverview;
+  useEffect(() => {
+    document.title = areaTitle;
+  }, [areaTitle]);
   const identity =
     area === "portal"
       ? (
@@ -411,13 +512,15 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
         <ScrollRestoration />
         <header className="border-b border-[var(--line)] bg-[var(--surface)]">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-4">
-            <Link to="/" className="flex min-w-0 items-center gap-3 text-[var(--ink)] no-underline" aria-label={brand.publicTitle}>
-              <img src={brand.logoSrc} alt={brand.logoAlt} className="h-10 w-auto max-w-[160px] object-contain" />
-              <span className="min-w-0">
-                <span className="block text-base font-semibold leading-snug sm:text-lg">{brand.publicTitle}</span>
+            <div className="flex min-w-0 items-center gap-3 text-[var(--ink)]">
+              <a href={brand.companyHomeUrl} target="_blank" rel="noreferrer" aria-label={`${brand.companyName}官網`}>
+                <img src={brand.logoSrc} alt={brand.logoAlt} className="h-12 w-auto max-w-[72px] object-contain" />
+              </a>
+              <Link to="/" className="min-w-0 no-underline text-inherit" aria-label={brand.publicTitle}>
+                <span className="block text-[20px] font-bold leading-snug tracking-[0.6px]">{brand.publicTitle}</span>
                 <span className="mt-1 block text-sm font-medium">{session.user ? session.user.email : "尚未登入"}</span>
-              </span>
-            </Link>
+              </Link>
+            </div>
             <button
               className="btn rounded-md px-3 py-2 text-sm md:hidden"
               type="button"
@@ -427,7 +530,7 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
             >
               {menuOpen ? "關閉選單" : "選單"}
             </button>
-            <nav id="public-menu" className={`${menuOpen ? "flex" : "hidden"} w-full flex-col gap-2 text-sm md:flex md:w-auto md:flex-row md:flex-wrap md:items-center md:gap-3`}>
+            <nav id="public-menu" className={`${menuOpen ? "flex" : "hidden"} w-full flex-col gap-2 text-[18px] font-bold tracking-[0.6px] md:flex md:w-auto md:flex-row md:flex-wrap md:items-center md:gap-3`}>
               {links.map((item) => (
                 <NavLink key={item.href} to={item.href} end={item.href === "/"} className={({ isActive }) => `btn w-full rounded-md px-3 py-2 no-underline md:w-auto ${isActive ? "is-selected" : ""}`}>{item.label}</NavLink>
               ))}
@@ -452,7 +555,7 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
             </nav>
           </div>
         </header>
-        {services.mode === "mock" ? <DemoBar /> : null}
+        <DemoSwitchBar />
         <main className="mx-auto max-w-6xl px-5 py-12">
           <Outlet />
         </main>
@@ -466,13 +569,15 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
       <ScrollRestoration />
       <header className="app-top no-print">
         <div className="app-top-bar">
-          <Link to={homeHref} className="app-brand" aria-label={areaTitle}>
-            <img src={brand.logoSrc} alt={brand.logoAlt} />
-            <span className="app-brand-title">
+          <div className="app-brand">
+            <a href={brand.companyHomeUrl} target="_blank" rel="noreferrer" aria-label={`${brand.companyName}官網`}>
+              <img src={brand.logoSrc} alt={brand.logoAlt} />
+            </a>
+            <Link to={homeHref} className="app-brand-title" aria-label={areaTitle}>
               <span className="app-brand-name">{brand.name}</span>
               {areaSuffix ? <span className="app-brand-area">{areaSuffix}</span> : null}
-            </span>
-          </Link>
+            </Link>
+          </div>
           <div className="app-top-actions">
             <Link className="btn sm rounded-[10px] px-3 py-1.5 text-sm no-underline" to="/">前台</Link>
             <button
@@ -494,7 +599,7 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
           </div>
         </div>
       </header>
-      {services.mode === "mock" ? <DemoBar /> : null}
+      <DemoSwitchBar />
       <div className={`app-workspace ${showAside ? "has-aside" : ""}`}>
         {showAside ? (
           <aside className="app-aside no-print">
@@ -554,34 +659,112 @@ export function SupportButton() {
   );
 }
 
+const DEMO_ADMIN = "admin@example.test";
+/** 與示範資料／自動派案同一人：林＝初審、陳＝複審；會計＝核帳。 */
+const DEMO_INITIAL_OFFICER = "officer.lin@example.test";
+const DEMO_SITE_OFFICER = "officer.chen@example.test";
+const DEMO_ACCOUNTANT = "accountant@example.test";
+
+/** 僅 DEMO_MODE 顯示；測完把 Railway `DEMO_MODE=false` 即可隱藏，不必刪程式。 */
+function DemoSwitchBar() {
+  const services = useServices();
+  const config = useQuery({ queryKey: ["public-config", services.mode], queryFn: () => services.config() });
+  if (!config.data?.demoMode || !services.switchDemoUser || !services.demoAccounts) return null;
+  return <DemoBar />;
+}
+
 function DemoBar() {
   const services = useServices();
   const session = useSession();
   const navigate = useNavigate();
-  if (!services.switchDemoUser || !services.demoAccounts || !services.resetDemo) return null;
+  const client = useQueryClient();
+  const [applicantNo, setApplicantNo] = useState("1");
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  if (!services.switchDemoUser || !services.demoAccounts) return null;
+  const applicantEmail = `applicant${applicantNo.padStart(3, "0")}@example.test`;
+  const switchTo = async (email: string) => {
+    setSwitchError(null);
+    try {
+      const user = await services.switchDemoUser!(email);
+      // 先清掉上一身分的查詢，避免切帳瞬間用舊權限打 /organizations/me、/payments 等。
+      await client.cancelQueries();
+      client.removeQueries({ queryKey: ["organization"] });
+      client.removeQueries({ queryKey: ["my-payments"] });
+      client.removeQueries({ queryKey: ["contracts"] });
+      client.removeQueries({ queryKey: ["workspace-apps"] });
+      client.removeQueries({ queryKey: ["basic-training"] });
+      client.removeQueries({ queryKey: ["payment-desk"] });
+      client.removeQueries({ queryKey: ["admin-contracts"] });
+      await session.setUser(user);
+      navigate(homePathForRole(user.role as UserRole), { replace: true });
+    } catch (error) {
+      setSwitchError(error instanceof Error ? error.message : "切換帳號失敗");
+    }
+  };
   return (
     <div className="no-print border-b border-[var(--line)] bg-[var(--surface)] px-5 py-3 text-sm text-[var(--ink)]">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
-        <strong className="font-medium">展示資料</strong>
-        <span className="text-[var(--muted)]">只存在這個瀏覽器。正式 API 沒有角色切換。</span>
-        {services.demoAccounts().map((account) => (
-          <button
-            key={account.email}
-            className={`btn rounded-md px-2 py-1 ${session.user?.email === account.email ? "is-selected" : ""}`}
-            aria-pressed={session.user?.email === account.email}
-            type="button"
-            onClick={async () => {
-              const user = await services.switchDemoUser!(account.email);
-              session.setUser(user);
-              navigate(homePathForRole(user.role as UserRole));
-            }}
-          >
-            {account.label}
-          </button>
-        ))}
-        <button className="btn rounded-md px-2 py-1" type="button" onClick={async () => { await services.resetDemo?.(); sessionStorage.removeItem("mf-demo-user"); await session.setUser(null); location.reload(); }}>
-          重設展示資料
+        <strong className="font-medium">本機切帳</strong>
+        <span className="text-[var(--muted)]">管理員／初審承辦／複審承辦／會計／業者 1–200</span>
+        <button
+          className={`btn rounded-md px-2 py-1 ${session.user?.email === DEMO_ADMIN ? "is-selected" : ""}`}
+          aria-pressed={session.user?.email === DEMO_ADMIN}
+          type="button"
+          onClick={() => void switchTo(DEMO_ADMIN)}
+        >
+          管理員
         </button>
+        <button
+          className={`btn rounded-md px-2 py-1 ${session.user?.email === DEMO_INITIAL_OFFICER ? "is-selected" : ""}`}
+          aria-pressed={session.user?.email === DEMO_INITIAL_OFFICER}
+          type="button"
+          onClick={() => void switchTo(DEMO_INITIAL_OFFICER)}
+        >
+          初審承辦
+        </button>
+        <button
+          className={`btn rounded-md px-2 py-1 ${session.user?.email === DEMO_SITE_OFFICER ? "is-selected" : ""}`}
+          aria-pressed={session.user?.email === DEMO_SITE_OFFICER}
+          type="button"
+          onClick={() => void switchTo(DEMO_SITE_OFFICER)}
+        >
+          複審承辦
+        </button>
+        <button
+          className={`btn rounded-md px-2 py-1 ${session.user?.email === DEMO_ACCOUNTANT ? "is-selected" : ""}`}
+          aria-pressed={session.user?.email === DEMO_ACCOUNTANT}
+          type="button"
+          onClick={() => void switchTo(DEMO_ACCOUNTANT)}
+        >
+          會計
+        </button>
+        <label className="flex items-center gap-1">
+          <span className="text-[var(--muted)]">業者</span>
+          <select
+            className="rounded-md border border-[var(--line)] bg-white px-2 py-1"
+            value={applicantNo}
+            onChange={(event) => setApplicantNo(event.target.value)}
+            aria-label="業者帳號編號"
+          >
+            {Array.from({ length: 200 }, (_, index) => {
+              const n = index + 1;
+              return <option key={n} value={String(n)}>{n}</option>;
+            })}
+          </select>
+        </label>
+        <button
+          className={`btn rounded-md px-2 py-1 ${session.user?.email === applicantEmail ? "is-selected" : ""}`}
+          type="button"
+          onClick={() => void switchTo(applicantEmail)}
+        >
+          切換業者
+        </button>
+        {services.resetDemo ? (
+          <button className="btn rounded-md px-2 py-1" type="button" onClick={async () => { await services.resetDemo?.(); sessionStorage.removeItem("mf-demo-user"); await session.setUser(null); location.reload(); }}>
+            重設展示資料
+          </button>
+        ) : null}
+        {switchError ? <span className="w-full text-[var(--danger)]">{switchError}</span> : null}
       </div>
     </div>
   );
@@ -591,7 +774,11 @@ export function Guard({ allow }: { allow: Array<"APPLICANT" | "CASE_OFFICER" | "
   const session = useSession();
   if (session.loading) return <p>載入中…</p>;
   if (!session.user) return <p>請先<Link to="/login">登入</Link>。</p>;
-  if (!allow.includes(session.user.role as "APPLICANT")) return <p>你沒有此頁面的權限。</p>;
+  const role = session.user.role as UserRole;
+  if (!allow.includes(role as "APPLICANT" | "CASE_OFFICER" | "ADMIN")) {
+    // 切帳後常還停在舊區 URL；導回該角色工作區，避免 Shell 繼續打錯區 API。
+    return <Navigate to={homePathForRole(role)} replace />;
+  }
   return <Outlet />;
 }
 

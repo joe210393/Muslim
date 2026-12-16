@@ -14,12 +14,14 @@ export type FieldReview = z.infer<typeof fieldReviewSchema>;
 export const fieldReviewsSchema = z.array(fieldReviewSchema).max(80);
 
 const CONTACT_FIELDS = [
-  { key: "organizationName", label: "業者名稱" },
+  { key: "organizationName", label: "單位名稱（中文）" },
   { key: "taxId", label: "統一編號" },
-  { key: "contactName", label: "聯絡人" },
-  { key: "contactPhone", label: "電話" },
+  { key: "contactName", label: "負責人" },
+  { key: "contactPhone", label: "單位電話" },
   { key: "contactEmail", label: "Email" },
-  { key: "organizationAddress", label: "地址" },
+  { key: "organizationAddress", label: "單位地址（中文）" },
+  { key: "businessRegistrationName", label: "營業登記名稱" },
+  { key: "businessRegistrationAddress", label: "營業登記地址" },
 ] as const;
 
 const CERTIFICATE_NAME_EN = "certificateNameEn";

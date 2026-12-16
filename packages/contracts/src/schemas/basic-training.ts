@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { companyTrainingRequestStatusSchema, courseDeliverySchema } from "./common";
+import { companyTrainingRequestStatusSchema, courseDeliverySchema, trainingTrackSchema } from "./common";
 import { youtubeVideoId } from "../domain/platform-defaults";
+import { planWizardCardIdSchema } from "../domain/plan-selection-wizard";
 
 export const trainingPolicySchema = z.object({
   id: z.string().uuid(),
@@ -48,6 +49,8 @@ export const basicTrainingQuestionSchema = z.object({
   correctIndex: z.number().int().nonnegative().optional(),
   sortOrder: z.number().int(),
   isActive: z.boolean().optional(),
+  wizardCardId: z.string().nullable().optional(),
+  track: trainingTrackSchema.optional(),
 });
 
 export const basicTrainingModuleSchema = z.object({
@@ -91,6 +94,9 @@ export const basicQuestionWriteSchema = z.object({
   correctIndex: z.number().int().nonnegative(),
   sortOrder: z.number().int().nonnegative().optional(),
   isActive: z.boolean().default(true),
+  /** 一般課題庫：通識類／九大類。基礎課題庫可省略。 */
+  wizardCardId: planWizardCardIdSchema.optional().default("general"),
+  track: trainingTrackSchema.optional().default("BASIC"),
 });
 
 export const basicQuizSessionSchema = z.object({
@@ -129,6 +135,8 @@ export const basicQuestionBankReplaceSchema = z.object({
     prompt: z.string().trim().min(1).max(1000),
     options: z.array(z.string().trim().min(1).max(200)).min(2).max(8),
     correctIndex: z.number().int().nonnegative(),
+    wizardCardId: planWizardCardIdSchema.optional().default("general"),
+    track: trainingTrackSchema.optional().default("BASIC"),
   })).min(1).max(500),
 });
 

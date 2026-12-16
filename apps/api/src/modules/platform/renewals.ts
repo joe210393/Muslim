@@ -1,0 +1,426 @@
+import {
+  CONTRACT_RENEWAL_WINDOW_DAYS,
+  ErrorCodes,
+  UserRole,
+  computeRenewalDiff,
+  daysUntilDateOnly,
+  decideRenewalIntentSchema,
+  emptyRenewalSurveyAnswers,
+  nextRenewalRemindOn,
+  paymentApplicantSnapshotSchema,
+  renewalPriorDetailsSchema,
+  renewalSurveyAnswersSchema,
+  renewalSurveyDraftSchema,
+  saveRenewalSurveySchema,
+  type RenewalCaseItem,
+  type RenewalPriorDetails,
+} from "@mf/contracts";
+import { RenewalIntentStatus, RenewalSurveyStatus } from "@mf/db/enums";
+import { Prisma, prisma } from "@mf/db/server";
+import { ApiError } from "../../lib/errors";
+import type { SessionActor } from "../../middleware/auth";
+import { assertFeature } from "./access";
+import { getOperationSetting } from "./operation-settings";
+
+type PriorSnap = {
+  wizardCardId?: string;
+  planSummaryLabel?: string;
+  venueName?: string;
+  meals?: string[];
+  sizeLabel?: string;
+  productItems?: Array<{ zh: string; en: string }>;
+  organizationName?: string;
+  organizationNameEn?: string | null;
+  address?: string;
+  addressEn?: string | null;
+  contactPhone?: string;
+  taxId?: string | null;
+  contactName?: string;
+  businessRegistrationName?: string | null;
+  businessRegistrationAddress?: string | null;
+  companyScale?: string;
+  staff?: Record<string, unknown>;
+};
+
+function priorFromSnapshot(snap: PriorSnap | null | undefined, fallbackOrg?: {
+  organizationName: string;
+  organizationNameEn: string | null;
+  address: string | null;
+  addressEn: string | null;
+  contactPhone: string | null;
+  taxId: string | null;
+  contactName: string | null;
+  businessRegistrationName: string | null;
+  businessRegistrationAddress: string | null;
+  companyScale: string | null;
+  categoryStaff: unknown;
+}, categoryCode?: string | null): RenewalPriorDetails {
+  const staffMap = (fallbackOrg?.categoryStaff && typeof fallbackOrg.categoryStaff === "object")
+    ? (fallbackOrg.categoryStaff as Record<string, unknown>)
+    : {};
+  const staff = (snap?.staff as Record<string, unknown> | undefined)
+    ?? (categoryCode ? (staffMap[categoryCode] as Record<string, unknown> | undefined) : undefined)
+    ?? {};
+  const sizeParts = String(snap?.sizeLabel ?? "").split(/[／/]/);
+  return renewalPriorDetailsSchema.parse({
+    wizardCardId: snap?.wizardCardId ?? "",
+    planSummaryLabel: snap?.planSummaryLabel ?? "",
+    venue: snap?.venueName ?? "",
+    meals: snap?.meals ?? [],
+    size: sizeParts[0]?.trim() || "",
+    bf: "",
+    food: "",
+    products: snap?.productItems ?? [],
+    extras: {},
+    organizationName: snap?.organizationName ?? fallbackOrg?.organizationName ?? "",
+    organizationNameEn: snap?.organizationNameEn ?? fallbackOrg?.organizationNameEn ?? "",
+    address: snap?.address ?? fallbackOrg?.address ?? "",
+    addressEn: snap?.addressEn ?? fallbackOrg?.addressEn ?? "",
+    contactPhone: snap?.contactPhone ?? fallbackOrg?.contactPhone ?? "",
+    taxId: snap?.taxId ?? fallbackOrg?.taxId ?? null,
+    contactName: snap?.contactName ?? fallbackOrg?.contactName ?? "",
+    businessRegistrationName: snap?.businessRegistrationName ?? fallbackOrg?.businessRegistrationName ?? null,
+    businessRegistrationAddress: snap?.businessRegistrationAddress ?? fallbackOrg?.businessRegistrationAddress ?? null,
+    companyScale: snap?.companyScale ?? fallbackOrg?.companyScale ?? "",
+    staff,
+  });
+}
+
+function present(row: {
+  id: string;
+  organizationId: string;
+  certificationId: string | null;
+  contractId: string | null;
+  priorPaymentId: string | null;
+  certificateNo: string;
+  certificateIssuedOn: string;
+  certificateValidUntil: string;
+  planSummaryLabel: string;
+  priorDetails: unknown;
+  intentStatus: RenewalIntentStatus;
+  declineReason: string | null;
+  nextRemindOn: string | null;
+  surveyStatus: RenewalSurveyStatus;
+  surveyAnswers: unknown;
+  surveySubmittedAt: Date | null;
+  resultingPaymentId: string | null;
+  version: number;
+  updatedAt: Date;
+  organization?: { organizationName: string };
+}): RenewalCaseItem {
+  const draft = row.surveyAnswers == null
+    ? null
+    : renewalSurveyDraftSchema.catch(emptyRenewalSurveyAnswers()).parse(row.surveyAnswers);
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    organizationName: row.organization?.organizationName ?? "",
+    certificationId: row.certificationId,
+    contractId: row.contractId,
+    priorPaymentId: row.priorPaymentId,
+    certificateNo: row.certificateNo,
+    certificateIssuedOn: row.certificateIssuedOn,
+    certificateValidUntil: row.certificateValidUntil,
+    daysRemaining: daysUntilDateOnly(row.certificateValidUntil),
+    planSummaryLabel: row.planSummaryLabel,
+    priorDetails: renewalPriorDetailsSchema.catch(renewalPriorDetailsSchema.parse({})).parse(row.priorDetails),
+    intentStatus: row.intentStatus,
+    declineReason: row.declineReason,
+    nextRemindOn: row.nextRemindOn,
+    surveyStatus: row.surveyStatus,
+    surveyAnswers: draft,
+    surveySubmittedAt: row.surveySubmittedAt?.toISOString() ?? null,
+    resultingPaymentId: row.resultingPaymentId,
+    version: row.version,
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+async function reminderDays() {
+  const setting = await getOperationSetting();
+  return setting.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+}
+
+/** 依即將到期證書／已存在案件，同步並回傳業者續約清單。 */
+export async function listRenewalCases(actor: SessionActor): Promise<RenewalCaseItem[]> {
+  if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以查看續約");
+  }
+  const organizationId = actor.organizationId;
+  const windowDays = await reminderDays();
+  const org = await prisma.organization.findUnique({ where: { id: organizationId } });
+  if (!org) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者");
+
+  const certs = await prisma.certification.findMany({
+    where: { application: { organizationId } },
+    include: {
+      application: {
+        include: {
+          contracts: { where: { status: { in: ["SIGNED", "RENEWED", "NOT_RENEWED"] } }, orderBy: { updatedAt: "desc" }, take: 1 },
+        },
+      },
+    },
+    orderBy: { validUntilDate: "asc" },
+  });
+
+  const paidPayments = await prisma.paymentRecord.findMany({
+    where: { organizationId, status: "PAID", kind: "VERIFICATION" },
+    orderBy: { paidAt: "desc" },
+  });
+
+  for (const cert of certs) {
+    const remaining = daysUntilDateOnly(cert.validUntilDate);
+    const existing = await prisma.renewalCase.findUnique({ where: { certificationId: cert.id } });
+    if (!existing && remaining > windowDays) continue;
+    if (existing && (existing.intentStatus === "DECLINED" || existing.resultingPaymentId)) {
+      // 仍列出，讓業者看到狀態
+    } else if (!existing && remaining < 0) {
+      continue;
+    }
+
+    const app = cert.application;
+    const contract = app.contracts[0] ?? null;
+    const matchingPay = paidPayments.find((pay) => {
+      const snap = paymentApplicantSnapshotSchema.safeParse(pay.applicantSnapshot);
+      if (!snap.success) return pay.organizationId === organizationId;
+      return true;
+    }) ?? paidPayments[0] ?? null;
+    const snapParsed = matchingPay ? paymentApplicantSnapshotSchema.safeParse(matchingPay.applicantSnapshot) : null;
+    const snap = snapParsed?.success ? snapParsed.data : null;
+    const priorDetails = priorFromSnapshot(snap, org, snap?.categoryCode);
+    if (!priorDetails.planSummaryLabel && snap?.planSummaryLabel) {
+      priorDetails.planSummaryLabel = snap.planSummaryLabel;
+    }
+    if (!priorDetails.wizardCardId && snap?.wizardCardId) priorDetails.wizardCardId = snap.wizardCardId;
+
+    if (!existing) {
+      await prisma.renewalCase.create({
+        data: {
+          organizationId,
+          certificationId: cert.id,
+          contractId: contract?.id ?? null,
+          priorPaymentId: matchingPay?.id ?? null,
+          certificateNo: cert.certificateNo,
+          certificateIssuedOn: cert.issuedOnDate,
+          certificateValidUntil: cert.validUntilDate,
+          planSummaryLabel: priorDetails.planSummaryLabel || matchingPay?.planName || "",
+          priorDetails: priorDetails as unknown as Prisma.InputJsonValue,
+          intentStatus: "PENDING_REMIND",
+          surveyStatus: "NONE",
+        },
+      });
+    } else if (!existing.resultingPaymentId && existing.intentStatus !== "DECLINED") {
+      // 刷新效期／上期摘要（不覆寫問卷與意向）
+      await prisma.renewalCase.update({
+        where: { id: existing.id },
+        data: {
+          certificateValidUntil: cert.validUntilDate,
+          certificateIssuedOn: cert.issuedOnDate,
+          certificateNo: cert.certificateNo,
+          contractId: existing.contractId ?? contract?.id ?? null,
+          priorPaymentId: existing.priorPaymentId ?? matchingPay?.id ?? null,
+          planSummaryLabel: existing.planSummaryLabel || priorDetails.planSummaryLabel || matchingPay?.planName || "",
+        },
+      });
+    }
+  }
+
+  const rows = await prisma.renewalCase.findMany({
+    where: { organizationId },
+    include: { organization: { select: { organizationName: true } } },
+    orderBy: { certificateValidUntil: "asc" },
+  });
+  return rows.map((row) => present(row));
+}
+
+export async function getRenewalCase(actor: SessionActor, id: string): Promise<RenewalCaseItem> {
+  if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以查看續約");
+  }
+  const row = await prisma.renewalCase.findFirst({
+    where: { id, organizationId: actor.organizationId },
+    include: { organization: { select: { organizationName: true } } },
+  });
+  if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到續約案件");
+  return present(row);
+}
+
+export async function decideRenewalIntent(actor: SessionActor, id: string, input: unknown): Promise<RenewalCaseItem> {
+  if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以決定續約");
+  }
+  const parsed = decideRenewalIntentSchema.parse(input);
+  const row = await prisma.renewalCase.findFirst({
+    where: { id, organizationId: actor.organizationId },
+    include: { organization: { select: { organizationName: true } } },
+  });
+  if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到續約案件");
+  if (row.version !== parsed.expectedVersion) {
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新整理後再試");
+  }
+  if (row.resultingPaymentId) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此續約已送出選方案，不可再改意向");
+  }
+
+  let intentStatus: RenewalIntentStatus = row.intentStatus;
+  let declineReason: string | null = row.declineReason;
+  let nextRemindOn: string | null = row.nextRemindOn;
+  let surveyStatus = row.surveyStatus;
+
+  if (parsed.decision === "will_renew") {
+    intentStatus = "WILL_RENEW";
+    declineReason = null;
+    nextRemindOn = null;
+    if (surveyStatus === "NONE") surveyStatus = "DRAFT";
+  } else if (parsed.decision === "defer") {
+    intentStatus = "DEFERRED";
+    declineReason = null;
+    nextRemindOn = nextRenewalRemindOn(row.certificateValidUntil);
+  } else {
+    intentStatus = "DECLINED";
+    declineReason = parsed.declineReason ?? null;
+    nextRemindOn = null;
+    if (row.contractId) {
+      await prisma.contractRecord.updateMany({
+        where: { id: row.contractId, organizationId: actor.organizationId, status: "SIGNED" },
+        data: { status: "NOT_RENEWED" },
+      });
+    }
+  }
+
+  const updated = await prisma.renewalCase.update({
+    where: { id: row.id },
+    data: {
+      intentStatus,
+      declineReason,
+      nextRemindOn,
+      surveyStatus,
+      version: { increment: 1 },
+    },
+    include: { organization: { select: { organizationName: true } } },
+  });
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "RENEWAL_INTENT",
+      entityType: "RenewalCase",
+      entityId: row.id,
+      requestId: crypto.randomUUID(),
+      safeChanges: { decision: parsed.decision, intentStatus, nextRemindOn, declineReason },
+    },
+  });
+  return present(updated);
+}
+
+export async function saveRenewalSurvey(actor: SessionActor, id: string, input: unknown): Promise<RenewalCaseItem> {
+  if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以填寫成效問卷");
+  }
+  const parsed = saveRenewalSurveySchema.parse(input);
+  const row = await prisma.renewalCase.findFirst({
+    where: { id, organizationId: actor.organizationId },
+    include: { organization: { select: { organizationName: true } } },
+  });
+  if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到續約案件");
+  if (row.version !== parsed.expectedVersion) {
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新整理後再試");
+  }
+  if (row.intentStatus !== "WILL_RENEW") {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請先選擇要續約");
+  }
+  if (row.resultingPaymentId) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此續約已送出選方案");
+  }
+
+  let surveyAnswers = renewalSurveyDraftSchema.parse(parsed.answers);
+  let surveyStatus: RenewalSurveyStatus = "DRAFT";
+  let surveySubmittedAt: Date | null = row.surveySubmittedAt;
+
+  if (parsed.submit) {
+    surveyAnswers = renewalSurveyAnswersSchema.parse(parsed.answers);
+    surveyStatus = "SUBMITTED";
+    surveySubmittedAt = new Date();
+  }
+
+  const updated = await prisma.renewalCase.update({
+    where: { id: row.id },
+    data: {
+      surveyAnswers: surveyAnswers as unknown as Prisma.InputJsonValue,
+      surveyStatus,
+      surveySubmittedAt,
+      version: { increment: 1 },
+    },
+    include: { organization: { select: { organizationName: true, taxId: true } } },
+  });
+
+  if (parsed.submit && surveySubmittedAt) {
+    const { upsertRenewalSurveyResponse } = await import("./surveys");
+    await upsertRenewalSurveyResponse({
+      actorId: actor.id,
+      renewalCaseId: updated.id,
+      organizationId: updated.organizationId,
+      organizationName: updated.organization.organizationName,
+      taxId: updated.organization.taxId,
+      certificateNo: updated.certificateNo,
+      certificateValidUntil: updated.certificateValidUntil,
+      answers: surveyAnswers as unknown as Record<string, unknown>,
+      submittedAt: surveySubmittedAt,
+    });
+  }
+
+  return present(updated);
+}
+
+/** 承辦／管理員讀取續約案問卷（依付款快照 renewalCaseId 或組織＋證號）。 */
+export async function adminRenewalSurvey(actor: SessionActor, renewalCaseId: string) {
+  if (actor.role !== UserRole.ADMIN && actor.role !== UserRole.CASE_OFFICER) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有權限查看成效問卷");
+  }
+  const row = await prisma.renewalCase.findUnique({
+    where: { id: renewalCaseId },
+    include: { organization: { select: { organizationName: true } } },
+  });
+  if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到續約案件");
+  return present(row);
+}
+
+/** 後台續約提醒計數／案件表：列出全部續約案（已開始者不應再掛提醒）。 */
+export async function listAdminRenewalCases(actor: SessionActor): Promise<RenewalCaseItem[]> {
+  await assertFeature(actor, "contracts.issue");
+  const rows = await prisma.renewalCase.findMany({
+    include: { organization: { select: { organizationName: true } } },
+    orderBy: { certificateValidUntil: "asc" },
+  });
+  return rows.map((row) => present(row));
+}
+
+export function renewalDiffForSubmit(prior: RenewalPriorDetails, cardId: string, details: {
+  venue?: string;
+  meals?: string[];
+  size?: string;
+  bf?: string;
+  food?: string;
+  products?: Array<{ zh: string; en: string }>;
+}, cardName?: string) {
+  const lines = computeRenewalDiff({
+    priorCardId: prior.wizardCardId || "",
+    priorDetails: {
+      venue: prior.venue,
+      meals: prior.meals,
+      size: prior.size,
+      bf: prior.bf,
+      food: prior.food,
+      products: prior.products,
+    },
+    priorCardName: prior.planSummaryLabel || prior.wizardCardId,
+    nextCardId: cardId,
+    nextDetails: details,
+    nextCardName: cardName,
+  });
+  const planChanged = lines.some((line) => line.isPlanChange);
+  return {
+    summary: lines.map((line) => `${line.label}:${line.detail}`),
+    renewalUnchanged: !planChanged,
+    renewalDiscountEligible: !planChanged,
+  };
+}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { formatTaipei } from "../lib/format";
-import type { Course } from "@mf/contracts";
+import { courseOccupancyLabel, type Course } from "@mf/contracts";
 
 const COLORS = ["#0e6b3a", "#08351e", "#2f7d6d", "#b8893a", "#6b4c9a", "#9a4d55"];
 
@@ -22,11 +22,13 @@ function daysInMonth(year: number, month: number) {
 function registrationLabel(course: Course) {
   if (course.status === "CANCELLED") return "已取消，不能報名";
   if (course.status === "COMPLETED") return "課程已結束";
-  if (course.remainingSeats <= 0) return "已額滿";
+  if (course.remainingSeats === 0) return "已額滿";
   const now = Date.now();
   if (now < Date.parse(course.registrationOpensAt)) return "尚未開放報名";
   if (now > Date.parse(course.registrationClosesAt)) return "報名已截止";
-  return `開放報名，剩餘 ${course.remainingSeats} 名`;
+  return course.remainingSeats < 0
+    ? `開放報名 · ${courseOccupancyLabel(course)}`
+    : `開放報名，剩餘 ${course.remainingSeats} · ${course.enrollmentCount} 家廠商 · ${course.nomineeCount} 位學員`;
 }
 
 function shiftMonth(year: number, month: number, delta: number) {

@@ -32,7 +32,8 @@ export const rolePermissions = {
     manageOwnOrganization: false,
     createDraft: false,
     reviewCases: true,
-    finalDecision: false,
+    /** 實際核定／發證仍依 applications.decide 功能鍵；管理員另可覆寫。 */
+    finalDecision: true,
     assignCases: false,
     manageCourses: true,
     recordAttendance: true,
@@ -58,13 +59,18 @@ export const rolePermissions = {
 
 export function canViewApplication(actor: Actor, application: ApplicationAccess): boolean {
   if (!actor.isActive) return false;
+  // 管理員：不必被派案，隨時可看／改任一案。
   if (actor.role === UserRole.ADMIN) return true;
   if (actor.role === UserRole.APPLICANT) {
     return actor.organizationId !== null && actor.organizationId === application.organizationId;
   }
-  if (application.assignedToId === actor.id) return true;
-  if (application.siteReviewerId === actor.id) return true;
-  return application.assignedToId === null && application.status !== ApplicationStatus.DRAFT;
+  // 承辦：只有派給自己、指定複審給自己，或尚未派案的非草稿可看；動作另限受派者。
+  if (actor.role === UserRole.CASE_OFFICER) {
+    if (application.assignedToId === actor.id) return true;
+    if (application.siteReviewerId === actor.id) return true;
+    return application.assignedToId === null && application.status !== ApplicationStatus.DRAFT;
+  }
+  return false;
 }
 
 export function canEditApplicationContent(actor: Actor, application: ApplicationAccess): boolean {

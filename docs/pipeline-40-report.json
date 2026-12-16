@@ -1,0 +1,536 @@
+{
+  "createdAt": "2026-11-30T23:44:15.823Z",
+  "total": 40,
+  "scenarios": [
+    [
+      "只註冊",
+      4
+    ],
+    [
+      "未付款",
+      5
+    ],
+    [
+      "未核付款",
+      5
+    ],
+    [
+      "未核合約",
+      4
+    ],
+    [
+      "已簽約基礎課未完成",
+      3
+    ],
+    [
+      "未申請草稿",
+      3
+    ],
+    [
+      "未核申請",
+      4
+    ],
+    [
+      "未核補件",
+      3
+    ],
+    [
+      "未核複審",
+      3
+    ],
+    [
+      "未核證書",
+      2
+    ],
+    [
+      "核發證書",
+      2
+    ],
+    [
+      "續約提醒",
+      2
+    ]
+  ],
+  "rows": [
+    {
+      "no": 1,
+      "email": "vendor001@example.test",
+      "organizationName": "星河星河穆斯林友善餐廳示範店",
+      "taxId": "87000001",
+      "scenario": "只註冊",
+      "paymentStatus": "",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 2,
+      "email": "vendor002@example.test",
+      "organizationName": "月灣山風穆斯林友善產品示範店",
+      "taxId": "87000002",
+      "scenario": "只註冊",
+      "paymentStatus": "",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 3,
+      "email": "vendor003@example.test",
+      "organizationName": "青禾石階穆斯林友善旅宿示範店",
+      "taxId": "87000003",
+      "scenario": "只註冊",
+      "paymentStatus": "",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 4,
+      "email": "vendor004@example.test",
+      "organizationName": "山風野溪穆斯林友善商店示範店",
+      "taxId": "87000004",
+      "scenario": "只註冊",
+      "paymentStatus": "",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 5,
+      "email": "vendor005@example.test",
+      "organizationName": "海鹽星河穆斯林友善旅行社示範店",
+      "taxId": "87000005",
+      "scenario": "未付款",
+      "paymentStatus": "PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 6,
+      "email": "vendor006@example.test",
+      "organizationName": "木棉山風穆斯林友善環境示範店",
+      "taxId": "87000006",
+      "scenario": "未付款",
+      "paymentStatus": "PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 7,
+      "email": "vendor007@example.test",
+      "organizationName": "石階石階穆斯林友善體驗活動示範店",
+      "taxId": "87000007",
+      "scenario": "未付款",
+      "paymentStatus": "PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 8,
+      "email": "vendor008@example.test",
+      "organizationName": "竹影野溪穆斯林友善餐廳示範店",
+      "taxId": "87000008",
+      "scenario": "未付款",
+      "paymentStatus": "PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 9,
+      "email": "vendor009@example.test",
+      "organizationName": "晴川星河穆斯林友善產品示範店",
+      "taxId": "87000009",
+      "scenario": "未付款",
+      "paymentStatus": "PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 10,
+      "email": "vendor010@example.test",
+      "organizationName": "野溪山風穆斯林友善旅宿示範店",
+      "taxId": "87000010",
+      "scenario": "未核付款",
+      "paymentStatus": "PAID_PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 11,
+      "email": "vendor011@example.test",
+      "organizationName": "松子石階穆斯林友善商店示範店",
+      "taxId": "87000011",
+      "scenario": "未核付款",
+      "paymentStatus": "PAID_PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 12,
+      "email": "vendor012@example.test",
+      "organizationName": "潮聲野溪穆斯林友善旅行社示範店",
+      "taxId": "87000012",
+      "scenario": "未核付款",
+      "paymentStatus": "PAID_PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 13,
+      "email": "vendor013@example.test",
+      "organizationName": "星河星河穆斯林友善環境示範店",
+      "taxId": "87000013",
+      "scenario": "未核付款",
+      "paymentStatus": "PAID_PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 14,
+      "email": "vendor014@example.test",
+      "organizationName": "月灣山風穆斯林友善體驗活動示範店",
+      "taxId": "87000014",
+      "scenario": "未核付款",
+      "paymentStatus": "PAID_PENDING",
+      "contractStatus": "",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 15,
+      "email": "vendor015@example.test",
+      "organizationName": "青禾石階穆斯林友善餐廳示範店",
+      "taxId": "87000015",
+      "scenario": "未核合約",
+      "paymentStatus": "PAID",
+      "contractStatus": "ISSUED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 16,
+      "email": "vendor016@example.test",
+      "organizationName": "山風野溪穆斯林友善產品示範店",
+      "taxId": "87000016",
+      "scenario": "未核合約",
+      "paymentStatus": "PAID",
+      "contractStatus": "ISSUED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 17,
+      "email": "vendor017@example.test",
+      "organizationName": "海鹽星河穆斯林友善旅宿示範店",
+      "taxId": "87000017",
+      "scenario": "未核合約",
+      "paymentStatus": "PAID",
+      "contractStatus": "ISSUED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 18,
+      "email": "vendor018@example.test",
+      "organizationName": "木棉山風穆斯林友善商店示範店",
+      "taxId": "87000018",
+      "scenario": "未核合約",
+      "paymentStatus": "PAID",
+      "contractStatus": "ISSUED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 19,
+      "email": "vendor019@example.test",
+      "organizationName": "石階石階穆斯林友善旅行社示範店",
+      "taxId": "87000019",
+      "scenario": "已簽約基礎課未完成",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 20,
+      "email": "vendor020@example.test",
+      "organizationName": "竹影野溪穆斯林友善環境示範店",
+      "taxId": "87000020",
+      "scenario": "已簽約基礎課未完成",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 21,
+      "email": "vendor021@example.test",
+      "organizationName": "晴川星河穆斯林友善體驗活動示範店",
+      "taxId": "87000021",
+      "scenario": "已簽約基礎課未完成",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "",
+      "applicationStatus": "",
+      "certificateNo": ""
+    },
+    {
+      "no": 22,
+      "email": "vendor022@example.test",
+      "organizationName": "野溪山風穆斯林友善餐廳示範店",
+      "taxId": "87000022",
+      "scenario": "未申請草稿",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00001",
+      "applicationStatus": "DRAFT",
+      "certificateNo": ""
+    },
+    {
+      "no": 23,
+      "email": "vendor023@example.test",
+      "organizationName": "松子石階穆斯林友善產品示範店",
+      "taxId": "87000023",
+      "scenario": "未申請草稿",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00002",
+      "applicationStatus": "DRAFT",
+      "certificateNo": ""
+    },
+    {
+      "no": 24,
+      "email": "vendor024@example.test",
+      "organizationName": "潮聲野溪穆斯林友善旅宿示範店",
+      "taxId": "87000024",
+      "scenario": "未申請草稿",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00003",
+      "applicationStatus": "DRAFT",
+      "certificateNo": ""
+    },
+    {
+      "no": 25,
+      "email": "vendor025@example.test",
+      "organizationName": "星河星河穆斯林友善商店示範店",
+      "taxId": "87000025",
+      "scenario": "未核申請",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00004",
+      "applicationStatus": "SUBMITTED",
+      "certificateNo": ""
+    },
+    {
+      "no": 26,
+      "email": "vendor026@example.test",
+      "organizationName": "月灣山風穆斯林友善旅行社示範店",
+      "taxId": "87000026",
+      "scenario": "未核申請",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00005",
+      "applicationStatus": "INITIAL_REVIEW",
+      "certificateNo": ""
+    },
+    {
+      "no": 27,
+      "email": "vendor027@example.test",
+      "organizationName": "青禾石階穆斯林友善環境示範店",
+      "taxId": "87000027",
+      "scenario": "未核申請",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00006",
+      "applicationStatus": "SUBMITTED",
+      "certificateNo": ""
+    },
+    {
+      "no": 28,
+      "email": "vendor028@example.test",
+      "organizationName": "山風野溪穆斯林友善體驗活動示範店",
+      "taxId": "87000028",
+      "scenario": "未核申請",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00007",
+      "applicationStatus": "INITIAL_REVIEW",
+      "certificateNo": ""
+    },
+    {
+      "no": 29,
+      "email": "vendor029@example.test",
+      "organizationName": "海鹽星河穆斯林友善餐廳示範店",
+      "taxId": "87000029",
+      "scenario": "未核補件",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00008",
+      "applicationStatus": "NEED_SUPPLEMENT",
+      "certificateNo": ""
+    },
+    {
+      "no": 30,
+      "email": "vendor030@example.test",
+      "organizationName": "木棉山風穆斯林友善產品示範店",
+      "taxId": "87000030",
+      "scenario": "未核補件",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00009",
+      "applicationStatus": "NEED_SUPPLEMENT",
+      "certificateNo": ""
+    },
+    {
+      "no": 31,
+      "email": "vendor031@example.test",
+      "organizationName": "石階石階穆斯林友善旅宿示範店",
+      "taxId": "87000031",
+      "scenario": "未核補件",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00010",
+      "applicationStatus": "NEED_SUPPLEMENT",
+      "certificateNo": ""
+    },
+    {
+      "no": 32,
+      "email": "vendor032@example.test",
+      "organizationName": "竹影野溪穆斯林友善商店示範店",
+      "taxId": "87000032",
+      "scenario": "未核複審",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00011",
+      "applicationStatus": "SECOND_REVIEW",
+      "certificateNo": ""
+    },
+    {
+      "no": 33,
+      "email": "vendor033@example.test",
+      "organizationName": "晴川星河穆斯林友善旅行社示範店",
+      "taxId": "87000033",
+      "scenario": "未核複審",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00012",
+      "applicationStatus": "SECOND_REVIEW",
+      "certificateNo": ""
+    },
+    {
+      "no": 34,
+      "email": "vendor034@example.test",
+      "organizationName": "野溪山風穆斯林友善環境示範店",
+      "taxId": "87000034",
+      "scenario": "未核複審",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00013",
+      "applicationStatus": "SECOND_REVIEW",
+      "certificateNo": ""
+    },
+    {
+      "no": 35,
+      "email": "vendor035@example.test",
+      "organizationName": "松子石階穆斯林友善體驗活動示範店",
+      "taxId": "87000035",
+      "scenario": "未核證書",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00014",
+      "applicationStatus": "APPROVED",
+      "certificateNo": ""
+    },
+    {
+      "no": 36,
+      "email": "vendor036@example.test",
+      "organizationName": "潮聲野溪穆斯林友善餐廳示範店",
+      "taxId": "87000036",
+      "scenario": "未核證書",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00015",
+      "applicationStatus": "APPROVED",
+      "certificateNo": ""
+    },
+    {
+      "no": 37,
+      "email": "vendor037@example.test",
+      "organizationName": "星河星河穆斯林友善產品示範店",
+      "taxId": "87000037",
+      "scenario": "核發證書",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00016",
+      "applicationStatus": "APPROVED",
+      "certificateNo": "MF-CERT-037"
+    },
+    {
+      "no": 38,
+      "email": "vendor038@example.test",
+      "organizationName": "月灣山風穆斯林友善旅宿示範店",
+      "taxId": "87000038",
+      "scenario": "核發證書",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00017",
+      "applicationStatus": "APPROVED",
+      "certificateNo": "MF-CERT-038"
+    },
+    {
+      "no": 39,
+      "email": "vendor039@example.test",
+      "organizationName": "青禾石階穆斯林友善商店示範店",
+      "taxId": "87000039",
+      "scenario": "續約提醒",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00018",
+      "applicationStatus": "APPROVED",
+      "certificateNo": "MF-CERT-039"
+    },
+    {
+      "no": 40,
+      "email": "vendor040@example.test",
+      "organizationName": "山風野溪穆斯林友善旅行社示範店",
+      "taxId": "87000040",
+      "scenario": "續約提醒",
+      "paymentStatus": "PAID",
+      "contractStatus": "SIGNED",
+      "applicationNo": "MF-2026-00019",
+      "applicationStatus": "APPROVED",
+      "certificateNo": "MF-CERT-040"
+    }
+  ]
+}

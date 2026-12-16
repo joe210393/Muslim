@@ -103,16 +103,24 @@ function fillForm(definition: CategoryDefinition, index: number) {
   for (const [left, right] of VERIFICATION_EXCLUSIVE) {
     if (data[left] === true && data[right] === true) data[right] = false;
   }
+  if (definition.fields.some((field) => field.key === "productNameZh1")) {
+    data.productCount1 = true;
+    data.productNameZh1 = `示範產品 ${index + 1}`;
+    data.productNameEn1 = `Demo Product ${index + 1}`;
+  }
   return data;
 }
 
 function contractChecks(code: string) {
   return {
-    checkHalalKitchen: code === "CAT_02",
+    checkHalalKitchen: false,
     checkHalalRestaurant: false,
     checkMuslimFriendlyRestaurant: code === "CAT_01",
-    checkMealService: code === "CAT_01",
-    checkDrinksSnacks: false,
+    checkMealBreakfast: code === "CAT_01",
+    checkMealLunch: code === "CAT_01",
+    checkMealDinner: false,
+    checkMealDrink: false,
+    checkMealSnack: false,
     checkFullHalalKitchen: false,
     checkPartialKitchen: false,
     checkRestaurantRestroom: false,
@@ -120,6 +128,15 @@ function contractChecks(code: string) {
     lodgingWithoutBreakfast: false,
     itemBreakfast: code === "CAT_03",
     itemGuestRoom: code === "CAT_03",
+    productFood: code === "CAT_02",
+    productNonFood: false,
+    productCount1: code === "CAT_02",
+    productCount2: false,
+    productCount3: false,
+    productCount4: false,
+    productCount5: false,
+    productCount6: false,
+    productCount7: false,
     checkExperience: code === "CAT_05" || code === "CAT_07",
     checkExperienceWithFood: code === "CAT_07",
     checkExperienceWithoutFood: false,
@@ -142,6 +159,7 @@ async function wipe(keepIds: string[]) {
     prisma.contractRecord.deleteMany(),
     prisma.paymentRecord.deleteMany(),
     prisma.application.deleteMany(),
+    prisma.organizationDocument.deleteMany(),
     prisma.course.deleteMany(),
     prisma.importBatch.deleteMany(),
     prisma.savedReport.deleteMany(),
@@ -158,6 +176,7 @@ async function wipe(keepIds: string[]) {
       AND NOT EXISTS (SELECT 1 FROM contract_seal_settings c WHERE c.company_seal_file_id = f.id OR c.person_seal_file_id = f.id)
       AND NOT EXISTS (SELECT 1 FROM service_plan_images p WHERE p.file_id = f.id)
       AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.video_file_id = f.id OR c.image_file_id = f.id)
+      AND NOT EXISTS (SELECT 1 FROM organization_documents d WHERE d.file_id = f.id)
   `);
   await prisma.fileObject.updateMany({ where: { uploadedById: { notIn: keepIds } }, data: { uploadedById: keepIds[0] } });
   await prisma.user.deleteMany({ where: { id: { notIn: keepIds } } });
@@ -176,14 +195,9 @@ async function watchModule(user: SessionActor, moduleId: string, seconds: number
 }
 
 async function passBasic(user: SessionActor, moduleIds: string[]) {
+  // 驗證須知：看完必做影片即通過，不需考試
   for (const moduleId of moduleIds) await watchModule(user, moduleId, 60);
-  const quiz = await basic.startQuiz(user);
-  const bank = await prisma.basicTrainingQuestion.findMany({ where: { isActive: true } });
-  const answers = quiz.questions.map((question) => ({
-    questionId: question.id,
-    selectedIndex: bank.find((item) => item.id === question.id)?.correctIndex ?? 0,
-  }));
-  await basic.submitQuiz(user, { attemptId: quiz.attemptId, answers });
+  await basic.basicStatus(user);
 }
 
 async function uploadReceipt(applicant: SessionActor, storage: ReturnType<typeof createStorage>, paymentId: string, label: string) {
@@ -353,7 +367,29 @@ async function main() {
     if (needsApplication) {
       const definition = parseCategoryDefinition(category.versions[0]!.definition);
       const formData = fillForm(definition, index);
-      const draft = await applications.createDraft(applicant, category.id);
+      const draft = await applications.createDraft(applicant, category.id, {
+  companyScale: "中型（示範）",
+  supervisorName: "監督示範",
+  supervisorTitle: "驗證監督主管",
+  supervisorPhone: "0912000001",
+  supervisorEmail: "supervisor@example.test",
+  liaisonName: "窗口示範",
+  liaisonTitle: "驗證業務窗口",
+  liaisonPhone: "0912000002",
+  liaisonEmail: "liaison@example.test",
+  managerName: "餐廳主管示範",
+  managerTitle: "餐廳主管",
+  managerPhone: "0912000003",
+  managerEmail: "manager@example.test",
+  chefName: "廚師示範",
+  chefTitle: "主廚",
+  chefPhone: "0912000004",
+  chefEmail: "chef@example.test",
+  roomManagerName: "客房主管示範",
+  roomManagerTitle: "客房主管",
+  roomManagerPhone: "0912000005",
+  roomManagerEmail: "room@example.test",
+});
       const siteName = `${brand}場域`;
       const saved = await applications.updateDraft(applicant, draft.id, {
         expectedVersion: draft.version,
@@ -363,6 +399,8 @@ async function main() {
         contactPhone: phone,
         contactEmail: email,
         organizationAddress: address,
+        businessRegistrationName: `${organizationName}營業登記`,
+        businessRegistrationAddress: address,
         siteName,
         siteAddress: address,
         applicationDescription: `${organizationName}申請${category.name}。第 ${index + 1} 家示範說明，地址在${address}。`,
@@ -392,6 +430,8 @@ async function main() {
           contactPhone: phone,
           contactEmail: email,
           organizationAddress: address,
+          businessRegistrationName: `${organizationName}營業登記`,
+          businessRegistrationAddress: address,
           siteName,
           siteAddress: address,
           applicationDescription: "check",

@@ -6,33 +6,43 @@ export function AttachmentImages({ files }: { files: Array<{ fileId: string; mim
   const [urls, setUrls] = useState<Record<string, string>>({});
   const imageKey = files.filter((file) => file.mimeType.startsWith("image/")).map((file) => file.fileId).join("|");
   useEffect(() => {
-    let stop = false;
-    const created: string[] = [];
+    let cancelled = false;
+    const created = new Map<string, string>();
     const images = files.filter((file) => file.mimeType.startsWith("image/"));
+    setUrls((current) => {
+      const keep = Object.fromEntries(Object.entries(current).filter(([id]) => images.some((file) => file.fileId === id)));
+      return keep;
+    });
     void (async () => {
       for (const file of images) {
         try {
           const downloaded = await services.download(file.fileId);
-          if (stop || !downloaded.blob.type.startsWith("image/")) continue;
+          if (cancelled || !downloaded.blob.type.startsWith("image/")) continue;
           const url = URL.createObjectURL(downloaded.blob);
-          if (stop) {
+          if (cancelled) {
             URL.revokeObjectURL(url);
             return;
           }
-          created.push(url);
+          const previous = created.get(file.fileId);
+          created.set(file.fileId, url);
           setUrls((current) => ({ ...current, [file.fileId]: url }));
+          // 延後釋放舊網址，避免 <img> 還在用時就 ERR_FILE_NOT_FOUND。
+          if (previous) window.setTimeout(() => URL.revokeObjectURL(previous), 0);
         } catch {
           // 下載失敗時保留檔名，不擋其他照片。
         }
       }
     })();
     return () => {
-      stop = true;
-      for (const url of created) URL.revokeObjectURL(url);
+      cancelled = true;
+      const toRevoke = [...created.values()];
+      window.setTimeout(() => {
+        for (const url of toRevoke) URL.revokeObjectURL(url);
+      }, 0);
     };
-    // 只在照片檔案編號改變時重新下載。
+    // 只在照片檔案編號改變時重新下載；services 來自 Context，身分穩定。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [imageKey, services]);
+  }, [imageKey]);
   const images = files.filter((file) => file.mimeType.startsWith("image/"));
   if (!images.length) return null;
   return (

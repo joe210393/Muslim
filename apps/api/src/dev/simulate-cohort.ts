@@ -118,16 +118,24 @@ function fillForm(definition: CategoryDefinition, index: number) {
   for (const [left, right] of VERIFICATION_EXCLUSIVE) {
     if (data[left] === true && data[right] === true) data[right] = false;
   }
+  if (definition.fields.some((field) => field.key === "productNameZh1")) {
+    data.productCount1 = true;
+    data.productNameZh1 = `示範產品 ${index + 1}`;
+    data.productNameEn1 = `Demo Product ${index + 1}`;
+  }
   return data;
 }
 
 function contractChecks(code: string) {
   return {
-    checkHalalKitchen: code === "CAT_02",
+    checkHalalKitchen: false,
     checkHalalRestaurant: false,
     checkMuslimFriendlyRestaurant: code === "CAT_01",
-    checkMealService: code === "CAT_01",
-    checkDrinksSnacks: false,
+    checkMealBreakfast: code === "CAT_01",
+    checkMealLunch: code === "CAT_01",
+    checkMealDinner: false,
+    checkMealDrink: false,
+    checkMealSnack: false,
     checkFullHalalKitchen: false,
     checkPartialKitchen: false,
     checkRestaurantRestroom: false,
@@ -135,6 +143,15 @@ function contractChecks(code: string) {
     lodgingWithoutBreakfast: false,
     itemBreakfast: code === "CAT_03",
     itemGuestRoom: code === "CAT_03",
+    productFood: code === "CAT_02",
+    productNonFood: false,
+    productCount1: code === "CAT_02",
+    productCount2: false,
+    productCount3: false,
+    productCount4: false,
+    productCount5: false,
+    productCount6: false,
+    productCount7: false,
     checkExperience: code === "CAT_05" || code === "CAT_07",
     checkExperienceWithFood: code === "CAT_07",
     checkExperienceWithoutFood: false,
@@ -188,14 +205,9 @@ async function watchModule(user: SessionActor, moduleId: string, seconds: number
 }
 
 async function passBasic(user: SessionActor, moduleIds: string[]) {
+  // 驗證須知：看完必做影片即通過，不需考試
   for (const moduleId of moduleIds) await watchModule(user, moduleId, 60);
-  const quiz = await basic.startQuiz(user);
-  const bank = await prisma.basicTrainingQuestion.findMany({ where: { isActive: true } });
-  const answers = quiz.questions.map((question) => ({
-    questionId: question.id,
-    selectedIndex: bank.find((item) => item.id === question.id)?.correctIndex ?? 0,
-  }));
-  await basic.submitQuiz(user, { attemptId: quiz.attemptId, answers });
+  await basic.basicStatus(user);
 }
 
 async function main() {
@@ -245,6 +257,7 @@ async function main() {
       title,
       description: `管理員建立的第 ${index + 1} 門課。教材仍是示範，正式教材待甲方提供。`,
       delivery: online ? "ONLINE" : "OFFLINE",
+      track: index % 5 === 0 ? "ADVANCED" : "BASIC",
       youtubeUrl: online ? YOUTUBE : "",
       location: online ? "" : `${CITIES[index % CITIES.length]}示範訓練教室 ${index + 1}`,
       startsAt: starts,
@@ -264,6 +277,7 @@ async function main() {
         title,
         description: created.description,
         delivery: online ? "ONLINE" : "OFFLINE",
+        track: created.track,
         youtubeUrl: online ? YOUTUBE : "",
         location: online ? "" : `${CITIES[index % CITIES.length]}示範訓練教室 ${index + 1}`,
         startsAt: starts,
@@ -385,7 +399,29 @@ async function main() {
     if (needsApplication) {
       const definition = parseCategoryDefinition(category.versions[0]!.definition);
       const formData = fillForm(definition, index);
-      const draft = await applications.createDraft(applicant, category.id);
+      const draft = await applications.createDraft(applicant, category.id, {
+  companyScale: "中型（示範）",
+  supervisorName: "監督示範",
+  supervisorTitle: "驗證監督主管",
+  supervisorPhone: "0912000001",
+  supervisorEmail: "supervisor@example.test",
+  liaisonName: "窗口示範",
+  liaisonTitle: "驗證業務窗口",
+  liaisonPhone: "0912000002",
+  liaisonEmail: "liaison@example.test",
+  managerName: "餐廳主管示範",
+  managerTitle: "餐廳主管",
+  managerPhone: "0912000003",
+  managerEmail: "manager@example.test",
+  chefName: "廚師示範",
+  chefTitle: "主廚",
+  chefPhone: "0912000004",
+  chefEmail: "chef@example.test",
+  roomManagerName: "客房主管示範",
+  roomManagerTitle: "客房主管",
+  roomManagerPhone: "0912000005",
+  roomManagerEmail: "room@example.test",
+});
       const siteName = `${brand}場域`;
       const saved = await applications.updateDraft(applicant, draft.id, {
         expectedVersion: draft.version,
@@ -395,6 +431,8 @@ async function main() {
         contactPhone: phone,
         contactEmail: email,
         organizationAddress: address,
+        businessRegistrationName: `${organizationName}營業登記`,
+        businessRegistrationAddress: address,
         siteName,
         siteAddress: address,
         applicationDescription: `${organizationName}申請${category.name}。這是第 ${index + 1} 家的獨立說明，地址在${address}。`,
@@ -416,6 +454,7 @@ async function main() {
         }
         const issues = validateSubmit({
           organizationName, taxId, contactName: displayName, contactPhone: phone, contactEmail: email, organizationAddress: address,
+          businessRegistrationName: `${organizationName}營業登記`, businessRegistrationAddress: address,
           siteName, siteAddress: address, applicationDescription: "check", declarationAccepted: true, formData,
         }, definition, definition.attachmentRequirements.filter((item) => attachmentIsRequired(item, formData)).map((item) => item.key));
         if (issues.length) throw new Error(`${email} 送件前仍缺 ${issues.map((item) => item.message).join("、")}`);

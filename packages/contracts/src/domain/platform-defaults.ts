@@ -2,26 +2,86 @@ import { ContentSlot, EditorialKind, UserRole } from "@mf/db/enums";
 import { categoryIntroEditorialSeeds } from "./verification-categories";
 
 export const PLATFORM_FEATURES = [
-  { key: "cms.edit", label: "編輯首頁內容" },
-  { key: "contracts.issue", label: "發出與修改合約" },
-  { key: "contracts.sign", label: "合約下載與上傳" },
-  { key: "applications.create", label: "建立驗證申請" },
-  { key: "applications.review", label: "審查案件" },
-  { key: "applications.decide", label: "派案與核定" },
-  { key: "training.manage", label: "管理教育訓練" },
-  { key: "users.manage", label: "管理帳號與權限" },
-  { key: "reports.export", label: "匯出報表" },
-  { key: "audit.view", label: "查看操作紀錄" },
-  { key: "payments.manage", label: "管理方案與付款" },
-  { key: "integrations.edit", label: "調整串接設定" },
+  { key: "applications.initial_review", label: "初審", description: "未核申請、初審補件：開始初審、初審通過／補件；送件自動派給有此權限的承辦" },
+  { key: "applications.site_review", label: "複審", description: "未核複審、現場核對：複審通過／補件、現場結果；初審通過後自動派給有此權限的承辦" },
+  /** 舊鍵：已拆成初審／複審；保留相容，不在權限管理勾選。有開通者啟動時會補齊兩項新權限。 */
+  { key: "applications.review", label: "審查申請（已拆分）", description: "已拆成「初審」「複審」，請改勾兩項新權限" },
+  { key: "applications.decide", label: "核定與發證", description: "流程中的核定／退件與核發證書（承辦執行）；管理員可支援覆寫，不是流程必要角色" },
+  { key: "payments.quote", label: "未核案件報價", description: "未核案件：核准報價、產生匯款單；不含會計核帳" },
+  { key: "payments.reconcile", label: "未核付款核帳", description: "未核付款：會計核帳、退回單據；不含報價核准" },
+  { key: "payments.manage", label: "方案與收款設定", description: "方案價目、驗證類別欄位、收款帳戶與繳費期限" },
+  { key: "contracts.issue", label: "確認合約與合約管理", description: "確認合約內容、合約範本、未核合約與續約提醒" },
+  { key: "training.manage", label: "教育訓練管理", description: "驗證須知、課程、測驗邀請、訓練方案與專班審核" },
+  { key: "cms.edit", label: "一頁式主頁／內容", description: "前台頁面編輯與公開內容管理" },
+  { key: "users.manage", label: "會員與員工權限", description: "會員管理、新增員工、逐項開關功能、全域設定中的客服／郵件" },
+  { key: "reports.export", label: "營運報表", description: "匯出與查看營運報表" },
+  { key: "audit.view", label: "歷程記錄", description: "查看操作稽核紀錄" },
+  { key: "contracts.sign", label: "合約下載與上傳", description: "業者端簽署合約（僅業者帳號）" },
+  { key: "applications.create", label: "建立驗證申請", description: "業者端建立與送出驗證申請（僅業者帳號）" },
+  /** 保留鍵名相容舊資料；串接改在全域設定，員工權限不再勾選。 */
+  { key: "integrations.edit", label: "調整串接設定（已移至全域設定）", description: "已併入全域設定，請勿再單獨開通" },
 ] as const;
 
 export type PlatformFeatureKey = (typeof PLATFORM_FEATURES)[number]["key"];
 
-const OFFICER_FEATURES = new Set<PlatformFeatureKey>(["applications.review", "training.manage", "reports.export"]);
-const APPLICANT_FEATURES = new Set<PlatformFeatureKey>(["applications.create", "contracts.sign"]);
+/** 付款指揮台／案件表付款相關：有任一即可進入。 */
+export const PAYMENT_WORK_FEATURES = ["payments.quote", "payments.reconcile", "payments.manage"] as const satisfies readonly PlatformFeatureKey[];
 
-export const STAFF_FEATURES = PLATFORM_FEATURES.filter((feature) => !APPLICANT_FEATURES.has(feature.key));
+/** 案件審查相關（含舊鍵與核定）。 */
+export const APPLICATION_CASE_FEATURES = [
+  "applications.initial_review",
+  "applications.site_review",
+  "applications.review",
+  "applications.decide",
+] as const satisfies readonly PlatformFeatureKey[];
+
+/**
+ * 案件表唯讀資料（申請／付款／合約列表）：初審、複審、報價、核帳、發約任一即可讀。
+ * 寫入動作仍各自 assert 原權限。
+ */
+export const CASE_DESK_READ_FEATURES = [
+  ...APPLICATION_CASE_FEATURES,
+  ...PAYMENT_WORK_FEATURES,
+  "contracts.issue",
+] as const satisfies readonly PlatformFeatureKey[];
+
+export function hasAnyPaymentWorkFeature(keys: Iterable<string>): boolean {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  return PAYMENT_WORK_FEATURES.some((key) => set.has(key));
+}
+
+export function hasAnyApplicationCaseFeature(keys: Iterable<string>): boolean {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  return APPLICATION_CASE_FEATURES.some((key) => set.has(key));
+}
+
+/** 可做初審（含舊「審查申請」與核定）。 */
+export function hasInitialReviewFeature(keys: Iterable<string>): boolean {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  return set.has("applications.initial_review") || set.has("applications.review") || set.has("applications.decide");
+}
+
+/** 可做複審（含舊「審查申請」與核定）。 */
+export function hasSiteReviewFeature(keys: Iterable<string>): boolean {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  return set.has("applications.site_review") || set.has("applications.review") || set.has("applications.decide");
+}
+
+/** 承辦預設：初審＋複審＋報價等；會計另開核帳。 */
+const OFFICER_FEATURES = new Set<PlatformFeatureKey>([
+  "applications.initial_review",
+  "applications.site_review",
+  "payments.quote",
+  "training.manage",
+  "reports.export",
+]);
+const APPLICANT_FEATURES = new Set<PlatformFeatureKey>(["applications.create", "contracts.sign"]);
+/** 不出現在新增員工／員工權限勾選。 */
+const HIDDEN_STAFF_FEATURES = new Set<PlatformFeatureKey>(["integrations.edit", "applications.review"]);
+
+export const STAFF_FEATURES = PLATFORM_FEATURES.filter(
+  (feature) => !APPLICANT_FEATURES.has(feature.key) && !HIDDEN_STAFF_FEATURES.has(feature.key),
+);
 
 export function defaultFeatureEnabled(role: UserRole, featureKey: PlatformFeatureKey): boolean {
   if (role === UserRole.ADMIN) return featureKey !== "contracts.sign" && featureKey !== "applications.create";
@@ -29,9 +89,14 @@ export function defaultFeatureEnabled(role: UserRole, featureKey: PlatformFeatur
   return APPLICANT_FEATURES.has(featureKey);
 }
 
-export function roleForAccountFeatures(current: UserRole, enabled: readonly string[]): UserRole {
+/**
+ * 員工身分改為明確指定（權限管理勾「管理員」），不再依功能鍵自動升／降。
+ * 保留函式簽名供舊呼叫；業者仍固定 APPLICANT。
+ */
+export function roleForAccountFeatures(current: UserRole, _enabled?: readonly string[]): UserRole {
   if (current === UserRole.APPLICANT) return UserRole.APPLICANT;
-  return enabled.includes("users.manage") || enabled.includes("applications.decide") ? UserRole.ADMIN : UserRole.CASE_OFFICER;
+  if (current === UserRole.ADMIN) return UserRole.ADMIN;
+  return UserRole.CASE_OFFICER;
 }
 
 export const INTEGRATION_DEFAULTS = [
@@ -69,8 +134,22 @@ export type IntegrationKey = (typeof INTEGRATION_DEFAULTS)[number]["key"];
 
 export const CONTRACT_TEMPLATE_CODE = "HALAL_SERVICE_V1";
 
-export { OFFICIAL_CONTRACT_BODY as DEFAULT_CONTRACT_BODY, OFFICIAL_CONTRACT_TITLE as DEFAULT_CONTRACT_TITLE, renderContractBody } from "./official-contract";
+export {
+  OFFICIAL_CONTRACT_BODY as DEFAULT_CONTRACT_BODY,
+  OFFICIAL_CONTRACT_TITLE as DEFAULT_CONTRACT_TITLE,
+  renderContractBody,
+} from "./official-contract";
 export type { ContractFillValues } from "./official-contract";
+export {
+  CONTRACT_TEMPLATE_CODE_PRODUCT,
+  OFFICIAL_PRODUCT_CONTRACT_BODY,
+  OFFICIAL_PRODUCT_CONTRACT_TITLE,
+} from "./official-product-contract";
+export {
+  CONTRACT_TEMPLATE_CODE_TRAVEL,
+  OFFICIAL_TRAVEL_CONTRACT_BODY,
+  OFFICIAL_TRAVEL_CONTRACT_TITLE,
+} from "./official-travel-contract";
 
 export const DEFAULT_SITE_CONTENT: Record<
   ContentSlot,
@@ -87,7 +166,7 @@ export const DEFAULT_SITE_CONTENT: Record<
   }
 > = {
   [ContentSlot.HOME_HERO]: {
-    eyebrow: "HALAL 驗證",
+    eyebrow: "穆斯林友善驗證數位化系統",
     title: "把申請、補件與簽約放在同一條路徑",
     subtitle: "訪客先看制度說明。業者登入後送出資料、補件，並在合約頁完成簽署。",
     body: "首頁這段文字、按鈕與圖片都可以在內部後台的內容管理修改。正式文案到手後直接覆蓋，不必改程式。",
@@ -112,7 +191,7 @@ export const DEFAULT_SITE_CONTENT: Record<
     eyebrow: "公開前台",
     title: "關於我們",
     subtitle: "本站用於受理穆斯林友善驗證的線上申請與審查。組織沿革、負責人、據點照片與品牌影片尚未由甲方提供，以下只保留頁面結構。",
-    body: "對外名稱暫用 HALAL 驗證。若甲方有正式機構名稱、標章使用規範或不可使用的用語，請直接替換本段，不要在畫面上另寫一套名稱。",
+    body: "對外名稱為穆斯林友善驗證數位化系統。若甲方有正式機構名稱、標章使用規範或不可使用的用語，請直接替換本段，不要在畫面上另寫一套名稱。",
     ctaLabel: "",
     ctaHref: "",
     secondaryCtaLabel: "",
@@ -131,7 +210,7 @@ export const DEFAULT_SITE_CONTENT: Record<
     youtubeUrl: "",
   },
   [ContentSlot.VERIFICATION]: {
-    eyebrow: "HALAL 驗證",
+    eyebrow: "穆斯林友善驗證數位化系統",
     title: "驗證介紹",
     subtitle: "申請順序依需求分析簡報整理。用上方切換流程、費用、朝拜時間與通知草稿。",
     body: "甲方需提供正式朝拜時間表或指定資料來源。以下只保留欄位，不填入推測時間。",

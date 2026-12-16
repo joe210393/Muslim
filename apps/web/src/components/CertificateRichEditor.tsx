@@ -128,7 +128,7 @@ export function CertificateRichEditor({ value, onChange, contentKey = "default" 
       immediatelyRender: false,
       shouldRerenderOnTransaction: false,
       extensions: [
-        StarterKit.configure({ heading: { levels: [2, 3] } }),
+        StarterKit.configure({ heading: { levels: [2, 3] }, underline: false }),
         BlockFormatting,
         FontSize,
         Underline,

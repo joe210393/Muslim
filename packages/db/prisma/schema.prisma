@@ -113,6 +113,7 @@ enum NotificationType {
   RENEWAL
   MANUAL
   QUIZ_INVITE
+  QUIZ_CERTIFICATE
 
   @@map("notification_type")
 }
@@ -160,6 +161,8 @@ enum EditorialKind {
 }
 
 enum ContractStatus {
+  /** 承辦已確認內容；業者尚不可見，已核定後才改 ISSUED 送出。 */
+  PREPARED
   ISSUED
   SIGNED
   RENEWED
@@ -167,6 +170,15 @@ enum ContractStatus {
   VOID
 
   @@map("contract_status")
+}
+
+/** 單位檔案種類；營業登記與行業許可證各限一份，可於註冊或單位資料上傳。 */
+enum OrganizationDocumentKind {
+  BUSINESS_REGISTRATION
+  INDUSTRY_LICENSE
+  OTHER
+
+  @@map("organization_document_kind")
 }
 
 model User {
@@ -205,6 +217,7 @@ model User {
   features                UserFeature[]
   savedReports            SavedReport[]
   recordedPayments        PaymentRecord[] @relation("PaymentRecorder")
+  assignedPayments        PaymentRecord[] @relation("PaymentAssignedOfficer")
   visibleServicePlans     ServicePlanViewer[]
   trainingPoliciesUpdated TrainingPolicy[] @relation("TrainingPolicyEditor")
   basicModulesUpdated     BasicTrainingModule[] @relation("BasicModuleEditor")
@@ -214,10 +227,12 @@ model User {
   courseQuizInvites       CourseQuizInvite[]       @relation("CourseQuizInviteRecipient")
   courseQuizInvitesCreated CourseQuizInvite[]      @relation("CourseQuizInviteCreator")
   quizMailInvitesCreated  QuizMailInvite[]         @relation("QuizMailInviteCreator")
+  quizMailCertificatesIssued QuizMailInvite[]      @relation("QuizMailCertificateIssuer")
   basicTraining           UserBasicTraining?
   companyTrainingRequests CompanyTrainingRequest[] @relation("CompanyTrainingRequester")
   companyTrainingReviews  CompanyTrainingRequest[] @relation("CompanyTrainingReviewer")
   trainingCertificatesRegistered TrainingCertificate[] @relation("TrainingCertificateRegistrar")
+  authorizedResourcesCreated     AuthorizedResource[]  @relation("AuthorizedResourceCreator")
 
   @@index([organizationId])
   @@index([role, isActive])
@@ -225,17 +240,28 @@ model User {
 }
 
 model Organization {
-  id               String   @id @default(uuid()) @db.Uuid
-  organizationName String   @map("organization_name") @db.VarChar(200)
-  taxId            String?  @unique @map("tax_id") @db.VarChar(32)
-  contactName      String?  @map("contact_name") @db.VarChar(100)
-  contactPhone     String?  @map("contact_phone") @db.VarChar(30)
-  contactEmail     String?  @map("contact_email") @db.VarChar(320)
-  address          String?  @db.VarChar(300)
+  id                          String   @id @default(uuid()) @db.Uuid
+  organizationName            String   @map("organization_name") @db.VarChar(200)
+  organizationNameEn          String?  @map("organization_name_en") @db.VarChar(200)
+  taxId                       String?  @unique @map("tax_id") @db.VarChar(32)
+  contactName                 String?  @map("contact_name") @db.VarChar(100)
+  contactPhone                String?  @map("contact_phone") @db.VarChar(30)
+  contactEmail                String?  @map("contact_email") @db.VarChar(320)
+  address                     String?  @db.VarChar(300)
+  addressEn                   String?  @map("address_en") @db.VarChar(300)
+  businessRegistrationName    String?  @map("business_registration_name") @db.VarChar(200)
+  businessRegistrationAddress String?  @map("business_registration_address") @db.VarChar(300)
+  /** 公司規模；申請類別時填寫，存單位／人員資料。 */
+  companyScale                String?  @map("company_scale") @db.VarChar(100)
   /** 穆斯林小組清單，固定五位；JSON 陣列 [{name,title,phone,email}]。正式欄位待確認。 */
-  muslimTeam       Json     @default("[]") @map("muslim_team")
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  muslimTeam                  Json     @default("[]") @map("muslim_team")
+  /**
+   * 依驗證類別代碼存人員窗口（驗證監督主管、業務窗口、餐廳／旅宿窗口等）。
+   * 形如 { "CAT_01": { supervisorName, … } }。
+   */
+  categoryStaff               Json     @default("{}") @map("category_staff")
+  createdAt                   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   users                   User[]
   applications            Application[]
@@ -244,23 +270,28 @@ model Organization {
   companyTrainingRequests CompanyTrainingRequest[]
   documents               OrganizationDocument[]
   quizMailInvites         QuizMailInvite[]
+  courseCompletionNominees CourseCompletionNominee[]
+  renewalCases            RenewalCase[]
+  renewalSurveyResponses  RenewalSurveyResponse[]
 
   @@map("organizations")
 }
 
-/** 單位資料可選上傳的營業登記等檔案；業者自行決定是否上傳，申請時可下載。 */
+/** 單位資料檔案；營業登記與行業許可證於註冊必填，申請時可下載。 */
 model OrganizationDocument {
-  id             String   @id @default(uuid()) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
-  fileId         String   @unique @map("file_id") @db.Uuid
-  /** 顯示名稱，例如營業登記影本。 */
-  label          String   @db.VarChar(120)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id             String                   @id @default(uuid()) @db.Uuid
+  organizationId String                   @map("organization_id") @db.Uuid
+  fileId         String                   @unique @map("file_id") @db.Uuid
+  /** 顯示名稱，例如公司營業登記。 */
+  label          String                   @db.VarChar(120)
+  kind           OrganizationDocumentKind @default(OTHER)
+  createdAt      DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   file         FileObject   @relation(fields: [fileId], references: [id], onDelete: Restrict)
 
   @@index([organizationId, createdAt])
+  @@index([organizationId, kind])
   @@map("organization_documents")
 }
 
@@ -299,12 +330,15 @@ model ApplicationCategory {
   description     String? @db.VarChar(1000)
   isActive        Boolean @default(true) @map("is_active")
   displayOrder    Int     @map("display_order")
+  /** 選方案類別卡 slug；一卡一申請表（Halal廚房／Halal餐廳分開）。 */
+  wizardCardId    String? @unique @map("wizard_card_id") @db.VarChar(40)
   /** 尚未正式完成的表單。正式完成才會新增 CategoryFormVersion，已建立的申請不改綁定版本。 */
   draftDefinition Json?   @map("draft_definition")
 
   versions     CategoryFormVersion[]
   applications Application[]
 
+  @@index([wizardCardId])
   @@map("application_categories")
 }
 
@@ -345,6 +379,8 @@ model Application {
   contactPhoneSnapshot       String?            @map("contact_phone_snapshot") @db.VarChar(30)
   contactEmailSnapshot       String?            @map("contact_email_snapshot") @db.VarChar(320)
   organizationAddressSnapshot String?           @map("organization_address_snapshot") @db.VarChar(300)
+  businessRegistrationNameSnapshot String?      @map("business_registration_name_snapshot") @db.VarChar(200)
+  businessRegistrationAddressSnapshot String?   @map("business_registration_address_snapshot") @db.VarChar(300)
   siteName                   String?            @map("site_name") @db.VarChar(200)
   siteAddress                String?            @map("site_address") @db.VarChar(300)
   applicationDescription     String?            @map("application_description") @db.VarChar(4000)
@@ -452,6 +488,7 @@ model FileObject {
   basicCertificates    UserBasicTraining[]     @relation("BasicTrainingCertificate")
   servicePlanImages    ServicePlanImage[]      @relation("ServicePlanImage")
   paymentReceipt       PaymentRecord?          @relation("PaymentReceipt")
+  authorizedResources  AuthorizedResource[]    @relation("AuthorizedResourceFile")
 
   @@map("file_objects")
 }
@@ -477,12 +514,19 @@ model Course {
   title                      String         @db.VarChar(200)
   description                String         @db.VarChar(4000)
   delivery                   CourseDelivery @default(OFFLINE)
-  youtubeUrl                 String         @default("") @map("youtube_url") @db.VarChar(200)
+  track                      TrainingTrack  @default(BASIC)
+  /** 九大驗證類別卡 slug（kitchen／rest／frest…）。 */
+  wizardCardId               String?        @map("wizard_card_id") @db.VarChar(40)
+  youtubeUrl                 String         @default("") @map("youtube_url") @db.VarChar(1000)
   imageFileId                String?        @unique @map("image_file_id") @db.Uuid
   videoFileId                String?        @unique @map("video_file_id") @db.Uuid
   videoDurationSeconds       Int            @default(0) @map("video_duration_seconds")
   materialFileId             String?        @unique @map("material_file_id") @db.Uuid
   location                   String         @default("") @db.VarChar(200)
+  /** 線上隨到隨學：不綁固定上課時段，點連結即可；實體應為 false。 */
+  selfPaced                  Boolean        @default(false) @map("self_paced")
+  /** true＝分享頁可看課訊，但報名須登入業者帳號；false＝訪客可一次報一人。 */
+  requireLoginToEnroll       Boolean        @default(false) @map("require_login_to_enroll")
   startsAt                   DateTime     @map("starts_at") @db.Timestamptz(6)
   endsAt                     DateTime     @map("ends_at") @db.Timestamptz(6)
   registrationOpensAt        DateTime     @map("registration_opens_at") @db.Timestamptz(6)
@@ -502,8 +546,11 @@ model Course {
   enrollments             Enrollment[]
   material                FileObject?              @relation("CourseMaterial", fields: [materialFileId], references: [id], onDelete: Restrict)
   companyTrainingRequests CompanyTrainingRequest[]
+  completionNominees      CourseCompletionNominee[]
+  publicRegistrations     CoursePublicRegistration[]
 
   @@index([status, registrationOpensAt, registrationClosesAt])
+  @@index([wizardCardId, track, delivery])
   @@map("courses")
 }
 
@@ -531,6 +578,7 @@ model Enrollment {
   quizInvites            CourseQuizInvite[]
   attendanceRecordedBy   User?                @relation("AttendanceRecordedBy", fields: [attendanceRecordedById], references: [id], onDelete: Restrict)
   trainingCertificate    TrainingCertificate?
+  completionNominees     CourseCompletionNominee[]
 
   @@unique([courseId, userId])
   @@index([userId])
@@ -585,6 +633,9 @@ model QuizMailInvite {
   tokenHash         String          @unique @map("token_hash")
   /// OFFLINE＝管理員為線下課準備；ONLINE＝業者為公司內部線上課準備
   purpose           QuizMailPurpose @default(OFFLINE)
+  track             TrainingTrack   @default(BASIC)
+  /** 九大驗證類別卡；業者每類最多 5 人邀請。 */
+  wizardCardId      String?         @map("wizard_card_id") @db.VarChar(40)
   organizationId    String?         @map("organization_id") @db.Uuid
   recipientEmail    String          @map("recipient_email") @db.VarChar(320)
   drawCount         Int             @map("draw_count")
@@ -596,20 +647,97 @@ model QuizMailInvite {
   answers           Json?
   correctCount      Int             @default(0) @map("correct_count")
   passed            Boolean         @default(false)
+  assembled         Boolean         @default(false)
   enteredAt         DateTime?       @map("entered_at") @db.Timestamptz(6)
   startedAt         DateTime?       @map("started_at") @db.Timestamptz(6)
   submittedAt       DateTime?       @map("submitted_at") @db.Timestamptz(6)
+  certificateNo     String?         @map("certificate_no") @db.VarChar(80)
+  certificateIssuedAt DateTime?     @map("certificate_issued_at") @db.Timestamptz(6)
+  certificateIssuedById String?     @map("certificate_issued_by_id") @db.Uuid
   createdById       String          @map("created_by_id") @db.Uuid
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
 
   createdBy    User          @relation("QuizMailInviteCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  certificateIssuedBy User?  @relation("QuizMailCertificateIssuer", fields: [certificateIssuedById], references: [id], onDelete: Restrict)
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
 
   @@index([purpose, createdAt])
+  @@index([track, createdAt])
+  @@index([organizationId, wizardCardId, track, createdAt])
   @@index([organizationId, createdAt])
   @@index([recipientEmail, createdAt])
   @@index([createdAt])
   @@map("quiz_mail_invites")
+}
+
+/** 線上課程完課後，業者帳號可填最多 5 人名單，系統寄送完課證明。 */
+model CourseCompletionNominee {
+  id                  String    @id @default(uuid()) @db.Uuid
+  enrollmentId        String    @map("enrollment_id") @db.Uuid
+  courseId            String    @map("course_id") @db.Uuid
+  organizationId      String    @map("organization_id") @db.Uuid
+  nameZh              String    @map("name_zh") @db.VarChar(100)
+  /// 證書英文名；未填時以後端以 nameZh 帶入。
+  nameEn              String    @default("") @map("name_en") @db.VarChar(100)
+  organizationUnit    String    @default("") @map("organization_unit") @db.VarChar(200)
+  jobTitle            String    @default("") @map("job_title") @db.VarChar(100)
+  phone               String    @default("") @map("phone") @db.VarChar(40)
+  email               String    @db.VarChar(320)
+  /// 線下學員：管理端勾選出席後為 true，並寫入認可分鐘、寄完課／考題信。
+  attended            Boolean   @default(false)
+  attendedAt          DateTime? @map("attended_at") @db.Timestamptz(6)
+  recognizedMinutes   Int       @default(0) @map("recognized_minutes")
+  certificateNo       String?   @unique @map("certificate_no") @db.VarChar(80)
+  certificateIssuedAt DateTime? @map("certificate_issued_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  enrollment   Enrollment  @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  course       Course      @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([enrollmentId])
+  @@index([courseId, organizationId])
+  @@map("course_completion_nominees")
+}
+
+/** 公開分享連結報名：不需業者帳號；後台名單可見，可勾出席（實體）。 */
+model CoursePublicRegistration {
+  id                  String    @id @default(uuid()) @db.Uuid
+  courseId            String    @map("course_id") @db.Uuid
+  nameZh              String    @map("name_zh") @db.VarChar(100)
+  organizationUnit    String    @default("") @map("organization_unit") @db.VarChar(200)
+  jobTitle            String    @default("") @map("job_title") @db.VarChar(100)
+  phone               String    @default("") @map("phone") @db.VarChar(40)
+  email               String    @db.VarChar(320)
+  attended            Boolean   @default(false)
+  attendedAt          DateTime? @map("attended_at") @db.Timestamptz(6)
+  recognizedMinutes   Int       @default(0) @map("recognized_minutes")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, email])
+  @@index([courseId, createdAt])
+  @@map("course_public_registrations")
+}
+
+/** 授權資源：後台上傳給業者下載（菜單、規範、標章等）。 */
+model AuthorizedResource {
+  id          String   @id @default(uuid()) @db.Uuid
+  title       String   @db.VarChar(200)
+  description String   @default("") @db.VarChar(500)
+  fileId      String   @unique @map("file_id") @db.Uuid
+  sortOrder   Int      @default(0) @map("sort_order")
+  isPublished Boolean  @default(true) @map("is_published")
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  file      FileObject @relation("AuthorizedResourceFile", fields: [fileId], references: [id], onDelete: Restrict)
+  createdBy User       @relation("AuthorizedResourceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([isPublished, sortOrder])
+  @@map("authorized_resources")
 }
 
 model TrainingPolicy {
@@ -679,10 +807,14 @@ model CourseQuestion {
   correctIndex Int      @map("correct_index")
   sortOrder    Int      @default(0) @map("sort_order")
   isActive     Boolean  @default(true) @map("is_active")
+  /** 通識類／九大驗證類別卡；空視為通識（general）。 */
+  wizardCardId String?  @map("wizard_card_id") @db.VarChar(40)
+  track        TrainingTrack @default(BASIC)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@index([isActive, sortOrder])
+  @@index([wizardCardId, track, isActive])
   @@map("course_questions")
 }
 
@@ -1004,6 +1136,8 @@ model ContractSealSetting {
 model OperationSetting {
   id                    String   @id @default("default") @db.VarChar(32)
   renewalReminderDays   Int      @default(60) @map("renewal_reminder_days")
+  /** 無異動續約報價折扣％（0–100）。0＝不折；一鍵套用＝目錄價 × (100−％)/100。不回寫已核准單。 */
+  renewalDiscountPercent Int     @default(0) @map("renewal_discount_percent")
   certificateTermMonths Int      @default(12) @map("certificate_term_months")
   /** 申請附件單檔上限。預設 10 MB，可在管理／設定調整，不必改程式。 */
   attachmentMaxBytes    Int      @default(10485760) @map("attachment_max_bytes")
@@ -1012,6 +1146,8 @@ model OperationSetting {
   remitBankName         String   @default("") @map("remit_bank_name") @db.VarChar(120)
   remitAccountNo        String   @default("") @map("remit_account_no") @db.VarChar(40)
   remitAccountName      String   @default("") @map("remit_account_name") @db.VarChar(120)
+  /** 核帳後依序分派承辦的游標（對啟用中 CASE_OFFICER 名單取模）。 */
+  officerRoundRobinIndex Int     @default(0) @map("officer_round_robin_index")
   version               Int      @default(1)
   updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -1122,23 +1258,61 @@ enum QuizMailPurpose {
   @@map("quiz_mail_purpose")
 }
 
+enum TrainingTrack {
+  BASIC
+  ADVANCED
+
+  @@map("training_track")
+}
+
+/** 選方案驗證類別（可後台新增／編輯／刪除；欄位定義存 fields JSON）。 */
+model PlanWizardCategory {
+  id                   String   @id @default(uuid()) @db.Uuid
+  /** 對 ServicePlan.wizardCardId；如 kitchen／rest／自訂 slug。 */
+  slug                 String   @unique @db.VarChar(40)
+  name                 String   @db.VarChar(80)
+  description          String   @default("") @db.VarChar(500)
+  categoryCode         String   @map("category_code") @db.VarChar(16)
+  sortOrder            Int      @default(0) @map("sort_order")
+  isActive             Boolean  @default(true) @map("is_active")
+  /** 業者細項欄位陣列：{id,key,type,label,placeholder,hint,options} */
+  fields               Json     @default("[]")
+  requireKitchenStaff  Boolean  @default(false) @map("require_kitchen_staff")
+  requireLodgingStaff  Boolean  @default(false) @map("require_lodging_staff")
+  version              Int      @default(1)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([isActive, sortOrder])
+  @@map("plan_wizard_categories")
+}
+
 model ServicePlan {
-  id          String   @id @default(uuid()) @db.Uuid
-  name        String   @db.VarChar(80)
-  amount      Int
-  description String   @default("") @db.VarChar(4000)
-  paymentUrl  String   @default("") @map("payment_url") @db.VarChar(500)
-  isActive    Boolean  @default(true) @map("is_active")
-  kind        PlanKind @default(VERIFICATION)
-  version     Int      @default(1)
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(80)
+  amount       Int
+  description  String   @default("") @db.VarChar(4000)
+  paymentUrl   String   @default("") @map("payment_url") @db.VarChar(500)
+  isActive     Boolean  @default(true) @map("is_active")
+  kind         PlanKind @default(VERIFICATION)
+  categoryCode String?  @map("category_code") @db.VarChar(16)
+  /** 選方案類別卡 slug（對 PlanWizardCategory.slug）。 */
+  wizardCardId String?  @map("wizard_card_id") @db.VarChar(40)
+  /** 細項對應（如 40人以上、8間以下）；無細項則空。 */
+  sizeMatch    String?  @map("size_match") @db.VarChar(40)
+  /** 舊自訂設定；新流程改以 PlanWizardCategory.fields 為準。 */
+  wizardConfig Json?    @map("wizard_config")
+  version      Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   payments PaymentRecord[]
   images   ServicePlanImage[]
   viewers  ServicePlanViewer[]
 
   @@index([kind, isActive])
+  @@index([categoryCode])
+  @@index([wizardCardId, sizeMatch])
   @@map("service_plans")
 }
 
@@ -1194,11 +1368,16 @@ model PaymentRecord {
   receiptFileId    String?       @unique @map("receipt_file_id") @db.Uuid
   voidedAt         DateTime?     @map("voided_at") @db.Timestamptz(6)
   voidReason       String        @default("") @map("void_reason") @db.VarChar(200)
+  /** 選方案時業者填的人員／驗證勾選快照；報價與發約可沿用。 */
+  applicantSnapshot Json?        @map("applicant_snapshot")
+  /** 會計核帳後依序分派的承辦；確認合約與建申請時沿用。 */
+  assignedOfficerId String?      @map("assigned_officer_id") @db.Uuid
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   plan         ServicePlan  @relation(fields: [planId], references: [id], onDelete: Restrict)
   recordedBy   User?        @relation("PaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  assignedOfficer User?     @relation("PaymentAssignedOfficer", fields: [assignedOfficerId], references: [id], onDelete: Restrict)
   receipt      FileObject?  @relation("PaymentReceipt", fields: [receiptFileId], references: [id], onDelete: Restrict)
   contracts    ContractRecord[]
 
@@ -1208,7 +1387,129 @@ model PaymentRecord {
   @@index([status, dueAt])
   @@index([status])
   @@index([paidAt])
+  @@index([assignedOfficerId])
   @@map("payment_records")
+}
+
+/** 續約旅程意向。 */
+enum RenewalIntentStatus {
+  PENDING_REMIND
+  WILL_RENEW
+  DEFERRED
+  DECLINED
+
+  @@map("renewal_intent_status")
+}
+
+enum RenewalSurveyStatus {
+  NONE
+  DRAFT
+  SUBMITTED
+
+  @@map("renewal_survey_status")
+}
+
+/**
+ * 業者續約案件：由即將到期證書／合約匯入，承載意向、成效問卷與選方案連結。
+ * prior_details 存上期方案／單位／人員快照供精靈帶入與異動比對。
+ */
+model RenewalCase {
+  id                    String               @id @default(uuid()) @db.Uuid
+  organizationId        String               @map("organization_id") @db.Uuid
+  certificationId       String?              @unique @map("certification_id") @db.Uuid
+  contractId            String?              @map("contract_id") @db.Uuid
+  priorPaymentId        String?              @map("prior_payment_id") @db.Uuid
+  certificateNo         String               @map("certificate_no") @db.VarChar(64)
+  certificateIssuedOn   String               @map("certificate_issued_on") @db.Char(10)
+  certificateValidUntil String               @map("certificate_valid_until") @db.Char(10)
+  planSummaryLabel      String               @default("") @map("plan_summary_label") @db.VarChar(300)
+  priorDetails          Json                 @default("{}") @map("prior_details")
+  intentStatus          RenewalIntentStatus  @default(PENDING_REMIND) @map("intent_status")
+  declineReason         String?              @map("decline_reason") @db.VarChar(80)
+  nextRemindOn          String?              @map("next_remind_on") @db.Char(10)
+  surveyStatus          RenewalSurveyStatus  @default(NONE) @map("survey_status")
+  surveyAnswers         Json?                @map("survey_answers")
+  surveySubmittedAt     DateTime?            @map("survey_submitted_at") @db.Timestamptz(6)
+  resultingPaymentId    String?              @map("resulting_payment_id") @db.Uuid
+  version               Int                  @default(1)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization   Organization           @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  surveyResponse RenewalSurveyResponse?
+
+  @@index([organizationId, intentStatus])
+  @@index([organizationId, certificateValidUntil])
+  @@index([nextRemindOn])
+  @@map("renewal_cases")
+}
+
+enum SurveyQuestionType {
+  SINGLE
+  MULTI
+  TEXT
+  MATRIX_NUMBER
+  CHECKBOX
+
+  @@map("survey_question_type")
+}
+
+/** 問卷題庫；續約成效題組種子寫入後可由管理員維護。 */
+model SurveyQuestion {
+  id        String             @id @default(uuid()) @db.Uuid
+  key       String             @unique @db.VarChar(64)
+  label     String             @db.VarChar(200)
+  type      SurveyQuestionType
+  options   Json               @default("[]")
+  required  Boolean            @default(true)
+  sortOrder Int                @default(0) @map("sort_order")
+  isActive  Boolean            @default(true) @map("is_active")
+  version   Int                @default(1)
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([sortOrder, key])
+  @@map("survey_questions")
+}
+
+/** 問卷定義；初版僅 RENEWAL_OUTCOME 一份。 */
+model SurveyDefinition {
+  id           String   @id @default(uuid()) @db.Uuid
+  code         String   @unique @db.VarChar(64)
+  title        String   @db.VarChar(120)
+  lede         String   @default("") @db.VarChar(500)
+  questionKeys Json     @default("[]") @map("question_keys")
+  version      Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("survey_definitions")
+}
+
+/**
+ * 已送出續約成效答卷快照；與 RenewalCase.surveyAnswers 同步寫入，供營運匯出。
+ * 中繼欄冗餘存檔，避免業者改名後統計失真。
+ */
+model RenewalSurveyResponse {
+  id                    String   @id @default(uuid()) @db.Uuid
+  renewalCaseId         String   @unique @map("renewal_case_id") @db.Uuid
+  organizationId        String   @map("organization_id") @db.Uuid
+  definitionVersion     Int      @map("definition_version")
+  answers               Json
+  organizationName      String   @map("organization_name") @db.VarChar(200)
+  taxId                 String?  @map("tax_id") @db.VarChar(32)
+  certificateNo         String   @map("certificate_no") @db.VarChar(64)
+  certificateValidUntil String   @map("certificate_valid_until") @db.Char(10)
+  submittedAt           DateTime @map("submitted_at") @db.Timestamptz(6)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  renewalCase  RenewalCase  @relation(fields: [renewalCaseId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, submittedAt])
+  @@index([submittedAt])
+  @@map("renewal_survey_responses")
 }
 
 model UserFeature {

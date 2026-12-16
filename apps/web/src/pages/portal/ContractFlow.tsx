@@ -1,4 +1,4 @@
-import { CONTRACT_RENEWAL_WINDOW_DAYS, contractPortalTabs, contractStatusLabels, daysUntilContractExpiry, ensureContractHtml, isContractRenewalDue, portalContractStatusLabel } from "@mf/contracts";
+import { CONTRACT_RENEWAL_WINDOW_DAYS, consecutiveContractTerm, contractNeedsRenewalReminder, contractPortalTabs, contractStatusLabels, daysUntilDateOnly, ensureContractHtml, isExpiryDateRenewalDue, portalContractStatusLabel } from "@mf/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
@@ -18,20 +18,24 @@ export function ContractPage() {
   const tab = contractPortalTabs.some((item) => item.id === requested) ? (requested as PortalContractTab) : null;
   const [previewId, setPreviewId] = useState<string | null>(null);
   const query = useQuery({ queryKey: ["contracts", "mine"], queryFn: () => services.myContracts() });
+  const renewals = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const all = query.data ?? [];
+  const renewalCases = renewals.data ?? [];
+  const renewable = (item: { id: string; status: string; signedAt: string | null; certificateValidUntil?: string | null }) =>
+    contractNeedsRenewalReminder(item, renewalCases, new Date(), reminderDays);
   const counts = {
     pending: all.filter((item) => item.status === "ISSUED").length,
     signed: all.filter((item) => item.status === "SIGNED" || item.status === "RENEWED").length,
-    renewable: all.filter((item) => item.status === "SIGNED" && isContractRenewalDue(item.signedAt, new Date(), reminderDays)).length,
+    renewable: all.filter((item) => renewable(item)).length,
     not_renewed: all.filter((item) => item.status === "NOT_RENEWED").length,
   };
   const rows = tab
     ? all.filter((item) => {
         if (tab === "pending") return item.status === "ISSUED";
         if (tab === "signed") return item.status === "SIGNED" || item.status === "RENEWED";
-        if (tab === "renewable") return item.status === "SIGNED" && isContractRenewalDue(item.signedAt, new Date(), reminderDays);
+        if (tab === "renewable") return renewable(item);
         if (tab === "not_renewed") return item.status === "NOT_RENEWED";
         return false;
       })
@@ -100,7 +104,7 @@ export function ContractPage() {
                             : "—"}
                       </td>
                       {tab === "renewable" ? (
-                        <td className="p-3">{item.signedAt ? `約 ${daysUntilContractExpiry(item.signedAt)} 天` : "—"}</td>
+                        <td className="p-3">{item.expiresOn ? `${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天）` : "—"}</td>
                       ) : null}
                       <td className="p-3">
                         <div className="flex flex-wrap gap-3">
@@ -187,8 +191,16 @@ export function ContractSignPage() {
           <p className="text-sm text-[var(--muted)]">
             {item.contractNo} · {portalContractStatusLabel(item.status)}
             {item.signedAt ? ` · 簽約日期 ${formatSignedDate(item.signedAt)}` : ""}
-            {item.status === "SIGNED" && item.signedAt && isContractRenewalDue(item.signedAt, new Date(), reminderDays)
-              ? ` · 剩餘約 ${daysUntilContractExpiry(item.signedAt)} 天可續約`
+            {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays)
+              ? ` · 到期 ${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天可續約${item.certificateValidUntil ? "｜依證書效期" : ""}）`
+              : item.expiresOn
+                ? ` · 到期 ${item.expiresOn}${item.certificateValidUntil ? "（與證書效期相同）" : "（依簽署日＋一年）"}`
+                : ""}
+            {item.status === "RENEWED" && item.signedAt
+              ? (() => {
+                  const term = consecutiveContractTerm(item.signedAt);
+                  return term ? ` · 接續效期 ${term.startsOn}～${term.endsOn}` : "";
+                })()
               : ""}
           </p>
           <div className="flex flex-wrap gap-3">

@@ -5,10 +5,14 @@ import {
   extensionForMime,
   formatByteLimit,
   isAttachmentMimeType,
+  kindFromOrganizationDocumentLabel,
+  labelForOrganizationDocumentKind,
+  organizationDocumentKindSchema,
   organizationDocumentLabelSchema,
   safeDisplayName,
   sha256Hex,
 } from "@mf/contracts";
+import { OrganizationDocumentKind } from "@mf/db/enums";
 import { prisma } from "@mf/db/server";
 import { randomUUID } from "node:crypto";
 import { ApiError } from "../../lib/errors";
@@ -24,6 +28,7 @@ function mapDoc(row: {
   organizationId: string;
   fileId: string;
   label: string;
+  kind: OrganizationDocumentKind;
   createdAt: Date;
   file: { originalName: string; mimeType: string; sizeBytes: number };
 }) {
@@ -32,6 +37,7 @@ function mapDoc(row: {
     organizationId: row.organizationId,
     fileId: row.fileId,
     label: row.label,
+    kind: row.kind,
     originalName: row.file.originalName,
     mimeType: row.file.mimeType,
     sizeBytes: row.file.sizeBytes,
@@ -56,12 +62,17 @@ export async function uploadOrganizationDocument(
   storage: StorageAdapter,
   labelRaw: string,
   file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  kindRaw?: string,
 ) {
   await assertIntegration("media");
   if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
     throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以上傳單位檔案");
   }
   const label = organizationDocumentLabelSchema.parse(labelRaw);
+  const kind = kindRaw
+    ? organizationDocumentKindSchema.parse(kindRaw)
+    : kindFromOrganizationDocumentLabel(label);
+  const resolvedLabel = kind === OrganizationDocumentKind.OTHER ? label : labelForOrganizationDocumentKind(kind);
   const count = await prisma.organizationDocument.count({ where: { organizationId: actor.organizationId } });
   if (count >= MAX_ORG_DOCUMENTS) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `單位檔案最多 ${MAX_ORG_DOCUMENTS} 份`);
@@ -79,6 +90,11 @@ export async function uploadOrganizationDocument(
   await storage.save(storageKey, bytes);
   try {
     const created = await prisma.$transaction(async (tx) => {
+      if (kind === OrganizationDocumentKind.BUSINESS_REGISTRATION || kind === OrganizationDocumentKind.INDUSTRY_LICENSE) {
+        await tx.organizationDocument.deleteMany({
+          where: { organizationId: actor.organizationId!, kind },
+        });
+      }
       const stored = await tx.fileObject.create({
         data: {
           id: fileId,
@@ -94,7 +110,8 @@ export async function uploadOrganizationDocument(
         data: {
           organizationId: actor.organizationId!,
           fileId: stored.id,
-          label,
+          label: resolvedLabel,
+          kind,
         },
         include: { file: true },
       });
@@ -106,7 +123,7 @@ export async function uploadOrganizationDocument(
         entityType: "OrganizationDocument",
         entityId: created.id,
         requestId: randomUUID(),
-        safeChanges: { label, fileId },
+        safeChanges: { label: resolvedLabel, kind, fileId },
       },
     });
     return mapDoc(created);
@@ -132,7 +149,7 @@ export async function deleteOrganizationDocument(actor: SessionActor, documentId
       entityType: "OrganizationDocument",
       entityId: row.id,
       requestId: randomUUID(),
-      safeChanges: { fileId: row.fileId },
+      safeChanges: { fileId: row.fileId, kind: row.kind },
     },
   });
   return { removed: true };

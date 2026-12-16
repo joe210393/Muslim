@@ -1,19 +1,28 @@
 import {
+  applyContractCheckToggle,
   CONTRACT_CHECKBOX_GROUPS,
   CONTRACT_RENEWAL_WINDOW_DAYS,
+  CONTRACT_TEMPLATE_CODE_PRODUCT,
+  CONTRACT_TEMPLATE_CODE_TRAVEL,
+  contractChecksFromRecord,
+  mealChecksFromLabels,
   DEFAULT_CONTRACT_BODY,
   DEFAULT_CONTRACT_TITLE,
+  productCountFromChecks,
   REPORT_SOURCES,
   STAFF_FEATURES,
   applicationStatusLabels,
   attachmentIsVisible,
   contractAdminTabs,
   contractStatusLabels,
-  daysUntilContractExpiry,
+  consecutiveContractTerm,
   ensureContractHtml,
   formatSiteReviewSchedule,
   formatTwd,
-  isContractRenewalDue,
+  contractNeedsRenewalReminder,
+  isExpiryDateRenewalDue,
+  daysUntilDateOnly,
+  renderContractBody,
   reportFieldId,
   siteCheckAcknowledged,
   siteReviewDateSlotFromAt,
@@ -22,12 +31,13 @@ import {
   sourceLabel,
   type ApplicationDetail,
   type ContractStatus,
+  type PaymentItem,
   type ReportPreview,
   type ReportSource,
   type SavedReport,
 } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { caseFactRows } from "./ApplicationReview";
 import { CaseFacts, CaseLayout, type CaseJump } from "./CaseLayout";
@@ -43,6 +53,7 @@ import { ContractBodyViewWithSeals, ContractPdfViewer, formatSignedDate } from "
 import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Modal, PasswordInput, SectionHeader, SectionNav, SelectInput, StatCard, TextArea, TextInput, confirmDelete, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
 import { ClientError, type ContractTemplateItem, type Services } from "../../services/types";
 import { formatTaipei } from "../../lib/format";
+import { paymentHasPreparedContract } from "../../lib/desk-counts";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 
 export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, extraMain, extraJumps = [] }: { item: ApplicationDetail; onChanged: () => Promise<void>; onFlash?: (message: string) => void; embedded?: boolean; extraMain?: ReactNode; extraJumps?: CaseJump[] }) {
@@ -56,6 +67,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const [acknowledgerName, setAcknowledgerName] = useState("");
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
   const [signingBusy, setSigningBusy] = useState(false);
+  /** 簽名視窗關閉後短暫忽略再開，避免平板 touch 殘留 click 誤觸「通過」。 */
+  const signCooldownUntilRef = useRef(0);
   const initialSchedule = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
   const [scheduleDate, setScheduleDate] = useState(initialSchedule?.date ?? "");
   const [scheduleSlot, setScheduleSlot] = useState<SiteReviewSlot | "">(initialSchedule?.slot ?? "");
@@ -63,6 +76,25 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const canAct = session.user?.role === "ADMIN" || item.siteReviewerId === session.user?.id;
   const canReject = session.user?.role === "ADMIN";
   const applicationFiles = item.definition.attachmentRequirements.filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, item.formData));
+  // 只有 fieldReviews.needsSupplement（複審按過「要求補件」後才會寫入）才算補件送回。
+  // 現場剛標「沒通過」不會寫這個旗標，不可顯示「業者已補件送回」。
+  const supplementNotes = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const review of item.fieldReviews ?? []) {
+      if (!review.needsSupplement || !review.key.startsWith("attachment:")) continue;
+      map.set(review.key.slice("attachment:".length), review.publicComment.trim());
+    }
+    return map;
+  }, [item.fieldReviews]);
+  const returnedSupplementKeys = useMemo(() => new Set(supplementNotes.keys()), [supplementNotes]);
+  const orderedFiles = useMemo(() => {
+    return [...applicationFiles].sort((left, right) => {
+      const leftFocus = returnedSupplementKeys.has(left.key) ? 0 : 1;
+      const rightFocus = returnedSupplementKeys.has(right.key) ? 0 : 1;
+      if (leftFocus !== rightFocus) return leftFocus - rightFocus;
+      return 0;
+    });
+  }, [applicationFiles, returnedSupplementKeys]);
   useEffect(() => {
     const next = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
     setScheduleDate(next?.date ?? "");
@@ -94,6 +126,7 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
     }
   }
   function openSign(requirementKey: string, label: string, result: "pass" | "fail") {
+    if (Date.now() < signCooldownUntilRef.current) return;
     setPendingCheck({ key: requirementKey, label, result });
     setAcknowledgerName(item.organizationName || "");
     setSignatureDataUrl(null);
@@ -101,11 +134,14 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   }
   function closeSign() {
     if (signingBusy) return;
+    signCooldownUntilRef.current = Date.now() + 700;
     setPendingCheck(null);
     setSignatureDataUrl(null);
   }
   async function confirmSign() {
-    if (!pendingCheck) return;
+    if (!pendingCheck || signingBusy) return;
+    const outcome = pendingCheck.result;
+    const requirementKey = pendingCheck.key;
     const name = acknowledgerName.trim();
     if (!name) {
       setError("請填業者簽名姓名");
@@ -115,20 +151,23 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       setError("請業者完成手寫簽名");
       return;
     }
+    const signature = signatureDataUrl;
     setSigningBusy(true);
     try {
       await services.saveSiteCheck(item.id, {
         expectedVersion: item.version,
-        requirementKey: pendingCheck.key,
-        result: pendingCheck.result,
+        requirementKey,
+        result: outcome,
         acknowledgerName: name,
-        signatureDataUrl,
+        signatureDataUrl: signature,
       });
+      setError(null);
+      setMessage(outcome === "pass" ? "已登錄通過，業者已簽名告知" : "已登錄沒通過，業者已簽名告知");
+      // 先刷新再關視窗，避免平板殘留 click 打到底下「通過」又開成通過簽名。
+      await onChanged();
+      signCooldownUntilRef.current = Date.now() + 700;
       setPendingCheck(null);
       setSignatureDataUrl(null);
-      setError(null);
-      setMessage(pendingCheck.result === "pass" ? "已登錄通過，業者已簽名告知" : "已登錄沒通過，業者已簽名告知");
-      await onChanged();
     } catch (reason) {
       setError(reason instanceof ClientError ? reason.message : "沒有登錄現場結果");
     } finally {
@@ -224,20 +263,54 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
         。下面是初審通過的同一份線上預覽。通過後進入待核定。
       </p>
       {!canAct ? <p className="text-sm">這件已指定給 {item.siteReviewerName ?? "複審人員"}。你可以查看，不能改現場結果。</p> : null}
+      {returnedSupplementKeys.size > 0 ? (
+        <Card id="supplement-focus" className="space-y-2 border-[var(--warn)] bg-[color-mix(in_srgb,var(--warn)_12%,white)] p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="warning">業者已補件送回</Badge>
+            <p className="text-sm font-medium">請優先重看下列 {returnedSupplementKeys.size} 項（已排在附件檢查最上方）</p>
+          </div>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {orderedFiles.filter((requirement) => returnedSupplementKeys.has(requirement.key)).map((requirement) => {
+              const note = supplementNotes.get(requirement.key);
+              return (
+                <li key={requirement.key}>
+                  <a className="text-[var(--link)] underline" href={`#site-check-${requirement.key}`}>{requirement.label}</a>
+                  {note ? <span className="text-[var(--muted)]"> — {note}</span> : null}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      ) : null}
       <section id="site-preview" className="scroll-mt-4"><ApplicationPreview item={item} categoryName={item.categoryName} /></section>
       <Card id="site-checks" className="space-y-4">
         <h2 className="text-lg font-semibold">附件檢查</h2>
-        <p className="text-sm text-[var(--muted)]">核對業者送件附件。標通過或沒通過時，都要請業者簽名表示已告知。有需要再拍現場存證，不取代業者原照。</p>
-        {applicationFiles.length === 0 ? <p className="text-sm text-[var(--muted)]">這件沒有可見的送件附件項目。</p> : null}
-        {applicationFiles.map((requirement) => {
+        <p className="text-sm text-[var(--muted)]">
+          核對業者送件附件。標通過或沒通過時，都要請業者簽名表示已告知。有需要再拍現場存證，不取代業者原照。
+          {returnedSupplementKeys.size > 0 ? " 標「本次補件重看」的項目請先核對新上傳內容，再重新登錄結果。" : null}
+        </p>
+        {orderedFiles.length === 0 ? <p className="text-sm text-[var(--muted)]">這件沒有可見的送件附件項目。</p> : null}
+        {orderedFiles.map((requirement) => {
           const files = item.attachments.filter((file) => file.requirementKey === requirement.key && !file.capturedOnSite);
           const taken = item.attachments.filter((file) => file.requirementKey === requirement.key && file.capturedOnSite);
           const check = item.siteChecks.find((row) => row.key === requirement.key);
           const current = check?.result;
           const acknowledged = siteCheckAcknowledged(check);
+          const isFocus = returnedSupplementKeys.has(requirement.key);
+          const supplementNote = supplementNotes.get(requirement.key);
           return (
-            <div key={requirement.key} className="space-y-2 border-t border-[var(--line)] pt-3">
-              <p className="text-sm">{requirement.label}{files.length === 0 ? "：尚未上傳" : ""}</p>
+            <div
+              key={requirement.key}
+              id={`site-check-${requirement.key}`}
+              className={`scroll-mt-4 space-y-2 border-t pt-3 ${isFocus ? "rounded-md border border-[var(--warn)] bg-[color-mix(in_srgb,var(--warn)_8%,white)] px-3 pb-3" : "border-[var(--line)]"}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-medium">{requirement.label}{files.length === 0 ? "：尚未上傳" : ""}</p>
+                {isFocus ? <Badge tone="warning">本次補件重看</Badge> : null}
+                {current === "fail" ? <Badge tone="danger">未通過</Badge> : null}
+                {current === "pass" ? <Badge tone="success">已通過</Badge> : null}
+              </div>
+              {supplementNote ? <p className="text-sm text-[var(--muted)]">補件說明：{supplementNote}</p> : null}
               {files.filter((file) => file.mimeType === "application/pdf").map((file) => <OpenPdfButton key={file.id} fileId={file.fileId} name={file.originalName} />)}
               <AttachmentImages files={files} />
               <div className="flex flex-wrap gap-2">
@@ -324,7 +397,20 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       {error ? <ErrorText message={error} /> : null}
     </>
   );
-  if (embedded) return <CaseLayout main={main} panel={panel} jumps={[{ id: "site-preview", label: "送件內容" }, { id: "site-checks", label: "附件檢查" }, ...extraJumps]} />;
+  if (embedded) {
+    return (
+      <CaseLayout
+        main={main}
+        panel={panel}
+        jumps={[
+          ...(returnedSupplementKeys.size > 0 ? [{ id: "supplement-focus", label: `補件重看（${returnedSupplementKeys.size}）` }] : []),
+          { id: "site-preview", label: "送件內容" },
+          { id: "site-checks", label: "附件檢查" },
+          ...extraJumps,
+        ]}
+      />
+    );
+  }
   return (
     <div className="space-y-4">
       {main}
@@ -384,24 +470,29 @@ export function IssuedContractsPage() {
   const [params, setParams] = useSearchParams();
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
-  const renewable = (signedAt: string | null) => isContractRenewalDue(signedAt, new Date(), reminderDays);
   const requested = params.get("tab");
   const tab: AdminContractTab = contractAdminTabs.some((item) => item.id === requested) ? (requested as AdminContractTab) : "pending";
   const [previewId, setPreviewId] = useState<string | null>(null);
   const contracts = useQuery({ queryKey: ["admin-contracts"], queryFn: () => services.adminContracts() });
+  const renewals = useQuery({ queryKey: ["renewals", "admin"], queryFn: () => services.adminRenewals() });
   const all = contracts.data ?? [];
+  const renewalCases = renewals.data ?? [];
+  const renewable = (item: { id: string; status: string; signedAt: string | null; certificateValidUntil?: string | null }) =>
+    contractNeedsRenewalReminder(item, renewalCases, new Date(), reminderDays);
   const counts = {
+    prepared: all.filter((item) => item.status === "PREPARED").length,
     pending: all.filter((item) => item.status === "ISSUED").length,
     signed: all.filter((item) => item.status === "SIGNED" || item.status === "RENEWED").length,
-    renewable: all.filter((item) => item.status === "SIGNED" && renewable(item.signedAt)).length,
+    renewable: all.filter((item) => renewable(item)).length,
     not_renewed: all.filter((item) => item.status === "NOT_RENEWED").length,
     recalled: all.filter((item) => item.status === "VOID").length,
   };
   const rows = tab
     ? all.filter((item) => {
+        if (tab === "prepared") return item.status === "PREPARED";
         if (tab === "pending") return item.status === "ISSUED";
         if (tab === "signed") return item.status === "SIGNED" || item.status === "RENEWED";
-        if (tab === "renewable") return item.status === "SIGNED" && renewable(item.signedAt);
+        if (tab === "renewable") return renewable(item);
         if (tab === "not_renewed") return item.status === "NOT_RENEWED";
         if (tab === "recalled") return item.status === "VOID";
         return false;
@@ -416,11 +507,11 @@ export function IssuedContractsPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="合約管理"
-        description="發出的合約依狀態分開追蹤。用錯範本或欄位時，待上傳的可以修改；已經發給廠商的可以收回。"
-        actions={<Link to="/admin/contracts/issue" className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline">＋ 發送合約</Link>}
+        description="已確認內容（PREPARED）業者尚不可見；已核定後自動送出。待上傳可改；已發給業者可收回。"
+        actions={<Link to="/admin/contracts/issue" className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline">＋ 確認合約內容</Link>}
       />
       <RenewalReminderEditor />
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         {contractAdminTabs.map((item) => (
           <StatCard key={item.id} label={item.label} value={counts[item.id]} active={tab === item.id} onClick={() => selectTab(item.id)} />
         ))}
@@ -430,10 +521,11 @@ export function IssuedContractsPage() {
           <SectionHeader
             title={`${tabLabel}列表`}
             hint={
-              tab === "pending" ? "等業者下載 PDF、蓋章後上傳。用錯可以修改，或收回後重發。"
+              tab === "prepared" ? "承辦已確認、業者尚不可見。申請已核定後系統會自動送出。"
+                : tab === "pending" ? "等業者下載 PDF、蓋章後上傳。用錯可以修改，或收回後重發。"
                 : tab === "signed" ? "已簽約以實際上傳 PDF 當日為簽約日期。發錯請收回後重發。"
                   : tab === "renewable" ? `效期一年、剩餘 ${reminderDays} 天內的已簽約。續約付款方式尚未定。`
-                    : tab === "recalled" ? "已從廠商端收回。可以再到發送合約，發一份正確的。"
+                    : tab === "recalled" ? "已從廠商端收回。可以再到確認合約內容，確認一份正確的。"
                       : "業者已登記為未續約的合約。"
             }
           />
@@ -475,7 +567,7 @@ export function IssuedContractsPage() {
                             : "—"}
                       </td>
                       {tab === "renewable" ? (
-                        <td className="p-3">{item.signedAt ? `約 ${daysUntilContractExpiry(item.signedAt)} 天` : "—"}</td>
+                        <td className="p-3">{item.expiresOn ? `${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天）` : "—"}</td>
                       ) : null}
                       <td className="p-3">
                         <button type="button" className="text-[var(--link)] underline" onClick={() => setPreviewId(item.id)}>
@@ -567,13 +659,17 @@ export function IssuedContractDetailPage() {
   const [notice, setNotice] = useState<Notice>(null);
   const [recalling, setRecalling] = useState(false);
   useEffect(() => {
-    if (item && item.status !== "ISSUED") setEditing(false);
+    if (item && item.status !== "ISSUED" && item.status !== "PREPARED") setEditing(false);
   }, [item]);
   return (
     <div className="space-y-4">
       <AdminPageHeader
         title={item?.contractNo ?? "合約"}
-        description="待上傳的合約可以改範本和黃底欄位。已經發給廠商的，可以收回；收回後廠商看不到，也不能再上傳。"
+        description={
+          item?.status === "PREPARED"
+            ? "此份為內部已確認內容，業者尚不可見；申請已核定後系統會自動送出。仍可修改範本與欄位。"
+            : "待上傳的合約可以改範本和黃底欄位。已經發給廠商的，可以收回；收回後廠商看不到，也不能再上傳。"
+        }
         actions={<Link className="text-sm text-[var(--link)] underline" to="/admin/contracts">回到合約管理</Link>}
       />
       {detail.isLoading ? <p>載入中…</p> : null}
@@ -588,14 +684,28 @@ export function IssuedContractDetailPage() {
           <p className="mt-3 text-sm leading-7">{statusNote(item.status)}</p>
           {item.signedAt ? <p className="mt-3 text-sm font-medium">簽約日期（上傳 PDF）：{formatSignedDate(item.signedAt)}</p> : null}
           {item.signerName ? <p className="mt-1 text-sm text-[var(--muted)]">上傳人 {item.signerName}</p> : null}
-          {item.status === "SIGNED" && item.signedAt && isContractRenewalDue(item.signedAt, new Date(), reminderDays) ? (
-            <p className="mt-2 text-sm text-amber-800">剩餘約 {daysUntilContractExpiry(item.signedAt)} 天到期，列在「可續約」。續約付款方式尚未定。</p>
+          {item.expiresOn ? (
+            <p className="mt-2 text-sm font-medium">
+              到期日 {item.expiresOn}
+              {item.certificateValidUntil ? "（與證書效期相同，可於核發證書調整）" : "（尚無證書，暫依簽署日＋一年）"}
+            </p>
           ) : null}
+          {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays) ? (
+            <p className="mt-2 text-sm text-amber-800">剩餘約 {daysUntilDateOnly(item.expiresOn)} 天到期，列在「可續約」。續約付款方式尚未定。</p>
+          ) : null}
+          {item.status === "RENEWED" && item.signedAt ? (() => {
+            const term = consecutiveContractTerm(item.signedAt);
+            return term ? (
+              <p className="mt-2 text-sm text-[var(--muted)]">
+                接續效期建議自舊約到期 {term.previousEndsOn} 隔日：{term.startsOn}～{term.endsOn}（審查可提早完成；新約／新證未到起算日前不算生效）。
+              </p>
+            ) : null;
+          })() : null}
           <div className="mt-4 flex flex-wrap gap-3">
             <Button onClick={async () => downloadBlob(await services.contractDocument(item.id))}>
               {item.hasPdf ? "下載業者上傳 PDF" : "下載待蓋章 PDF"}
             </Button>
-            {item.status === "ISSUED" ? (
+            {item.status === "ISSUED" || item.status === "PREPARED" ? (
               <Button type="button" onClick={() => { setEditing((open) => !open); setParams(editing ? {} : { edit: "1" }, { replace: true }); }}>
                 {editing ? "關閉修改" : "修改合約"}
               </Button>
@@ -630,7 +740,7 @@ export function IssuedContractDetailPage() {
             ) : null}
           </div>
           <NoticeText notice={notice} />
-          {editing && item.status === "ISSUED" ? (
+          {editing && (item.status === "ISSUED" || item.status === "PREPARED") ? (
             <ContractReviseForm
               item={item}
               onClose={() => { setEditing(false); setParams({}, { replace: true }); }}
@@ -680,12 +790,101 @@ function ContractReviseForm({
     }
     return next;
   });
+  const [productNames, setProductNames] = useState<Record<string, string>>(() => {
+    const next: Record<string, string> = {};
+    for (let slot = 1; slot <= 7; slot += 1) {
+      next[`productNameZh${slot}`] = String(fill?.[`productNameZh${slot}` as keyof NonNullable<typeof fill>] ?? "");
+      next[`productNameEn${slot}`] = String(fill?.[`productNameEn${slot}` as keyof NonNullable<typeof fill>] ?? "");
+    }
+    return next;
+  });
+  const [bodySnapshot, setBodySnapshot] = useState(() => ensureContractHtml(item.body));
+  const [bodyDirty, setBodyDirty] = useState(true);
+  const [bodyEditorKey, setBodyEditorKey] = useState(0);
   const [message, setMessage] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!templateId && templates.data?.[0]) setTemplateId(templates.data[0].id);
   }, [templateId, templates.data]);
   const checkValue = (key: string) => Boolean(checks[key]);
+  const setCheck = (key: string, checked: boolean) => setChecks((current) => applyContractCheckToggle(current, key, checked));
+  const productCount = productCountFromChecks(checks);
+  const selectedTemplate = templates.data?.find((row) => row.id === templateId) ?? null;
+  const autoRenderedBody = useMemo(() => {
+    if (!selectedTemplate) return "";
+    return renderContractBody(selectedTemplate.body, {
+      organizationName: item.organizationName,
+      taxId: partyBTaxId || "",
+      contractNo: item.contractNo,
+      issuedOn: fill?.issuedOn ?? "",
+      siteName,
+      feeAmount,
+      checkHalalKitchen: checkValue("checkHalalKitchen"),
+      checkHalalRestaurant: checkValue("checkHalalRestaurant"),
+      checkMuslimFriendlyRestaurant: checkValue("checkMuslimFriendlyRestaurant"),
+      checkMealBreakfast: checkValue("checkMealBreakfast"),
+      checkMealLunch: checkValue("checkMealLunch"),
+      checkMealDinner: checkValue("checkMealDinner"),
+      checkMealDrink: checkValue("checkMealDrink"),
+      checkMealSnack: checkValue("checkMealSnack"),
+      checkFullHalalKitchen: checkValue("checkFullHalalKitchen"),
+      checkPartialKitchen: checkValue("checkPartialKitchen"),
+      checkRestaurantRestroom: checkValue("checkRestaurantRestroom"),
+      lodgingWithBreakfast: checkValue("lodgingWithBreakfast"),
+      lodgingWithoutBreakfast: checkValue("lodgingWithoutBreakfast"),
+      itemBreakfast: checkValue("itemBreakfast"),
+      itemGuestRoom: checkValue("itemGuestRoom"),
+      checkExperience: checkValue("checkExperience"),
+      checkExperienceWithFood: checkValue("checkExperienceWithFood"),
+      checkExperienceWithoutFood: checkValue("checkExperienceWithoutFood"),
+      checkEnvironment: checkValue("checkEnvironment"),
+      checkShop: checkValue("checkShop"),
+      productFood: checkValue("productFood"),
+      productNonFood: checkValue("productNonFood"),
+      productCount1: checkValue("productCount1"),
+      productCount2: checkValue("productCount2"),
+      productCount3: checkValue("productCount3"),
+      productCount4: checkValue("productCount4"),
+      productCount5: checkValue("productCount5"),
+      productCount6: checkValue("productCount6"),
+      productCount7: checkValue("productCount7"),
+      productNameZh1: productNames.productNameZh1,
+      productNameEn1: productNames.productNameEn1,
+      productNameZh2: productNames.productNameZh2,
+      productNameEn2: productNames.productNameEn2,
+      productNameZh3: productNames.productNameZh3,
+      productNameEn3: productNames.productNameEn3,
+      productNameZh4: productNames.productNameZh4,
+      productNameEn4: productNames.productNameEn4,
+      productNameZh5: productNames.productNameZh5,
+      productNameEn5: productNames.productNameEn5,
+      productNameZh6: productNames.productNameZh6,
+      productNameEn6: productNames.productNameEn6,
+      productNameZh7: productNames.productNameZh7,
+      productNameEn7: productNames.productNameEn7,
+      partyBName,
+      partyBAddress,
+      partyBOwner,
+      partyBTaxId,
+    });
+  }, [
+    selectedTemplate,
+    item.organizationName,
+    item.contractNo,
+    fill?.issuedOn,
+    siteName,
+    feeAmount,
+    checks,
+    productNames,
+    partyBName,
+    partyBAddress,
+    partyBOwner,
+    partyBTaxId,
+  ]);
+  useEffect(() => {
+    if (!autoRenderedBody || bodyDirty) return;
+    setBodySnapshot(autoRenderedBody);
+  }, [autoRenderedBody, bodyDirty]);
   return (
     <form
       className="mt-4 space-y-4 rounded-md border border-amber-200 bg-amber-50 p-3"
@@ -703,11 +902,15 @@ function ContractReviseForm({
             partyBAddress,
             partyBOwner,
             partyBTaxId,
+            bodySnapshot: ensureContractHtml(bodySnapshot),
             checkHalalKitchen: checkValue("checkHalalKitchen"),
             checkHalalRestaurant: checkValue("checkHalalRestaurant"),
             checkMuslimFriendlyRestaurant: checkValue("checkMuslimFriendlyRestaurant"),
-            checkMealService: checkValue("checkMealService"),
-            checkDrinksSnacks: checkValue("checkDrinksSnacks"),
+            checkMealBreakfast: checkValue("checkMealBreakfast"),
+            checkMealLunch: checkValue("checkMealLunch"),
+            checkMealDinner: checkValue("checkMealDinner"),
+            checkMealDrink: checkValue("checkMealDrink"),
+            checkMealSnack: checkValue("checkMealSnack"),
             checkFullHalalKitchen: checkValue("checkFullHalalKitchen"),
             checkPartialKitchen: checkValue("checkPartialKitchen"),
             checkRestaurantRestroom: checkValue("checkRestaurantRestroom"),
@@ -720,6 +923,29 @@ function ContractReviseForm({
             checkExperienceWithoutFood: checkValue("checkExperienceWithoutFood"),
             checkEnvironment: checkValue("checkEnvironment"),
             checkShop: checkValue("checkShop"),
+            productFood: checkValue("productFood"),
+            productNonFood: checkValue("productNonFood"),
+            productCount1: checkValue("productCount1"),
+            productCount2: checkValue("productCount2"),
+            productCount3: checkValue("productCount3"),
+            productCount4: checkValue("productCount4"),
+            productCount5: checkValue("productCount5"),
+            productCount6: checkValue("productCount6"),
+            productCount7: checkValue("productCount7"),
+            productNameZh1: productNames.productNameZh1,
+            productNameEn1: productNames.productNameEn1,
+            productNameZh2: productNames.productNameZh2,
+            productNameEn2: productNames.productNameEn2,
+            productNameZh3: productNames.productNameZh3,
+            productNameEn3: productNames.productNameEn3,
+            productNameZh4: productNames.productNameZh4,
+            productNameEn4: productNames.productNameEn4,
+            productNameZh5: productNames.productNameZh5,
+            productNameEn5: productNames.productNameEn5,
+            productNameZh6: productNames.productNameZh6,
+            productNameEn6: productNames.productNameEn6,
+            productNameZh7: productNames.productNameZh7,
+            productNameEn7: productNames.productNameEn7,
           });
           await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
           await client.invalidateQueries({ queryKey: ["admin-contracts"] });
@@ -749,7 +975,7 @@ function ContractReviseForm({
             <div className="grid gap-2 sm:grid-cols-2">
               {group.items.map((box) => (
                 <label key={box.key} className="flex items-center gap-2">
-                  <input type="checkbox" checked={checkValue(box.key)} onChange={(event) => setChecks((current) => ({ ...current, [box.key]: event.target.checked }))} />
+                  <input type="checkbox" checked={checkValue(box.key)} onChange={(event) => setCheck(box.key, event.target.checked)} />
                   {box.label}
                 </label>
               ))}
@@ -757,12 +983,66 @@ function ContractReviseForm({
           </div>
         ))}
       </div>
+      {productCount > 0 ? (
+        <div className="space-y-3 rounded-md border border-amber-100 bg-white/70 p-3">
+          <p className="font-medium text-amber-950">契約產品品項（分開填寫，共 {productCount} 項）</p>
+          {Array.from({ length: productCount }, (_, index) => {
+            const slot = index + 1;
+            return (
+              <div key={slot} className="grid gap-2 sm:grid-cols-2">
+                <Field label={`商品 ${slot} 中文`}>
+                  <TextInput
+                    value={productNames[`productNameZh${slot}`] ?? ""}
+                    onChange={(event) => setProductNames((current) => ({ ...current, [`productNameZh${slot}`]: event.target.value }))}
+                  />
+                </Field>
+                <Field label={`商品 ${slot} 英文`}>
+                  <TextInput
+                    value={productNames[`productNameEn${slot}`] ?? ""}
+                    onChange={(event) => setProductNames((current) => ({ ...current, [`productNameEn${slot}`]: event.target.value }))}
+                  />
+                </Field>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       <Field label="乙方名稱"><TextInput value={partyBName} onChange={(event) => setPartyBName(event.target.value)} /></Field>
       <Field label="乙方地址"><TextInput value={partyBAddress} onChange={(event) => setPartyBAddress(event.target.value)} /></Field>
       <Field label="乙方負責人"><TextInput value={partyBOwner} onChange={(event) => setPartyBOwner(event.target.value)} /></Field>
       <Field label="乙方統一編號"><TextInput value={partyBTaxId} onChange={(event) => setPartyBTaxId(event.target.value)} /></Field>
+      <div className="space-y-3 rounded-md border border-amber-100 bg-white/80 p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="text-sm font-medium text-amber-950">完整合約全文</p>
+            <p className="text-sm text-[var(--muted)]">
+              微調只寫入本合約快照，不會改範本原檔。
+              {bodyDirty ? "（已手動微調）" : null}
+            </p>
+          </div>
+          <Button
+            type="button"
+            disabled={!autoRenderedBody}
+            onClick={() => {
+              setBodyDirty(false);
+              setBodySnapshot(autoRenderedBody);
+              setBodyEditorKey((key) => key + 1);
+            }}
+          >
+            依欄位重新產生全文
+          </Button>
+        </div>
+        <ContractRichEditor
+          contentKey={`revise:${item.id}:${templateId}:${bodyEditorKey}`}
+          value={bodySnapshot}
+          onChange={(html) => {
+            setBodyDirty(true);
+            setBodySnapshot(html);
+          }}
+        />
+      </div>
       <div className="flex flex-wrap gap-3">
-        <Button type="submit" disabled={busy || !templateId}>儲存修改</Button>
+        <Button type="submit" disabled={busy || !templateId || bodySnapshot.trim().length < 20}>儲存修改</Button>
         <Button type="button" onClick={onClose}>取消</Button>
       </div>
       <NoticeText notice={message} />
@@ -771,6 +1051,7 @@ function ContractReviseForm({
 }
 
 function statusNote(status: ContractStatus) {
+  if (status === "PREPARED") return "承辦已確認內容，業者尚不可見。申請已核定後系統會自動送出；此時仍可修改。";
   if (status === "ISSUED") return "這份合約已發給業者，還在等下載 PDF、蓋章後上傳。用錯範本或欄位可以直接修改；若要讓業者看不到，請收回。";
   if (status === "SIGNED") return "業者已上傳蓋章 PDF。簽約日期以實際上傳當日為準。這份不能直接改內文；若發錯，請收回後重新發送。";
   if (status === "RENEWED") return "業者已把這份合約登記為已續約。續約費用與是否重新現場複審仍待確認。發錯可以收回後重發。";
@@ -779,7 +1060,6 @@ function statusNote(status: ContractStatus) {
 }
 
 type IssuableOrg = Awaited<ReturnType<Services["issuableOrganizations"]>>[number];
-type IssuableApp = IssuableOrg["pendingApplications"][number];
 
 export function IssueContractPage() {
   const services = useServices();
@@ -788,193 +1068,278 @@ export function IssueContractPage() {
   const [searchParams] = useSearchParams();
   const presetOrgId = searchParams.get("organizationId") ?? "";
   const presetPaymentId = searchParams.get("paymentId") ?? "";
-  const presetRemitNote = searchParams.get("remitNote") ?? "";
-  const fromReconcile = Boolean(presetPaymentId);
+  const fromPayment = Boolean(presetPaymentId);
   const templates = useQuery({ queryKey: ["contract-templates"], queryFn: () => services.contractTemplates() });
-  const issuable = useQuery({ queryKey: ["issuable-organizations"], queryFn: () => services.issuableOrganizations() });
   const paymentDesk = useQuery({
     queryKey: ["payment-desk"],
     queryFn: () => services.paymentDesk(),
-    enabled: fromReconcile,
   });
-  const orgList = useQuery({
-    queryKey: ["admin-organizations", "issue"],
-    queryFn: () => services.organizations(),
-    enabled: fromReconcile,
+  const adminContracts = useQuery({
+    queryKey: ["admin-contracts", "issue-prepare"],
+    queryFn: () => services.adminContracts(),
   });
   const [issueTemplateId, setIssueTemplateId] = useState("");
   const [organizationId, setOrganizationId] = useState(presetOrgId);
-  const [applicationId, setApplicationId] = useState("");
   const [siteName, setSiteName] = useState("");
   const [feeAmount, setFeeAmount] = useState("");
   const [categoryChecks, setCategoryChecks] = useState<Record<string, boolean>>({});
+  const [productNames, setProductNames] = useState<Record<string, string>>({});
   const [partyBName, setPartyBName] = useState("");
   const [partyBAddress, setPartyBAddress] = useState("");
   const [partyBOwner, setPartyBOwner] = useState("");
   const [partyBTaxId, setPartyBTaxId] = useState("");
+  const [bodySnapshot, setBodySnapshot] = useState("");
+  const [bodyDirty, setBodyDirty] = useState(false);
+  const [bodyEditorKey, setBodyEditorKey] = useState(0);
   const [message, setMessage] = useState<Notice>(null);
-  const [orgPickerOpen, setOrgPickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [remitNote, setRemitNote] = useState(presetRemitNote);
-  const [viewingReceipt, setViewingReceipt] = useState(false);
-  const pendingPayment = paymentDesk.data?.awaitingReconciliation.find((item) => item.id === presetPaymentId) ?? null;
-  /** 核帳發約：只帶業者基本資料；不帶同業者其他申請，避免第二案綁到第一案。 */
+  const pendingPreparePayments = useMemo(() => {
+    const contracts = adminContracts.data ?? [];
+    return (paymentDesk.data?.payments ?? []).filter((item) => {
+      if (item.status !== "PAID" || (item.kind ?? "VERIFICATION") !== "VERIFICATION") return false;
+      if (paymentHasPreparedContract(item.id, contracts, item)) return false;
+      return !contracts.some((row) => row.paymentId === item.id && row.status !== "VOID");
+    });
+  }, [paymentDesk.data?.payments, adminContracts.data]);
+  // 確認合約：只認已核帳（PAID）且尚未有有效合約的付款。
+  const pendingPayment = useMemo(() => {
+    if (!presetPaymentId) return null;
+    return pendingPreparePayments.find((item) => item.id === presetPaymentId)
+      ?? paymentDesk.data?.payments.find((item) => item.id === presetPaymentId && item.status === "PAID")
+      ?? null;
+  }, [presetPaymentId, pendingPreparePayments, paymentDesk.data?.payments]);
+  // 承辦確認合約不必打會員列表（users.manage）；單位資料以付款快照為準。
   const paymentOrg = useMemo<IssuableOrg | null>(() => {
-    if (!fromReconcile || !pendingPayment) return null;
-    const fromList = (issuable.data ?? []).find((item) => item.id === pendingPayment.organizationId);
-    const org = (orgList.data ?? []).find((item) => item.id === pendingPayment.organizationId);
+    if (!fromPayment || !pendingPayment) return null;
+    const snap = pendingPayment.applicantSnapshot;
     return {
       id: pendingPayment.organizationId,
-      organizationName: fromList?.organizationName ?? org?.organizationName ?? pendingPayment.organizationName,
-      taxId: fromList?.taxId ?? org?.taxId ?? null,
-      address: fromList?.address ?? org?.address ?? null,
-      contactName: fromList?.contactName ?? org?.contactName ?? null,
+      organizationName: snap?.organizationName ?? pendingPayment.organizationName,
+      taxId: snap?.taxId ?? null,
+      address: snap?.address ?? null,
+      contactName: snap?.contactName ?? null,
       pendingApplications: [],
     };
-  }, [fromReconcile, pendingPayment, issuable.data, orgList.data]);
-  const unlocked = useMemo(() => {
-    if (fromReconcile) {
-      if (!paymentOrg) return [];
-      return [paymentOrg];
-    }
-    return issuable.data ?? [];
-  }, [fromReconcile, issuable.data, paymentOrg]);
-  const selectedOrg = unlocked.find((item) => item.id === organizationId) ?? null;
-  const pendingApps = fromReconcile ? [] : (selectedOrg?.pendingApplications ?? []);
-  const selectedApp = pendingApps.find((item) => item.id === applicationId) ?? null;
-  const applyApplication = (app: IssuableApp | null) => {
-    if (!app) {
-      setApplicationId("");
-      return;
-    }
-    // 只選定要綁的申請；場域名稱與驗證勾選一律由管理員自行填寫
-    setApplicationId(app.id);
-  };
+  }, [fromPayment, pendingPayment]);
+  const selectedOrg = paymentOrg;
+  const resolvedPaymentId = pendingPayment?.id ?? "";
   useEffect(() => {
     if (presetOrgId) setOrganizationId(presetOrgId);
   }, [presetOrgId]);
+  const issueCategoryCode = pendingPayment?.applicantSnapshot?.categoryCode ?? null;
+  const isProductIssue = issueCategoryCode === "CAT_02";
+  const isTravelIssue = issueCategoryCode === "CAT_05";
   useEffect(() => {
-    setRemitNote(presetRemitNote);
-  }, [presetRemitNote]);
-  useEffect(() => {
-    if (!issueTemplateId && templates.data?.[0]) setIssueTemplateId(templates.data[0].id);
-  }, [issueTemplateId, templates.data]);
+    if (!templates.data?.length) return;
+    if (isProductIssue) {
+      const productTpl = templates.data.find((item) => item.code === CONTRACT_TEMPLATE_CODE_PRODUCT);
+      if (productTpl) {
+        setIssueTemplateId(productTpl.id);
+        return;
+      }
+    }
+    if (isTravelIssue) {
+      const travelTpl = templates.data.find((item) => item.code === CONTRACT_TEMPLATE_CODE_TRAVEL);
+      if (travelTpl) {
+        setIssueTemplateId(travelTpl.id);
+        return;
+      }
+    }
+    if (!issueTemplateId) setIssueTemplateId(templates.data[0]!.id);
+  }, [issueTemplateId, templates.data, pendingPayment?.id, isProductIssue, isTravelIssue]);
   useEffect(() => {
     if (!pendingPayment) return;
+    const snap = pendingPayment.applicantSnapshot;
+    setOrganizationId(pendingPayment.organizationId);
     setFeeAmount(String(pendingPayment.amount));
-  }, [pendingPayment?.id]);
-  useEffect(() => {
-    if (!selectedOrg) return;
-    setPartyBName(selectedOrg.organizationName);
-    setPartyBAddress(selectedOrg.address ?? "");
-    setPartyBOwner(selectedOrg.contactName ?? "");
-    setPartyBTaxId(selectedOrg.taxId ?? "");
-    // 不自動綁申請、不自動帶場域名稱、不自動勾選驗證項目
-    setApplicationId("");
-    setSiteName("");
-    setCategoryChecks({});
-  }, [selectedOrg?.id]);
+    const fromSnapshot = {
+      ...contractChecksFromRecord(snap?.verificationChecks),
+      ...mealChecksFromLabels(snap?.meals),
+    };
+    setCategoryChecks(Object.values(fromSnapshot).some(Boolean) ? fromSnapshot : {});
+    const venue = snap?.venueName?.trim();
+    if (venue) setSiteName(venue);
+    else if (isProductIssue || isTravelIssue) setSiteName(snap?.organizationName ?? pendingPayment.organizationName);
+    else setSiteName(snap?.organizationName ?? "");
+    setPartyBName(snap?.organizationName ?? pendingPayment.organizationName);
+    setPartyBAddress(snap?.address ?? "");
+    setPartyBOwner(snap?.contactName ?? "");
+    setPartyBTaxId(snap?.taxId ?? "");
+    const names: Record<string, string> = {};
+    (snap?.productItems ?? []).forEach((item, index) => {
+      const slot = index + 1;
+      names[`productNameZh${slot}`] = item.zh;
+      names[`productNameEn${slot}`] = item.en;
+    });
+    setProductNames(names);
+  }, [pendingPayment?.id, isProductIssue, isTravelIssue]);
   const checkValue = (key: string) => Boolean(categoryChecks[key]);
-  const setCheck = (key: string, checked: boolean) => setCategoryChecks((current) => ({ ...current, [key]: checked }));
-  const showForm = unlocked.length > 0 || (fromReconcile && Boolean(paymentOrg));
-  const loading = issuable.isLoading || (fromReconcile && (paymentDesk.isLoading || orgList.isLoading));
+  const setCheck = (key: string, checked: boolean) => setCategoryChecks((current) => applyContractCheckToggle(current, key, checked));
+  const productCount = productCountFromChecks(categoryChecks);
+  const checksFromApplicant = Object.values(categoryChecks).some(Boolean);
+  const selectedTemplate = templates.data?.find((item) => item.id === issueTemplateId) ?? null;
+  const autoRenderedBody = useMemo(() => {
+    if (!selectedTemplate || !selectedOrg) return "";
+    return renderContractBody(selectedTemplate.body, {
+      organizationName: selectedOrg.organizationName,
+      taxId: selectedOrg.taxId ?? "",
+      contractNo: "（確認後產生）",
+      // 確認內容階段起算日留空；複審通過隔日才寫入。
+      issuedOn: "",
+      siteName,
+      feeAmount,
+      checkHalalKitchen: checkValue("checkHalalKitchen"),
+      checkHalalRestaurant: checkValue("checkHalalRestaurant"),
+      checkMuslimFriendlyRestaurant: checkValue("checkMuslimFriendlyRestaurant"),
+      checkMealBreakfast: checkValue("checkMealBreakfast"),
+      checkMealLunch: checkValue("checkMealLunch"),
+      checkMealDinner: checkValue("checkMealDinner"),
+      checkMealDrink: checkValue("checkMealDrink"),
+      checkMealSnack: checkValue("checkMealSnack"),
+      checkFullHalalKitchen: checkValue("checkFullHalalKitchen"),
+      checkPartialKitchen: checkValue("checkPartialKitchen"),
+      checkRestaurantRestroom: checkValue("checkRestaurantRestroom"),
+      lodgingWithBreakfast: checkValue("lodgingWithBreakfast"),
+      lodgingWithoutBreakfast: checkValue("lodgingWithoutBreakfast"),
+      itemBreakfast: checkValue("itemBreakfast"),
+      itemGuestRoom: checkValue("itemGuestRoom"),
+      checkExperience: checkValue("checkExperience"),
+      checkExperienceWithFood: checkValue("checkExperienceWithFood"),
+      checkExperienceWithoutFood: checkValue("checkExperienceWithoutFood"),
+      checkEnvironment: checkValue("checkEnvironment"),
+      checkShop: checkValue("checkShop"),
+      productFood: checkValue("productFood"),
+      productNonFood: checkValue("productNonFood"),
+      productCount1: checkValue("productCount1"),
+      productCount2: checkValue("productCount2"),
+      productCount3: checkValue("productCount3"),
+      productCount4: checkValue("productCount4"),
+      productCount5: checkValue("productCount5"),
+      productCount6: checkValue("productCount6"),
+      productCount7: checkValue("productCount7"),
+      productNameZh1: productNames.productNameZh1,
+      productNameEn1: productNames.productNameEn1,
+      productNameZh2: productNames.productNameZh2,
+      productNameEn2: productNames.productNameEn2,
+      productNameZh3: productNames.productNameZh3,
+      productNameEn3: productNames.productNameEn3,
+      productNameZh4: productNames.productNameZh4,
+      productNameEn4: productNames.productNameEn4,
+      productNameZh5: productNames.productNameZh5,
+      productNameEn5: productNames.productNameEn5,
+      productNameZh6: productNames.productNameZh6,
+      productNameEn6: productNames.productNameEn6,
+      productNameZh7: productNames.productNameZh7,
+      productNameEn7: productNames.productNameEn7,
+      partyBName: partyBName || selectedOrg.organizationName,
+      partyBAddress: partyBAddress || selectedOrg.address || "",
+      partyBOwner: partyBOwner || selectedOrg.contactName || "",
+      partyBTaxId: partyBTaxId || selectedOrg.taxId || "",
+    });
+  }, [
+    selectedTemplate,
+    selectedOrg,
+    siteName,
+    feeAmount,
+    categoryChecks,
+    productNames,
+    partyBName,
+    partyBAddress,
+    partyBOwner,
+    partyBTaxId,
+  ]);
+  useEffect(() => {
+    // 換付款／範本時重開全文；微調過則保留，直到按「依欄位重新產生」。
+    setBodyDirty(false);
+    setBodyEditorKey((key) => key + 1);
+  }, [pendingPayment?.id, issueTemplateId]);
+  useEffect(() => {
+    if (!autoRenderedBody || bodyDirty) return;
+    setBodySnapshot(autoRenderedBody);
+  }, [autoRenderedBody, bodyDirty]);
+  const loading = paymentDesk.isLoading || adminContracts.isLoading;
+  const prepareAlreadyDone = fromPayment
+    && paymentDesk.isFetched
+    && adminContracts.isFetched
+    && Boolean(presetPaymentId)
+    && !pendingPreparePayments.some((item) => item.id === presetPaymentId)
+    && Boolean(paymentDesk.data?.payments.some((item) => item.id === presetPaymentId && item.status === "PAID"));
+  const prepareMissing = fromPayment && paymentDesk.isFetched && !pendingPayment && !prepareAlreadyDone;
+
+  if (!fromPayment) {
+    return (
+      <div className="space-y-4">
+        <AdminPageHeader
+          title="確認合約內容"
+          description="下列為會計已核帳、尚未確認合約內容的廠商。點進去後會依選方案資料帶入類別、方案與相關欄位。"
+        />
+        {loading ? <p>載入中…</p> : null}
+        {!loading && pendingPreparePayments.length === 0 ? (
+          <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
+            <p className="font-medium text-[var(--ink)]">目前沒有待確認合約的業者</p>
+            <p className="leading-6 text-[var(--muted)]">請先完成會計核帳；核帳後會出現在此，供承辦確認合約內容。</p>
+            <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/payments/reconciliation">去報價與核帳</Link>
+          </div>
+        ) : null}
+        {!loading && pendingPreparePayments.length > 0 ? (
+          <Card>
+            <DataTable columns={["業者", "方案／類別", "金額", "核帳時間", "承辦", "操作"]}>
+              {pendingPreparePayments.map((row) => (
+                <PreparePaymentRow key={row.id} row={row} />
+              ))}
+            </DataTable>
+          </Card>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <AdminPageHeader
-        title={fromReconcile ? "核帳並發約" : "發送合約"}
-        description={
-          fromReconcile
-            ? "先核對繳費單據與匯款備註，再填寫合約。按下送出後才會同時完成核帳與發約；未送出前仍留在未核付款。"
-            : "僅已核帳業者可發約。發出後業者進未簽約，後台進未核合約。發錯可收回重發。"
-        }
+        title="確認合約內容"
+        description="只確認內容與黃底欄位；發出／起算日此階段留空，複審通過隔日才寫入。合約到期日與證書效期一致（核發證書時可選）。核定後系統才自動送出給業者。"
+        actions={<Link to="/admin/contracts/issue" className="btn rounded-md px-3 py-2 text-sm no-underline">回列表</Link>}
       />
-      {fromReconcile && paymentDesk.isFetched && !pendingPayment ? (
+      {prepareMissing ? (
         <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
-          <p className="font-medium text-[var(--ink)]">這筆未核付款已不存在或已處理</p>
-          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/cases?focus=payment-review">回未核付款</Link>
+          <p className="font-medium text-[var(--ink)]">這筆已核帳付款不存在或尚未核帳</p>
+          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts/issue">回待確認列表</Link>
+        </div>
+      ) : null}
+      {prepareAlreadyDone ? (
+        <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
+          <p className="font-medium text-[var(--ink)]">這筆付款已確認過合約內容</p>
+          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts/issue">回待確認列表</Link>
         </div>
       ) : null}
       {loading ? <p>載入中…</p> : null}
-      {!loading && !showForm && !fromReconcile ? (
-        <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
-          <p className="font-medium text-[var(--ink)]">目前沒有可發約的業者</p>
-          <p className="leading-6 text-[var(--muted)]">業者上傳單據後，請從未核付款「核帳並發約」進入此頁。</p>
-          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/cases?focus=payment-review">去未核付款</Link>
-        </div>
-      ) : null}
-      {showForm && (!fromReconcile || pendingPayment) ? (
+      {!loading && pendingPayment && selectedOrg ? (
       <>
-      {fromReconcile && pendingPayment ? (
-        <Card>
-          <div className="space-y-4">
-            <SectionHeader title="核帳內容" hint="核對業者上傳的繳費單據後，再往下填寫合約。" />
-            <dl className="grid gap-3 text-sm sm:grid-cols-2">
-              <div>
-                <dt className="text-[var(--muted)]">業者</dt>
-                <dd className="mt-1 font-medium">
-                  <OrgLink name={pendingPayment.organizationName} organizationId={pendingPayment.organizationId} />
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[var(--muted)]">方案</dt>
-                <dd className="mt-1 font-medium">{pendingPayment.planName}</dd>
-              </div>
-              <div>
-                <dt className="text-[var(--muted)]">金額</dt>
-                <dd className="mt-1 font-medium">{pendingPayment.amount === 0 ? "免費" : formatTwd(pendingPayment.amount)}</dd>
-              </div>
-              <div>
-                <dt className="text-[var(--muted)]">匯款單號</dt>
-                <dd className="mt-1 font-medium">{pendingPayment.slipNo ?? "—"}</dd>
-              </div>
-              <div>
-                <dt className="text-[var(--muted)]">上傳時間</dt>
-                <dd className="mt-1 font-medium">{formatTaipei(pendingPayment.paidAt)}</dd>
-              </div>
-              <div>
-                <dt className="text-[var(--muted)]">繳費單據</dt>
-                <dd className="mt-1">
-                  {pendingPayment.receiptUploaded ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{pendingPayment.receiptName ?? "已上傳"}</span>
-                      <Button type="button" variant="ghost" onClick={() => setViewingReceipt(true)}>看單據</Button>
-                    </div>
-                  ) : (
-                    <span className="font-medium text-[var(--danger)]">尚未上傳單據</span>
-                  )}
-                </dd>
-              </div>
-            </dl>
-            <Field label="匯款備註（選填）" hint="可記錄實際匯款資訊；送出時會一併寫入此筆付款。">
-              <TextArea
-                value={remitNote}
-                onChange={(event) => setRemitNote(event.target.value)}
-                rows={3}
-                placeholder="例如匯款人、帳號末五碼、入帳日期"
-              />
-            </Field>
-          </div>
-        </Card>
-      ) : null}
       <Card>
-        {fromReconcile ? <SectionHeader title="發約內容" hint="勾選合約要顯示的內容後，與上方核帳一併送出。" /> : null}
-        <form className={`space-y-4${fromReconcile ? " mt-4" : ""}`} onSubmit={async (event) => {
+        <SectionHeader
+          title="方案摘要"
+          hint={`${pendingPayment.planName} · ${pendingPayment.amount === 0 ? "免費" : formatTwd(pendingPayment.amount)}${pendingPayment.applicantSnapshot?.planSummaryLabel ? ` · ${pendingPayment.applicantSnapshot.planSummaryLabel}` : ""}${pendingPayment.applicantSnapshot?.categoryCode ? ` · ${pendingPayment.applicantSnapshot.categoryCode}` : ""}${pendingPayment.assignedOfficerName ? ` · 承辦 ${pendingPayment.assignedOfficerName}` : ""}`}
+        />
+        <form className="mt-4 space-y-4" onSubmit={async (event) => {
           event.preventDefault();
           setSubmitting(true);
           try {
             const created = await services.issueContract({
               organizationId,
               templateId: issueTemplateId,
-              applicationId: fromReconcile ? null : (applicationId || null),
-              paymentId: presetPaymentId || null,
-              reconcileNote: remitNote.trim() || undefined,
+              applicationId: null,
+              paymentId: resolvedPaymentId || null,
               siteName,
               feeAmount,
               checkHalalKitchen: checkValue("checkHalalKitchen"),
               checkHalalRestaurant: checkValue("checkHalalRestaurant"),
               checkMuslimFriendlyRestaurant: checkValue("checkMuslimFriendlyRestaurant"),
-              checkMealService: checkValue("checkMealService"),
-              checkDrinksSnacks: checkValue("checkDrinksSnacks"),
+              checkMealBreakfast: checkValue("checkMealBreakfast"),
+              checkMealLunch: checkValue("checkMealLunch"),
+              checkMealDinner: checkValue("checkMealDinner"),
+              checkMealDrink: checkValue("checkMealDrink"),
+              checkMealSnack: checkValue("checkMealSnack"),
               checkFullHalalKitchen: checkValue("checkFullHalalKitchen"),
               checkPartialKitchen: checkValue("checkPartialKitchen"),
               checkRestaurantRestroom: checkValue("checkRestaurantRestroom"),
@@ -987,59 +1352,52 @@ export function IssueContractPage() {
               checkExperienceWithoutFood: checkValue("checkExperienceWithoutFood"),
               checkEnvironment: checkValue("checkEnvironment"),
               checkShop: checkValue("checkShop"),
+              productFood: checkValue("productFood"),
+              productNonFood: checkValue("productNonFood"),
+              productCount1: checkValue("productCount1"),
+              productCount2: checkValue("productCount2"),
+              productCount3: checkValue("productCount3"),
+              productCount4: checkValue("productCount4"),
+              productCount5: checkValue("productCount5"),
+              productCount6: checkValue("productCount6"),
+              productCount7: checkValue("productCount7"),
+              productNameZh1: productNames.productNameZh1,
+              productNameEn1: productNames.productNameEn1,
+              productNameZh2: productNames.productNameZh2,
+              productNameEn2: productNames.productNameEn2,
+              productNameZh3: productNames.productNameZh3,
+              productNameEn3: productNames.productNameEn3,
+              productNameZh4: productNames.productNameZh4,
+              productNameEn4: productNames.productNameEn4,
+              productNameZh5: productNames.productNameZh5,
+              productNameEn5: productNames.productNameEn5,
+              productNameZh6: productNames.productNameZh6,
+              productNameEn6: productNames.productNameEn6,
+              productNameZh7: productNames.productNameZh7,
+              productNameEn7: productNames.productNameEn7,
               partyBName,
               partyBAddress,
               partyBOwner,
               partyBTaxId,
+              bodySnapshot: ensureContractHtml(bodySnapshot),
             });
             await client.invalidateQueries({ queryKey: ["admin-contracts"] });
             await client.invalidateQueries({ queryKey: ["issuable-organizations"] });
             await client.invalidateQueries({ queryKey: ["payment-desk"] });
             await invalidateWorkspaceDesk(client);
+            setMessage("已確認合約內容。業者尚不可見；申請審核已核定後系統會自動送出。");
             navigate(`/admin/contracts/issued/${created.id}`);
           } catch (error) {
-            setMessage(failNotice(error instanceof ClientError ? error.message : "發出失敗"));
+            setMessage(failNotice(error instanceof ClientError ? error.message : "確認失敗"));
           } finally {
             setSubmitting(false);
           }
         }}>
           <div className="flex flex-wrap items-end gap-3">
-            <Field group label={fromReconcile ? "業者（核帳並發約）" : "業者（已核帳）"}>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="min-w-[16rem] rounded-md border border-[var(--line)] bg-white px-3 py-2 text-sm">
-                  {selectedOrg ? (
-                    <span>
-                      <OrgLink name={selectedOrg.organizationName} organizationId={selectedOrg.id} />
-                      {selectedOrg.taxId ? ` · ${selectedOrg.taxId}` : ""}
-                      {selectedApp ? ` · ${selectedApp.label}` : ""}
-                    </span>
-                  ) : (
-                    <span className="text-[var(--muted)]">尚未選擇業者</span>
-                  )}
-                </div>
-                {!fromReconcile ? (
-                <Button type="button" onClick={() => setOrgPickerOpen(true)} disabled={unlocked.length === 0}>
-                  搜尋業者
-                </Button>
-                ) : null}
-                {selectedOrg && !fromReconcile ? (
-                  <button
-                    type="button"
-                    className="text-sm text-[var(--link)] underline"
-                    onClick={() => {
-                      setOrganizationId("");
-                      setApplicationId("");
-                      setSiteName("");
-                      setCategoryChecks({});
-                      setPartyBName("");
-                      setPartyBAddress("");
-                      setPartyBOwner("");
-                      setPartyBTaxId("");
-                    }}
-                  >
-                    清除
-                  </button>
-                ) : null}
+            <Field group label="業者（已核帳待確認）">
+              <div className="min-w-[16rem] rounded-md border border-[var(--line)] bg-white px-3 py-2 text-sm">
+                <OrgLink name={selectedOrg.organizationName} organizationId={selectedOrg.id} />
+                {selectedOrg.taxId ? ` · ${selectedOrg.taxId}` : ""}
               </div>
             </Field>
             <Field label="範本版本">
@@ -1049,64 +1407,31 @@ export function IssueContractPage() {
               </select>
             </Field>
           </div>
-          {selectedOrg && !fromReconcile ? (
-            <div className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
-              <p className="text-sm font-medium">尚未完成合約的申請（選填）</p>
-              <p className="text-sm text-[var(--muted)]">選定申請只做綁定；驗證場域名稱與下方勾選請自行填寫，不會從申請帶入。</p>
-              {pendingApps.length === 0 ? (
-                <p className="text-sm text-[var(--muted)]">這家業者目前沒有待發約的申請，仍可手動填寫黃底欄位發約。</p>
-              ) : (
-                <div className="space-y-2">
-                  <label className="flex cursor-pointer items-start gap-2 rounded-md border border-[var(--line)] px-3 py-2 text-sm">
-                    <input
-                      type="radio"
-                      name="issue-application"
-                      checked={!applicationId}
-                      onChange={() => applyApplication(null)}
-                    />
-                    <span className="font-medium">不綁定申請</span>
-                  </label>
-                  {pendingApps.map((app) => (
-                    <label key={app.id} className="flex cursor-pointer items-start gap-2 rounded-md border border-[var(--line)] px-3 py-2 text-sm">
-                      <input
-                        type="radio"
-                        name="issue-application"
-                        checked={applicationId === app.id}
-                        onChange={() => applyApplication(app)}
-                      />
-                      <span>
-                        <span className="font-medium">{app.label}</span>
-                        <span className="mt-1 block text-[var(--muted)]">{app.applicationNo} · {applicationStatusLabels[app.status as keyof typeof applicationStatusLabels]?.label ?? app.status}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : null}
-          {fromReconcile ? (
-            <p className="text-sm text-[var(--muted)]">此筆核帳發約不綁定既有申請；驗證場域名稱與勾選項目請自行填寫。</p>
-          ) : null}
-          {orgPickerOpen ? (
-            <IssuableOrganizationPickerModal
-              organizations={unlocked}
-              onClose={() => setOrgPickerOpen(false)}
-              onPick={(org) => {
-                setOrganizationId(org.id);
-                setOrgPickerOpen(false);
-              }}
-            />
-          ) : null}
+          <p className="text-sm text-[var(--muted)]">
+            類別、方案金額、驗證勾選與單位資料已依選方案快照帶入，可再調整。下方會帶出完整合約；微調只影響本合約，不會改範本原檔。
+          </p>
           <div className="space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3">
-            <p className="text-sm font-medium text-amber-950">黃底欄位（管理員填寫）</p>
-            <Field label="驗證場域名稱" hint="請自行填寫，不會從其他申請帶入。">
+            <p className="text-sm font-medium text-amber-950">黃底欄位（承辦確認／可改）</p>
+            <Field
+              label={isTravelIssue ? "旅行社名稱" : "驗證場域名稱"}
+              hint={isTravelIssue ? "公版合約「名稱」欄；已依單位／選方案帶入，可再改。" : "已依選方案場域名稱帶入，可再改。"}
+            >
               <TextInput value={siteName} onChange={(event) => setSiteName(event.target.value)} required />
             </Field>
-            <Field label="費用總金額（新臺幣元，稅外加）" hint={fromReconcile ? "已依此筆方案金額帶入，可再修改。" : undefined}>
+            <Field label="費用總金額（新臺幣元，稅外加）" hint="已依此筆方案金額帶入，可再修改。">
               <TextInput value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} required />
             </Field>
+            {isTravelIssue ? (
+              <p className="rounded-md border border-amber-100 bg-white/70 p-3 text-sm text-amber-950">
+                旅行社公版合約項目固定為「從業人員所開立之穆斯林旅遊行程產品」，無需另勾場域細項。
+              </p>
+            ) : (
             <div className="space-y-4 text-sm">
-              <p className="font-medium">驗證類別／項目勾選（請自行勾選，不會自動帶入）</p>
+              <p className="font-medium">
+                {checksFromApplicant
+                  ? "驗證類別／項目勾選（已由業者選方案／申請時勾選，可再調整）"
+                  : "驗證類別／項目勾選（業者尚未勾選時請自行勾選）"}
+              </p>
               {CONTRACT_CHECKBOX_GROUPS.map((group) => (
                 <div key={group.id} className="space-y-2 rounded-md border border-amber-100 bg-white/70 p-3">
                   <p className="font-medium text-amber-950">{group.title}</p>
@@ -1121,95 +1446,119 @@ export function IssueContractPage() {
                 </div>
               ))}
             </div>
+            )}
+            {productCount > 0 ? (
+              <div className="space-y-3 rounded-md border border-amber-100 bg-white/70 p-3">
+                <p className="font-medium text-amber-950">契約產品品項（分開填寫，共 {productCount} 項）</p>
+                {Array.from({ length: productCount }, (_, index) => {
+                  const slot = index + 1;
+                  return (
+                    <div key={slot} className="grid gap-2 sm:grid-cols-2">
+                      <Field label={`商品 ${slot} 中文`}>
+                        <TextInput
+                          value={productNames[`productNameZh${slot}`] ?? ""}
+                          onChange={(event) => setProductNames((current) => ({ ...current, [`productNameZh${slot}`]: event.target.value }))}
+                        />
+                      </Field>
+                      <Field label={`商品 ${slot} 英文`}>
+                        <TextInput
+                          value={productNames[`productNameEn${slot}`] ?? ""}
+                          onChange={(event) => setProductNames((current) => ({ ...current, [`productNameEn${slot}`]: event.target.value }))}
+                        />
+                      </Field>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
             <Field label="乙方名稱"><TextInput value={partyBName} onChange={(event) => setPartyBName(event.target.value)} /></Field>
             <Field label="乙方地址"><TextInput value={partyBAddress} onChange={(event) => setPartyBAddress(event.target.value)} /></Field>
             <Field label="乙方負責人"><TextInput value={partyBOwner} onChange={(event) => setPartyBOwner(event.target.value)} /></Field>
             <Field label="乙方統一編號"><TextInput value={partyBTaxId} onChange={(event) => setPartyBTaxId(event.target.value)} /></Field>
           </div>
+          <div className="space-y-3 rounded-md border border-[var(--line)] bg-[var(--panel)] p-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="text-sm font-medium text-[var(--ink)]">完整合約全文</p>
+                <p className="text-sm text-[var(--muted)]">
+                  已依範本與上方欄位帶出。可直接改文字後確認；不會寫回合約範本原檔。
+                  {bodyDirty ? "（已手動微調；改黃底欄位不會自動覆寫，除非按重新產生）" : null}
+                </p>
+              </div>
+              <Button
+                type="button"
+                disabled={!autoRenderedBody}
+                onClick={() => {
+                  setBodyDirty(false);
+                  setBodySnapshot(autoRenderedBody);
+                  setBodyEditorKey((key) => key + 1);
+                }}
+              >
+                依欄位重新產生全文
+              </Button>
+            </div>
+            {bodySnapshot ? (
+              <ContractRichEditor
+                contentKey={`issue:${pendingPayment.id}:${issueTemplateId}:${bodyEditorKey}`}
+                value={bodySnapshot}
+                onChange={(html) => {
+                  setBodyDirty(true);
+                  setBodySnapshot(html);
+                }}
+                placeholder="完整合約內容會顯示於此，可微調後確認。"
+              />
+            ) : (
+              <p className="text-sm text-[var(--muted)]">請選擇範本並確認黃底欄位後，完整合約會出現於此。</p>
+            )}
+            <div>
+              <p className="mb-2 text-sm text-[var(--muted)]">預覽（含大小章位置）</p>
+              <ContractBodyViewWithSeals body={bodySnapshot || autoRenderedBody} />
+            </div>
+          </div>
           <p className="text-sm text-[var(--muted)]">
-            {fromReconcile
-              ? "按下下方按鈕後才會同時完成核帳與發出合約。若關閉本頁未送出，案件仍留在未核付款。"
-              : "發出後，立約方「甲方：伊斯蘭商務發展有限公司」與「負責人：簡佩平」會標示公司大章／負責人小章蓋章位置（蓋在名稱上）。"}
+            確認後寫入內部確認狀態，業者看不到。須等申請複審已核定，系統才會自動把此內容送出給業者簽署。
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={submitting || !organizationId || !issueTemplateId || !siteName.trim() || !feeAmount.trim()}>
-              {submitting ? "處理中…" : fromReconcile ? "確認核帳並發出合約" : "發出合約"}
+            <Button type="submit" disabled={submitting || !organizationId || !issueTemplateId || !siteName.trim() || !feeAmount.trim() || !resolvedPaymentId || bodySnapshot.trim().length < 20}>
+              {submitting ? "處理中…" : "確認合約內容"}
             </Button>
-            {fromReconcile ? (
-              <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/cases?focus=payment-review">取消，回未核付款</Link>
-            ) : null}
+            <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/contracts/issue">取消，回列表</Link>
           </div>
         </form>
         <NoticeText notice={message} />
       </Card>
-      {viewingReceipt && pendingPayment ? (
-        <ReceiptPreview
-          paymentId={pendingPayment.id}
-          title={`繳費單據：${pendingPayment.organizationName} · ${pendingPayment.planName}`}
-          onClose={() => setViewingReceipt(false)}
-        />
-      ) : null}
       </>
       ) : null}
     </div>
   );
 }
 
-function IssuableOrganizationPickerModal({
-  organizations,
-  onClose,
-  onPick,
-}: {
-  organizations: IssuableOrg[];
-  onClose: () => void;
-  onPick: (org: IssuableOrg) => void;
-}) {
-  const [keyword, setKeyword] = useState("");
-  const q = keyword.trim().toLowerCase();
-  const matched = organizations.filter((org) => {
-    if (!q) return true;
-    const apps = org.pendingApplications.map((item) => item.label).join(" ");
-    const haystack = `${org.organizationName} ${org.taxId ?? ""} ${org.contactName ?? ""} ${org.address ?? ""} ${apps}`.toLowerCase();
-    return haystack.includes(q);
-  });
+function PreparePaymentRow({ row }: { row: PaymentItem }) {
+  const snap = row.applicantSnapshot;
+  const category = snap?.planSummaryLabel
+    || [snap?.categoryCode, snap?.identityLabel, snap?.sizeLabel].filter(Boolean).join(" · ")
+    || "—";
   return (
-    <Modal title="搜尋已核帳業者" onClose={onClose}>
-      <div className="space-y-3">
-        <Field label="關鍵字">
-          <TextInput
-            autoFocus
-            placeholder="業者名稱、統編、申請類別或地址"
-            value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
-            aria-label="搜尋業者"
-          />
-        </Field>
-        <p className="text-sm text-[var(--muted)]">
-          {q ? `符合 ${matched.length} 筆` : `共 ${organizations.length} 家已核帳業者，輸入關鍵字縮小範圍。`}
-        </p>
-        <div className="max-h-72 space-y-2 overflow-y-auto">
-          {matched.map((org) => (
-            <button
-              key={org.id}
-              type="button"
-              className="btn block w-full rounded-md px-3 py-2 text-left text-sm"
-              onClick={() => onPick(org)}
-            >
-              <span className="block font-medium">{org.organizationName}</span>
-              <span className="block text-[var(--muted)]">
-                {[org.taxId, org.contactName, org.address].filter(Boolean).join(" · ") || "尚無統編／聯絡資料"}
-              </span>
-              <span className="mt-1 block text-[var(--muted)]">
-                {org.pendingApplications.length
-                  ? `待發約：${org.pendingApplications.map((item) => item.label).join("、")}`
-                  : "目前沒有尚未完成合約的申請"}
-              </span>
-            </button>
-          ))}
-          {matched.length === 0 ? <p className="text-sm text-[var(--muted)]">沒有符合的業者。</p> : null}
-        </div>
-      </div>
-    </Modal>
+    <tr className={tableRowClass}>
+      <td className="min-w-[10rem] p-3 font-medium">
+        <OrgLink name={row.organizationName} organizationId={row.organizationId} />
+      </td>
+      <td className="min-w-[12rem] p-3">
+        <div>{row.planName}</div>
+        <div className="text-sm text-[var(--muted)]">{category}</div>
+      </td>
+      <td className="p-3 whitespace-nowrap">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</td>
+      <td className="p-3 whitespace-nowrap">{formatTaipei(row.accountingConfirmedAt ?? row.paidAt)}</td>
+      <td className="p-3 whitespace-nowrap">{row.assignedOfficerName ?? "—"}</td>
+      <td className="p-3">
+        <Link
+          className="btn btn-primary inline-block rounded-md px-3 py-1.5 text-sm no-underline"
+          to={`/admin/contracts/issue?organizationId=${row.organizationId}&paymentId=${row.id}`}
+        >
+          確認合約
+        </Link>
+      </td>
+    </tr>
   );
 }
 
@@ -1734,22 +2083,72 @@ function CountChart({ kind, title, points }: { kind: "bar" | "pie"; title: strin
   );
 }
 
+const STAFF_FEATURE_META = Object.fromEntries(STAFF_FEATURES.map((item) => [item.key, item]));
+
 function FeatureChecks({ selected, onChange }: { selected: string[]; onChange: (next: string[]) => void }) {
   return (
-    <div className="grid gap-2 sm:grid-cols-2">
-      {STAFF_FEATURES.map((feature) => {
-        const checked = selected.includes(feature.key);
-        return (
-          <label key={feature.key} className={`btn flex items-center gap-2 rounded-md px-3 py-2 text-sm ${checked ? "is-selected" : ""}`}>
-            <input
-              type="checkbox"
-              checked={checked}
-              onChange={(event) => onChange(event.target.checked ? [...selected, feature.key] : selected.filter((key) => key !== feature.key))}
-            />
-            {feature.label}
-          </label>
-        );
-      })}
+    <div className="space-y-2">
+      <p className="text-sm text-[var(--muted)]">請逐項勾選要開通的功能；未勾選的選單與 API 都會擋住。</p>
+      <ul className="divide-y divide-[var(--line)] rounded-[12px] border border-[var(--line)]">
+        {STAFF_FEATURES.map((feature) => {
+          const checked = selected.includes(feature.key);
+          return (
+            <li key={feature.key}>
+              <label className="flex cursor-pointer items-start gap-3 px-4 py-3">
+                <input
+                  className="mt-1"
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(event) => onChange(event.target.checked ? [...selected, feature.key] : selected.filter((key) => key !== feature.key))}
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-[var(--ink)]">{feature.label}</span>
+                  <span className="mt-0.5 block text-sm text-[var(--muted)]">{feature.description}</span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function StaffFeatureToggles({
+  features,
+  email,
+  onToggle,
+}: {
+  features: Array<{ featureKey: string; label: string; enabled: boolean }>;
+  email: string;
+  onToggle: (featureKey: string, enabled: boolean) => Promise<void>;
+}) {
+  const visible = features.filter((feature) => feature.featureKey in STAFF_FEATURE_META);
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-[var(--muted)]">可逐項開／關。串接改在「全域設定」，這裡不再列出。</p>
+      <ul className="divide-y divide-[var(--line)] rounded-[12px] border border-[var(--line)]">
+        {visible.map((feature) => {
+          const meta = STAFF_FEATURE_META[feature.featureKey];
+          return (
+            <li key={feature.featureKey}>
+              <label className="flex cursor-pointer items-start gap-3 px-4 py-3">
+                <input
+                  className="mt-1"
+                  type="checkbox"
+                  checked={feature.enabled}
+                  aria-label={`${email} ${feature.label}`}
+                  onChange={(event) => void onToggle(feature.featureKey, event.target.checked)}
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-[var(--ink)]">{meta?.label ?? feature.label}</span>
+                  <span className="mt-0.5 block text-sm text-[var(--muted)]">{meta?.description ?? ""}</span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -1759,74 +2158,121 @@ export function PermissionsPage() {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["access"], queryFn: () => services.accessSettings() });
   const [message, setMessage] = useState<Notice>(null);
-  const [params] = useSearchParams();
-  const [tab, setTab] = useState(params.get("tab") === "integrations" ? "integrations" : "staff");
   const [keyword, setKeyword] = useState("");
   const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
-  const [integrationKey, setIntegrationKey] = useState("");
-  const [form, setForm] = useState({ email: "", displayName: "", password: "", features: [] as string[] });
+  const [form, setForm] = useState({ email: "", displayName: "", password: "", role: "CASE_OFFICER" as "CASE_OFFICER" | "ADMIN", features: [] as string[] });
+  const [busy, setBusy] = useState(false);
   const accounts = (query.data?.accounts ?? []).filter((account) => `${account.displayName} ${account.email}`.toLowerCase().includes(keyword.trim().toLowerCase()));
   const selected = accounts.find((account) => account.id === selectedId) ?? query.data?.accounts.find((account) => account.id === selectedId);
-  const integration = query.data?.integrations.find((item) => item.key === integrationKey) ?? query.data?.integrations[0];
   return (
-    <div className="space-y-4">
-      <AdminPageHeader title="員工" description="這裡只管理公司員工。建立帳號時一併勾選這個人能用的功能。業者請用前台註冊，功能固定，不會出現在這份名單。" />
-      <SectionNav items={[{ id: "staff", label: "員工與權限" }, { id: "integrations", label: "串接" }]} value={tab} onChange={setTab} />
+    <div className="space-y-6">
+      <AdminPageHeader
+        title="權限管理"
+        description="員工分「管理員」與「承辦人」。管理員可覆寫各模組、不進自動派案；承辦人依下方功能進出佇列與日常審查。業者請用前台註冊。"
+      />
       {selectedId ? null : <NoticeText notice={message} />}
       {query.isLoading ? <p>載入中…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "無法載入設定"} /> : null}
-      {tab === "staff" && query.data ? (
-        <div className="space-y-3">
+      {query.data ? (
+        <Card>
           <SectionHeader
             title="員工列表"
             hint={`共 ${accounts.length} 位`}
             actions={<>
               <TextInput className="w-56" placeholder="搜尋姓名或 Email" value={keyword} onChange={(event) => setKeyword(event.target.value)} aria-label="搜尋員工" />
-              <Button onClick={() => setSelectedId("new")}>＋ 新增員工</Button>
+              <Button onClick={() => { setMessage(null); setSelectedId("new"); }}>＋ 新增員工</Button>
             </>}
           />
           {accounts.length === 0 ? <Empty title="沒有符合的員工" body="換個關鍵字，或按「＋ 新增員工」。" /> : (
-            <DataTable columns={["名稱", "Email", "狀態", "已開通功能", "操作"]}>
-              {accounts.map((account) => (
-                <tr key={account.id} className={tableRowClass}>
-                  <td className="p-3 font-medium">{account.displayName}</td>
-                  <td className="p-3 break-all">{account.email}</td>
-                  <td className="p-3"><Badge tone={account.isActive ? "success" : "neutral"}>{account.isActive ? "啟用" : "停用"}</Badge></td>
-                  <td className="p-3">{account.features.filter((feature) => feature.enabled).length} 項</td>
-                  <td className="p-3"><button type="button" className="table-action" onClick={() => setSelectedId(account.id)}>管理</button></td>
-                </tr>
-              ))}
-            </DataTable>
+            <div className="mt-4">
+              <DataTable columns={["名稱", "Email", "身分", "狀態", "已開通功能", "操作"]}>
+                {accounts.map((account) => (
+                  <tr key={account.id} className={tableRowClass}>
+                    <td className="p-3 font-medium">{account.displayName}</td>
+                    <td className="p-3 break-all">{account.email}</td>
+                    <td className="p-3"><Badge tone={account.role === "ADMIN" ? "info" : "neutral"}>{account.role === "ADMIN" ? "管理員" : "承辦人"}</Badge></td>
+                    <td className="p-3"><Badge tone={account.isActive ? "success" : "neutral"}>{account.isActive ? "啟用" : "停用"}</Badge></td>
+                    <td className="p-3">{account.features.filter((feature) => feature.enabled && feature.featureKey in STAFF_FEATURE_META).length} 項</td>
+                    <td className="p-3"><button type="button" className="table-action" onClick={() => { setMessage(null); setSelectedId(account.id); }}>管理</button></td>
+                  </tr>
+                ))}
+              </DataTable>
+            </div>
           )}
-          {selectedId === "new" ? (
-            <Modal title="新增員工" wide onClose={() => setSelectedId(null)}>
-            <div className="space-y-3">
-              <div className="grid gap-3 md:grid-cols-3">
-                <Field label="Email"><TextInput value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></Field>
-                <Field label="名稱"><TextInput value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} /></Field>
-                <Field label="密碼"><PasswordInput value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></Field>
-              </div>
+        </Card>
+      ) : null}
+      {selectedId === "new" ? (
+        <Modal title="新增員工" wide onClose={() => setSelectedId(null)}>
+          <div className="space-y-4">
+            <p className="text-sm text-[var(--muted)]">先選身分，再勾功能。管理員預設開通全部員工功能，且不會被自動派案。</p>
+            <div className="grid gap-3 md:grid-cols-3">
+              <Field label="Email" required><TextInput value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="off" /></Field>
+              <Field label="名稱" required><TextInput value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} /></Field>
+              <Field label="密碼" required hint="至少 8 字"><PasswordInput value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="new-password" /></Field>
+            </div>
+            <label className="flex cursor-pointer items-start gap-3 rounded-[12px] border border-[var(--line)] px-4 py-3">
+              <input
+                className="mt-1"
+                type="checkbox"
+                checked={form.role === "ADMIN"}
+                onChange={(event) => setForm({
+                  ...form,
+                  role: event.target.checked ? "ADMIN" : "CASE_OFFICER",
+                  features: event.target.checked ? STAFF_FEATURES.map((item) => item.key) : form.features.filter((key) => key !== "users.manage" && key !== "applications.decide"),
+                })}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-[var(--ink)]">管理員</span>
+                <span className="mt-0.5 block text-sm text-[var(--muted)]">可覆寫任何案件與設定；不進入送件自動派案。出問題時由管理員介入。</span>
+              </span>
+            </label>
+            {form.role === "ADMIN" ? (
+              <p className="text-sm text-[var(--muted)]">已勾選管理員：將開通全部員工功能。</p>
+            ) : (
               <FeatureChecks selected={form.features} onChange={(features) => setForm({ ...form, features })} />
-              <Button onClick={async () => {
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={busy} onClick={async () => {
+                setBusy(true);
                 try {
                   await services.createUser(form);
-                  setForm({ email: "", displayName: "", password: "", features: [] });
-                  setMessage("已建立員工帳號，並套用勾選的功能");
+                  setForm({ email: "", displayName: "", password: "", role: "CASE_OFFICER", features: [] });
+                  setMessage(form.role === "ADMIN" ? "已建立管理員帳號" : "已建立承辦帳號，並套用勾選的功能");
                   setSelectedId(null);
                   await client.invalidateQueries({ queryKey: ["access"] });
                   await client.invalidateQueries({ queryKey: ["users"] });
                 } catch (error) {
                   setMessage(failNotice(error instanceof ClientError ? error.message : "建立失敗"));
+                } finally {
+                  setBusy(false);
                 }
-              }}>建立帳號</Button>
-              <NoticeText notice={message} />
+              }}>{busy ? "建立中…" : "建立帳號"}</Button>
+              <Button variant="secondary" disabled={busy} onClick={() => setSelectedId(null)}>取消</Button>
             </div>
-            </Modal>
-          ) : selected ? (
-            <Modal title={selected.displayName} wide onClose={() => setSelectedId(null)}>
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
+            <NoticeText notice={message} />
+          </div>
+        </Modal>
+      ) : selected ? (
+        <Modal title={selected.displayName} wide onClose={() => setSelectedId(null)}>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
                 <p className="text-sm text-[var(--muted)]">{selected.email} · {selected.isActive ? "啟用" : "停用"}</p>
+                <Badge tone={selected.role === "ADMIN" ? "info" : "neutral"}>{selected.role === "ADMIN" ? "管理員" : "承辦人"}</Badge>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={async () => {
+                  try {
+                    const nextRole = selected.role === "ADMIN" ? "CASE_OFFICER" : "ADMIN";
+                    await services.updateUser(selected.id, { role: nextRole });
+                    setMessage(nextRole === "ADMIN" ? "已設為管理員（開通全部員工功能，不進自動派案）" : "已改為承辦人（請再核對下方功能）");
+                    await client.invalidateQueries({ queryKey: ["access"] });
+                    await client.invalidateQueries({ queryKey: ["users"] });
+                    await client.invalidateQueries({ queryKey: ["me"] });
+                  } catch (error) {
+                    setMessage(failNotice(error instanceof ClientError ? error.message : "更新身分失敗"));
+                  }
+                }}>{selected.role === "ADMIN" ? "改為承辦人" : "設為管理員"}</Button>
                 <Button variant="secondary" onClick={async () => {
                   try {
                     await services.updateUser(selected.id, { isActive: !selected.isActive });
@@ -1838,61 +2284,29 @@ export function PermissionsPage() {
                   }
                 }}>{selected.isActive ? "停用" : "啟用"}</Button>
               </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {selected.features.map((feature) => (
-                  <label key={feature.featureKey} className={`btn flex items-center gap-2 rounded-md px-3 py-2 text-sm ${feature.enabled ? "is-selected" : ""}`}>
-                    <input
-                      type="checkbox"
-                      checked={feature.enabled}
-                      aria-label={`${selected.email} ${feature.label}`}
-                      onChange={async (event) => {
-                        try {
-                          await services.updateFeature({ userId: selected.id, featureKey: feature.featureKey, enabled: event.target.checked });
-                          setMessage(`已更新 ${selected.email} 的功能`);
-                          await client.invalidateQueries({ queryKey: ["access"] });
-                          await client.invalidateQueries({ queryKey: ["me"] });
-                        } catch (error) {
-                          setMessage(failNotice(error instanceof ClientError ? error.message : "更新失敗"));
-                        }
-                      }}
-                    />
-                    {feature.label}
-                  </label>
-                ))}
-              </div>
-              <NoticeText notice={message} />
             </div>
-            </Modal>
-          ) : null}
-        </div>
-      ) : null}
-      {tab === "integrations" && integration ? (
-        <Card key={`${integration.key}-${integration.enabled}-${integration.provider}-${integration.note}`}>
-          <SectionNav items={(query.data?.integrations ?? []).map((item) => ({ id: item.key, label: item.label }))} value={integration.key} onChange={setIntegrationKey} />
-          <form className="mt-4 space-y-3" onSubmit={async (event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            try {
-              await services.updateIntegration({
-                key: integration.key,
-                provider: String(data.get("provider") ?? ""),
-                note: String(data.get("note") ?? ""),
-                enabled: data.get("enabled") === "on",
-              });
-              setMessage("串接設定已更新");
-              await client.invalidateQueries({ queryKey: ["access"] });
-            } catch (error) {
-              setMessage(failNotice(error instanceof ClientError ? error.message : "更新失敗"));
-            }
-          }}>
-            <h2 className="text-xl">{integration.label}</h2>
-            <Field label="服務方式"><TextInput name="provider" defaultValue={integration.provider} /></Field>
-            <Field label="說明"><TextInput name="note" defaultValue={integration.note} /></Field>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" defaultChecked={integration.enabled} />啟用</label>
-            <p className="text-sm text-[var(--muted)]">金流沒有服務商金鑰時不會扣款。</p>
-            <Button type="submit">儲存這項串接</Button>
-          </form>
-        </Card>
+            <p className="text-sm text-[var(--muted)]">
+              {selected.role === "ADMIN"
+                ? "管理員可覆寫任一案件；送件自動派案不會派給管理員。"
+                : "承辦人依下方功能進出未核佇列；有「審查申請」才會進入自動派案。"}
+            </p>
+            <StaffFeatureToggles
+              features={selected.features}
+              email={selected.email}
+              onToggle={async (featureKey, enabled) => {
+                try {
+                  await services.updateFeature({ userId: selected.id, featureKey, enabled });
+                  setMessage(`已更新 ${selected.email} 的功能`);
+                  await client.invalidateQueries({ queryKey: ["access"] });
+                  await client.invalidateQueries({ queryKey: ["me"] });
+                } catch (error) {
+                  setMessage(failNotice(error instanceof ClientError ? error.message : "更新失敗"));
+                }
+              }}
+            />
+            <NoticeText notice={message} />
+          </div>
+        </Modal>
       ) : null}
     </div>
   );

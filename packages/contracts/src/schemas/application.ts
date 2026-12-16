@@ -7,6 +7,7 @@ import {
   configurationStatusSchema,
   nullableText,
 } from "./common";
+import { categoryStaffProfileSchema } from "./organization";
 import { siteReviewSlots } from "../domain/site-review-schedule";
 
 export const categorySummarySchema = z.object({
@@ -16,6 +17,8 @@ export const categorySummarySchema = z.object({
   description: z.string().nullable(),
   isActive: z.boolean(),
   displayOrder: z.number().int(),
+  /** 選方案類別卡；申請表分類以此為準（Halal廚房／Halal餐廳分開）。 */
+  wizardCardId: z.string().nullable().optional(),
   latestVersion: z.object({
     id: z.string().uuid(),
     version: z.number().int(),
@@ -34,12 +37,16 @@ export const applicationListItemSchema = z.object({
   categoryId: z.string().uuid(),
   categoryCode: z.string(),
   categoryName: z.string(),
+  /** 選方案卡；列表／分類顯示用。舊案可能為 null。 */
+  wizardCardId: z.string().nullable().optional(),
   status: applicationStatusSchema,
+  /** 補件時寫入原審查階段；列表用來區分初審／複審退回補件。 */
+  resumeStatus: applicationStatusSchema.nullable(),
   assignedToId: z.string().uuid().nullable(),
   assignedToName: z.string().nullable(),
   siteReviewerId: z.string().uuid().nullable(),
   siteReviewerName: z.string().nullable(),
-  /** 預約現場複審時間；初審通過時指定，之後可調整。業者端不回傳。 */
+  /** 預約現場複審時間；初審通過時指定，之後可調整。業者亦可見自己的預約。 */
   siteReviewScheduledAt: z.string().datetime().nullable(),
   /** 由 certifications 關聯帶出；尚未發證為 null。 */
   certificateNo: z.string().nullable(),
@@ -50,6 +57,8 @@ export const applicationListItemSchema = z.object({
   submittedAt: z.string().datetime().nullable(),
   updatedAt: z.string().datetime(),
   createdAt: z.string().datetime(),
+  /** 匯入／續約來源；列表需帶出以便 desk 排除續約 DRAFT 佔名額。 */
+  sourceSystem: z.string().nullable(),
 });
 
 export const attachmentSchema = z.object({
@@ -63,6 +72,10 @@ export const attachmentSchema = z.object({
   createdAt: z.string().datetime(),
 });
 
+const siteCheckSignatureRegex = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+/** 平板高 DPI 簽名可能偏大；超過時讀取仍保留通過／未通過，只丟掉壞圖。 */
+const siteCheckSignatureMaxChars = 1_200_000;
+
 export const siteCheckSchema = z.object({
   key: z.string().min(1).max(64),
   result: z.enum(["pass", "fail"]),
@@ -70,14 +83,33 @@ export const siteCheckSchema = z.object({
   acknowledgedAt: z.string().datetime().optional(),
   acknowledgerName: z.string().trim().min(1).max(100).optional(),
   /** 手寫簽名 PNG data URL；現場告知用。 */
-  signatureDataUrl: z.string().regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/).max(600_000).optional(),
+  signatureDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars).optional(),
 });
 
 export const siteChecksSchema = z.array(siteCheckSchema).max(80);
 
 export function parseSiteChecks(value: unknown) {
-  const parsed = siteChecksSchema.safeParse(value);
-  return parsed.success ? parsed.data : [];
+  if (!Array.isArray(value)) return [];
+  const rows: z.infer<typeof siteCheckSchema>[] = [];
+  for (const item of value) {
+    const full = siteCheckSchema.safeParse(item);
+    if (full.success) {
+      rows.push(full.data);
+      continue;
+    }
+    // 單筆簽名壞掉時不可整包清空，否則複審結果會「消失」或看起來像被蓋掉。
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.key !== "string" || (row.result !== "pass" && row.result !== "fail")) continue;
+    const soft = siteCheckSchema.safeParse({
+      key: row.key,
+      result: row.result,
+      acknowledgerName: typeof row.acknowledgerName === "string" ? row.acknowledgerName : undefined,
+      acknowledgedAt: typeof row.acknowledgedAt === "string" ? row.acknowledgedAt : undefined,
+    });
+    if (soft.success) rows.push(soft.data);
+  }
+  return rows.slice(0, 80);
 }
 
 export function siteCheckAcknowledged(check: z.infer<typeof siteCheckSchema> | undefined) {
@@ -91,11 +123,23 @@ export const applicationContentSchema = z.object({
   contactPhone: z.string().nullable(),
   contactEmail: z.string().nullable(),
   organizationAddress: z.string().nullable(),
+  businessRegistrationName: z.string().nullable(),
+  businessRegistrationAddress: z.string().nullable(),
   siteName: z.string().nullable(),
   siteAddress: z.string().nullable(),
   applicationDescription: z.string().nullable(),
   declarationAccepted: z.boolean(),
-  formData: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  /** 值可為純量，或表格列陣列（inputType=table）。 */
+  formData: z.record(
+    z.string(),
+    z.union([
+      z.string(),
+      z.number(),
+      z.boolean(),
+      z.null(),
+      z.array(z.record(z.string(), z.string())),
+    ]),
+  ),
 });
 
 export const applicationDetailSchema = applicationListItemSchema.merge(applicationContentSchema).extend({
@@ -103,11 +147,20 @@ export const applicationDetailSchema = applicationListItemSchema.merge(applicati
   formVersion: z.number().int(),
   configurationStatus: configurationStatusSchema,
   definition: categoryDefinitionSchema,
-  resumeStatus: applicationStatusSchema.nullable(),
   createdById: z.string().uuid(),
-  sourceSystem: z.string().nullable(),
   sourceRecordKey: z.string().nullable(),
   decidedAt: z.string().datetime().nullable(),
+  /**
+   * 續約案建議效期（舊約到期隔日接一年）。非續約或找不到舊約為 null。
+   * 僅建議預填；管理員仍可改。
+   */
+  consecutiveValidity: z
+    .object({
+      previousEndsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    })
+    .nullable(),
   attachments: z.array(attachmentSchema),
   fieldReviews: fieldReviewsSchema,
   siteChecks: siteChecksSchema,
@@ -136,6 +189,11 @@ export const submissionSchema = z.object({
 
 export const createApplicationSchema = z.object({
   categoryId: z.string().uuid(),
+  /**
+   * 可選。未傳時使用單位已存的類別人員資料（選方案時寫入）。
+   * 有傳則覆寫並帶入本案。
+   */
+  staff: categoryStaffProfileSchema.optional(),
 });
 
 export const applicationPatchSchema = z
@@ -148,11 +206,22 @@ export const applicationPatchSchema = z
     contactPhone: nullableText(30).optional(),
     contactEmail: nullableText(320).optional(),
     organizationAddress: nullableText(300).optional(),
+    businessRegistrationName: nullableText(200).optional(),
+    businessRegistrationAddress: nullableText(300).optional(),
     siteName: nullableText(200).optional(),
     siteAddress: nullableText(300).optional(),
     applicationDescription: nullableText(4000).optional(),
     declarationAccepted: z.boolean().optional(),
-    formData: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+    formData: z.record(
+      z.string(),
+      z.union([
+        z.string(),
+        z.number(),
+        z.boolean(),
+        z.null(),
+        z.array(z.record(z.string(), z.string())),
+      ]),
+    ).optional(),
   })
   .strict();
 
@@ -186,7 +255,7 @@ export const saveSiteCheckSchema = z.object({
   requirementKey: z.string().trim().min(1).max(64),
   result: z.enum(["pass", "fail"]),
   acknowledgerName: z.string().trim().min(1).max(100),
-  signatureDataUrl: z.string().regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/).max(600_000),
+  signatureDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars),
 });
 
 export const saveFieldReviewsSchema = z.object({
@@ -207,6 +276,7 @@ export const applicationListQuerySchema = z.object({
   assignedToId: z.string().uuid().optional(),
   certification: z.enum(["pending", "issued"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
+  /** 單頁上限 50；要全量請前端分頁拉完（見 loadAllApplications）。 */
   pageSize: z.coerce.number().int().min(1).max(50).default(10),
 });
 
@@ -228,10 +298,13 @@ export const certificationSchema = z.object({
 });
 
 export const certificationWriteSchema = z.object({
-  certificateNo: z.string().trim().min(1).max(64),
-  issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  templateKey: z.string().trim().min(1).max(64).optional(),
+  certificateNo: z.string().trim().min(1, "請填證書編號").max(64, "證書編號過長"),
+  issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇核發日"),
+  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇到期日"),
+  templateKey: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().trim().min(1, "請選擇證書範本").max(64).optional(),
+  ),
 });
 
 export const categoryFormViewSchema = z.object({

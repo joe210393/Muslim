@@ -6,14 +6,21 @@
 
 | Entity | 中文 | API / 程式 | DB | 型別與規則 | 可空 | 建立 | 送件 | 敏感性 | 可否修改 |
 |---|---|---|---|---|---|---|---|---|---|
-| Organization | 業者名稱 | organizationName | organization_name | string；1–200 字 | 否 | 建立必填 | 送件必填 | 中 | 業者可改自己的組織；申請快照不回寫 |
+| Organization | 單位名稱（中文） | organizationName | organization_name | string；1–200 字 | 否 | 註冊必填 | 送件必填 | 中 | 業者可改自己的組織；申請快照不回寫 |
+| Organization | 單位名稱（英文） | organizationNameEn | organization_name_en | string；最多 200 字 | 是 | 註冊必填 | 新申請帶入證書英文名稱 | 中 | 可改 |
 | Organization | 統一編號 | taxId | tax_id | string；暫定 8 位數字；非空唯一；海外規則待確認 | 是 | 註冊必填 | 草稿可空、送件必填 | 高 | 初版註冊後不在畫面上改統編 |
-| Organization | 聯絡人 | contactName | contact_name | string；最多 100 字 | 是 | 否 | 送件快照必填 | 高 | 可改 |
-| Organization | 聯絡電話 | contactPhone | contact_phone | string；字串，保留前導零 | 是 | 否 | 送件快照必填 | 高 | 可改 |
+| Organization | 負責人 | contactName | contact_name | string；最多 100 字；畫面標籤為負責人姓名 | 是 | 註冊必填 | 送件快照必填；新申請帶入 | 高 | 可改 |
+| Organization | 單位電話 | contactPhone | contact_phone | string；字串，保留前導零 | 是 | 註冊必填 | 送件快照必填 | 高 | 可改 |
 | Organization | 聯絡 Email | contactEmail | contact_email | string；email | 是 | 否 | 送件快照必填 | 高 | 可改 |
-| Organization | 地址 | address | address | string；最多 300 字 | 是 | 否 | 送件時寫入 organizationAddress | 高 | 可改 |
+| Organization | 單位地址（中文） | address | address | string；最多 300 字 | 是 | 註冊必填 | 送件時寫入 organizationAddress／siteAddress | 高 | 可改 |
+| Organization | 單位地址（英文） | addressEn | address_en | string；最多 300 字 | 是 | 註冊必填 | 新申請帶入證書英文地址 | 高 | 可改 |
+| Organization | 營業登記名稱 | businessRegistrationName | business_registration_name | string；最多 200 字 | 是 | 註冊必填 | 新申請帶入快照 | 中 | 可改 |
+| Organization | 營業登記地址 | businessRegistrationAddress | business_registration_address | string；最多 300 字 | 是 | 註冊必填 | 新申請帶入快照 | 高 | 可改 |
+| Organization | 員工規模 | companyScale | company_scale | string；最多 100 字；畫面標籤為員工規模 | 是 | 申請類別時必填 | 申請帶入 | 中 | 可改；申請時寫入 |
+| Organization | 類別人員資料 | categoryStaff | category_staff | json；依 CAT_xx 存監督主管／業務窗口／餐廳或旅宿窗口 | 否 | 申請類別時寫入 | 同類別申請帶入 | 高 | 申請時寫入；人員資料可改 |
 | Organization | 穆斯林小組清單 | muslimTeam | muslim_team | json；固定五人；每人姓名／職稱／電話／Email（示範欄位） | 否 | 人員資料必填五位 | 人員資料必填五位 | 高 | 業者在人員資料維護；正式欄位待確認 |
-| OrganizationDocument | 單位檔案 | label | label | string；營業登記等；最多 120 字標籤；業者自行決定是否上傳 | 否 | 選填上傳 | 選填 | 中 | 存 organization_documents；申請時可下載 |
+| OrganizationDocument | 單位檔案 | label | label | string；最多 120 字標籤 | 否 | 註冊必填營業登記與行業許可證 | 申請時可下載 | 中 | 存 organization_documents |
+| OrganizationDocument | 檔案種類 | kind | kind | OrganizationDocumentKind；BUSINESS_REGISTRATION／INDUSTRY_LICENSE／OTHER；前兩者每單位各限一份 | 否 | 註冊寫入 | 申請時可下載 | 中 | 上傳時決定；同種類會覆蓋 |
 | User | 登入 Email | email | email | string；正規化小寫後唯一 | 否 | 必填 | 必填 | 高 | 不可改為他人帳號 |
 | User | 顯示名稱 | displayName | display_name | string；1–100 字 | 否 | 必填 | 必填 | 中 | 可改 |
 | User | 角色 | role | role | UserRole；APPLICANT / CASE_OFFICER / ADMIN | 否 | 必填 | 必填 | 中 | 僅管理員可改內部帳號 |
@@ -26,28 +33,31 @@
 | Application | 案件狀態 | status | status | ApplicationStatus；禁止魔法數字與任意下拉改狀態 | 否 | 是 | 僅 workflow | 低 | 只經動作 |
 | Application | 補件返回階段 | resumeStatus | resume_status | ApplicationStatus；只允許三種審查階段 | 是 | 否 | 補件時寫入 | 低 | 補件結束清空 |
 | Application | 承辦人 | assignedToId | assigned_to_id | uuid；必須是承辦或管理員 | 是 | 否 | 開始初審前需要 | 中 | 管理員派案。初審維持這位承辦 |
-| Application | 複審人員 | siteReviewerId | site_reviewer_id | uuid；必須是啟用中的承辦或管理員 | 是 | 否 | 初審通過時必填 | 中 | 初審通過時指定。之後現場複審由這位人員或管理員處理 |
-| Application | 複審時間 | siteReviewScheduledAt | site_review_scheduled_at | timestamptz；存庫為上午 09:00／下午 14:00 台北時間 | 是 | 否 | 初審通過時必填（日期＋上午／下午） | 中 | 初審通過時指定；複審中可調整 |
-| Application | 現場附件結果 | siteChecks | site_checks | json；通過／沒通過＋業者簽名告知（acknowledgedAt／acknowledgerName／signatureDataUrl） | 否 | 否 | 現場複審時寫入 | 中 | 現場複審人員或管理員可改；每項結果都需簽名 |
+| Application | 複審人員 | siteReviewerId | site_reviewer_id | uuid；須為有「複審」權限的承辦；管理員不進自動派案池 | 是 | 否 | 初審通過時自動分派 | 中 | 初審通過時依複審權限自動分派。現場複審由這位或管理員處理 |
+| Application | 複審時間 | siteReviewScheduledAt | site_review_scheduled_at | timestamptz；存庫為上午 09:00／下午 14:00 台北時間；業者列表亦可見預約日 | 是 | 否 | 初審通過時必填（日期＋上午／下午） | 中 | 初審通過時指定；複審中可調整 |
+| Application | 現場附件結果 | siteChecks | site_checks | json；通過／沒通過＋業者簽名告知（acknowledgedAt／acknowledgerName／signatureDataUrl）。業者可看自己案件的紀錄 | 否 | 否 | 現場複審時寫入 | 中 | 現場複審人員或管理員可改；每項結果都需簽名；業者詳情頁可讀 |
 | Application | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
 | Application | 業者名稱快照 | organizationName | organization_name_snapshot | string；API 欄位 organizationName | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 統編快照 | taxId | tax_id_snapshot | string；API 欄位 taxId | 是 | 否 | 空白申請表寫無則免填；有填仍檢查 8 位數字 | 高 | 草稿／補件可改 |
-| Application | 聯絡人快照 | contactName | contact_name_snapshot | string；API 欄位 contactName | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
+| Application | 負責人快照 | contactName | contact_name_snapshot | string；API 欄位 contactName；畫面標籤為負責人；新建草稿自單位資料帶入 | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
 | Application | 電話快照 | contactPhone | contact_phone_snapshot | string；API 欄位 contactPhone | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
 | Application | Email 快照 | contactEmail | contact_email_snapshot | string；API 欄位 contactEmail | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
 | Application | 地址快照 | organizationAddress | organization_address_snapshot | string；API 欄位 organizationAddress | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
-| Application | 場所名稱 | siteName | site_name | string；最多 200 字 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
-| Application | 場所地址 | siteAddress | site_address | string；最多 300 字 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
+| Application | 營業登記名稱快照 | businessRegistrationName | business_registration_name_snapshot | string；API 欄位 businessRegistrationName；新建草稿自單位資料帶入 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
+| Application | 營業登記地址快照 | businessRegistrationAddress | business_registration_address_snapshot | string；API 欄位 businessRegistrationAddress；新建草稿自單位資料帶入 | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
+| Application | 單位名稱（中文） | siteName | site_name | string；新建草稿自單位中文名稱帶入；印在證書 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
+| Application | 單位地址（中文） | siteAddress | site_address | string；新建草稿自單位中文地址帶入；印在證書 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 申請說明 | applicationDescription | application_description | string；最多 4000 字 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 資料聲明 | declarationAccepted | declaration_accepted | boolean；未勾選不能送件 | 否 | 否 | 送件必須 true | 低 | 草稿／補件可改 |
 | Application | 類別額外欄位 | formData | form_data | json；不可含保留 key 或未知欄位 | 否 | 否 | 依類別版本 | 中 | 草稿／補件可改 |
 | Application | 欄位審查 | fieldReviews | field_reviews | json；每項含是否補件、公開意見、內部註記。業者看不到內部註記 | 否 | 否 | 審查時寫入 | 中 | 初審由指派承辦勾選。現場複審的附件結果另記在 siteChecks |
 | Application | 外部來源 | sourceSystem | source_system | string；與 sourceRecordKey 聯合唯一 | 與 sourceRecordKey 同空或同有 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 外部鍵 | sourceRecordKey | source_record_key | string；不可只用公司名稱去重 | 與 sourceSystem 成對 | 否 | 匯入時成對 | 低 | 匯入寫入 |
+| Application | 續約接續效期建議 | consecutiveValidity | — | object；續約案依舊約到期隔日＋效期月數預填；非 DB 欄 | 否 | 計算欄 | 否 | 低 | 詳情 API 計算 |
 | Enrollment | 實際時數 | attendedMinutes | attended_minutes | int；0 到課程 durationMinutes；缺席不可為正 | 否 | 否 | 登錄出席時 | 低 | 承辦登錄 |
-| Enrollment | 已看秒數 | watchedSeconds | watched_seconds | int；不可一次跳到結尾；觀看僅供參考。考試與課程報名分開，不依觀看秒數開考 | 否 | 否 | 線上播放時累加 | 中 | 只有本人播放會增加 |
-| CourseQuizInvite | 抽題數 | drawCount | draw_count | int；寄送時勾選 10 或 20；每位學員隨機出題 | 否 | 必填 | 寄送時寫入 | 中 | 有 training.manage 的員工可寄 |
-| CourseQuizInvite | Token 雜湊 | tokenHash | token_hash | string；明文 token 只在 Email；庫內只存雜湊 | 否 | 系統寫入 | 寄送時寫入 | 高 | 寄出後不改 |
+| Enrollment | 已看秒數 | watchedSeconds | watched_seconds | int；不可一次跳到結尾；觀看進度僅供參考。一般線上課測驗採信任制，不強制達三分之二才可考 | 否 | 否 | 線上播放時累加 | 中 | 只有本人播放會增加 |
+| CourseQuizInvite | 抽題數 | drawCount | draw_count | int；每位學員隨機出題；及格題數依門檻比例快照 | 否 | 必填 | 寄送時勾選 10 或 20 | 中 | 有 training.manage 的員工可寄 |
+| CourseQuizInvite | Token 雜湊 | tokenHash | token_hash | string；明文 token 只出現在 Email 連結，資料庫只存雜湊 | 否 | 系統寫入 | 不由客戶填 | 高 | 寄出後不改 |
 | Enrollment | 完課門檻快照 | requiredAttendanceMinutes | required_attendance_minutes_snapshot | int；歷史完課不隨課程門檻默默改變 | 否 | 報名時寫入 | 報名時寫入 | 低 | 報名時固定 |
 | Enrollment | 出席狀態 | attendanceStatus | attendance_status | AttendanceStatus；未登錄不算不合格 | 否 | 否 | 否 | 低 | 承辦登錄 |
 | Enrollment | 測驗通過時間 | quizPassedAt | quiz_passed_at | timestamptz；這門課測驗通過後寫入。通過才計時數 | 是 | 否 | 否 | 低 | 系統寫入 |
@@ -84,17 +94,45 @@
 | Certification | 證書內文 | bodyHtml | body_html | text；填入欄位後的 HTML 快照 | 是 | 否 | 否 | 低 | 發證時寫入 |
 | Certification | 核發日 | issuedOnDate | issued_on_date | date；YYYY-MM-DD，不可晚於到期日 | 否 | 必填 | 必填 | 低 | 管理員可更正 |
 | Certification | 到期日 | validUntilDate | valid_until_date | date；date-only；是否有效依 Asia/Taipei 計算 | 否 | 必填 | 必填 | 低 | 管理員可更正 |
+| RenewalCase | 續約意向 | intentStatus | intent_status | RenewalIntentStatus；PENDING_REMIND／WILL_RENEW／DEFERRED／DECLINED | 否 | 系統建立 | 業者決定 | 低 | 業者決定；DECLINED 停催 |
+| RenewalCase | 下次提醒日 | nextRemindOn | next_remind_on | date；效期前 60／30／14／7 階梯 | 是 | 暫不決定時寫入 | 否 | 低 | 暫不決定時重算 |
+| RenewalCase | 成效問卷狀態 | surveyStatus | survey_status | RenewalSurveyStatus；NONE／DRAFT／SUBMITTED；未 SUBMITTED 不可選方案 | 否 | 要續約後 | 送出問卷 | 低 | 業者填寫 |
+| RenewalCase | 成效問卷內容 | surveyAnswers | survey_answers | json；各國接待人數、服務、人均消費、停留、旅遊方式 | 是 | 草稿／送出 | 送出必填 | 中 | 業者可改至送出選方案前 |
+| RenewalCase | 上期方案快照 | priorDetails | prior_details | json；選方案帶入與異動比對 | 否 | 建立時寫入 | 否 | 中 | 建立後原則不改 |
+| RenewalCase | 對應付款 | resultingPaymentId | resulting_payment_id | uuid；續約旅程送出後的 QUOTED／PAID 付款 | 是 | 選方案送出寫入 | 否 | 低 | 送出後寫入 |
+| Course | 驗證類別卡 | wizardCardId | wizard_card_id | string；九大卡 slug（kitchen／rest…） | 是 | 建議必填；新建預設 kitchen | 建議必填 | 中 | 基礎／進階線上線下皆掛類別 |
 | Course | 上課方式 | delivery | delivery | CourseDelivery；ONLINE 線上課程；OFFLINE 線下課程 | 否 | 必填 | 必填 | 低 | 線下才填地點；線上須上傳影片 |
-| Course | 課程影片 | videoFileId | video_file_id | uuid；MP4 或 WebM。長度存 video_duration_seconds | 是 | 線上公開前必填 | 否 | 中 | 只有報名者或員工可看 |
+| Course | 課程影片 | videoFileId | video_file_id | uuid；舊上傳相容；新流程改填課程連結 | 是 | 否（舊資料） | 否 | 中 | 不再由管理端上傳 |
 | Course | 影片秒數 | videoDurationSeconds | video_duration_seconds | int；線上通過門檻是秒數的三分之二 | 否 | 上傳時寫入 | 否 | 低 | 上傳時由影片本身讀取 |
 | Course | 課程名稱 | title | title | string；1–200 字 | 否 | 必填 | 必填 | 低 | 尚無出席紀錄前可改 |
-| Course | 名額 | capacity | capacity | int；正整數，不可小於有效報名數 | 否 | 必填 | 必填 | 低 | 可改但受報名數限制 |
+| Course | 名額 | capacity | capacity | int；0＝不限；線上有上限時以廠商報名數佔位，實體以學員人數佔位 | 否 | 必填 | 必填 | 低 | 可改但受已佔名額限制 |
+| Course | 隨到隨學 | selfPaced | self_paced | boolean；線上 true＝不綁固定上課時段；實體 false | 否 | 線上可選 | 是 | 低 | 管理端可改 |
+| Course | 須登入報名 | requireLoginToEnroll | require_login_to_enroll | boolean；false＝訪客一次報一人；true＝須業者登入；分享頁皆可看課訊 | 否 | 可選 | 是 | 低 | 管理端可改 |
+| AuthorizedResource | 標題 | title | title | string；1–200 | 否 | 上傳必填 | 是 | 低 | 有 training.manage 可改 |
+| AuthorizedResource | 說明 | description | description | string；最多 500 | 否 | 否 | 是 | 低 | 有 training.manage 可改 |
+| AuthorizedResource | 檔案 | fileId | file_id | uuid；PDF／JPEG／PNG | 否 | 上傳必填 | 否（回傳 fileName） | 中 | 上傳後不改檔，可刪整筆 |
+| AuthorizedResource | 是否發布 | isPublished | is_published | boolean；發布後業者可下載 | 否 | 預設 true | 是 | 低 | 有 training.manage 可改 |
+| Course | 廠商報名數 | enrollmentCount | （計算欄） | int；已確認 Enrollment 筆數 | 否 | 系統算 | 是 | 低 | 非 DB 欄 |
+| Course | 學員人數 | nomineeCount | （計算欄） | int；已送出 CourseCompletionNominee 數 | 否 | 系統算 | 是 | 低 | 非 DB 欄；後台學員表依此 |
+| Course | 公開報名人數 | publicRegistrationCount | （計算欄） | int；CoursePublicRegistration 筆數；實體名額與 nominee 合計佔位 | 否 | 系統算 | 是 | 低 | 非 DB 欄 |
 | Course | 課程分鐘數 | durationMinutes | duration_minutes | int；正整數分鐘 | 否 | 必填 | 必填 | 低 | 有出席後初版不改門檻 |
 | Course | 完課門檻 | requiredAttendanceMinutes | required_attendance_minutes | int；0 到課程分鐘數；示範規則 | 否 | 必填 | 必填 | 低 | 有出席後初版不改 |
 | Course | 課程狀態 | status | status | CourseStatus；DRAFT / PUBLISHED / CANCELLED / COMPLETED | 否 | 必填 | 必填 | 低 | 管理端可改 |
-| Course | YouTube 連結 | youtubeUrl | youtube_url | string；空字串或 youtube.com、youtu.be 影片網址 | 否 | 否 | 否 | 低 | 管理端可改 |
+| Course | 課程連結 | youtubeUrl | youtube_url | string；最多 1000；YouTube 或會議 http(s) 連結；欄名沿用 | 否 | 線上公開前必填 | 否 | 低 | 管理端可改 |
 | Course | 圖片 | imageFileId | image_file_id | uuid；JPEG 或 PNG。前台顯示為 imageUrl | 是 | 否 | 否 | 低 | 管理端可換圖 |
-| Course | 上課資料 | materialFileId | material_file_id | uuid；PDF、JPEG 或 PNG。每門課自己的教材 | 是 | 否 | 否 | 中 | 有 training.manage 可上傳。已報名業者可下載 |
+| Course | 講義 | materialFileId | material_file_id | uuid；PDF、JPEG 或 PNG。線上／線下皆可 | 是 | 否 | 否 | 中 | 有 training.manage 可上傳。已報名業者可下載 |
+| CourseCompletionNominee | 出席 | attended | attended | boolean；線下學員資料表勾選；已勾不可取消 | 否 | 否 | 否 | 低 | 有 training.manage 可勾 |
+| CourseCompletionNominee | 出席時間 | attendedAt | attended_at | datetime；勾選出席當下寫入 | 是 | 否 | 否 | 低 | 系統寫入 |
+| CourseCompletionNominee | 認可分鐘 | recognizedMinutes | recognized_minutes | int；線下勾選出席時＝課程 durationMinutes | 否 | 否 | 否 | 低 | 系統寫入 |
+| CoursePublicRegistration | 課程 | courseId | course_id | uuid；FK courses；同一課＋Email 唯一 | 否 | 公開報名必填 | 是 | 低 | 訪客不可改 |
+| CoursePublicRegistration | 姓名 | nameZh | name_zh | string；1–100 | 否 | 必填 | 是 | 低 | 訪客報名寫入 |
+| CoursePublicRegistration | 單位 | organizationUnit | organization_unit | string；最多 200 | 否 | 必填 | 是 | 低 | 訪客報名寫入 |
+| CoursePublicRegistration | 職稱 | jobTitle | job_title | string；最多 100 | 否 | 必填 | 是 | 低 | 訪客報名寫入 |
+| CoursePublicRegistration | 電話 | phone | phone | string；最多 40 | 否 | 必填 | 是 | 中 | 訪客報名寫入 |
+| CoursePublicRegistration | Email | email | email | string；最多 320；同課唯一 | 否 | 必填 | 是 | 中 | 訪客報名寫入 |
+| CoursePublicRegistration | 出席 | attended | attended | boolean；線下後台勾選；已勾不可取消；初版不寄證明 | 否 | 否 | 否 | 低 | 有 training.manage 可勾 |
+| CoursePublicRegistration | 出席時間 | attendedAt | attended_at | datetime；勾選出席當下寫入 | 是 | 否 | 否 | 低 | 系統寫入 |
+| CoursePublicRegistration | 認可分鐘 | recognizedMinutes | recognized_minutes | int；線下勾選出席時＝課程 durationMinutes | 否 | 否 | 否 | 低 | 系統寫入 |
 | FileObject | 儲存鍵 | storageKey | storage_key | string；不可覆寫；阻擋路徑穿越 | 否 | server 產生 | 不回傳實體路徑 | 高 | 不可改 |
 | ApplicationAttachment | 附件要求代碼 | requirementKey | requirement_key | string；必須存在於該表單版本 | 否 | 上傳必填 | 依類別版本 | 低 | 移除只標 removedAt |
 | ApplicationAttachment | 現場拍攝 | capturedOnSite | captured_on_site | boolean；現場複審可選上傳存證，掛在同一送件附件項。不取代業者原照，也不能拿來通過送件 | 否 | 否 | 否 | 低 | 現場複審人員或管理員上傳 |
@@ -141,7 +179,7 @@
 | ContractRecord | 合約標題 | title | title | string；1–200 字 | 否 | 發出時寫入 | 必填 | 低 | 待簽署可改 |
 | ContractRecord | 合約快照 | body | body_snapshot | string；API 欄位 body | 否 | 發出時寫入 | 必填 | 中 | 待上傳可改；已簽約凍結，須先收回 |
 | ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位與勾選，供修改時帶回 | 是 | 否 | 否 | 中 | 發出與修改時寫入 |
-| ContractRecord | 合約狀態 | status | status | ContractStatus；ISSUED 待上傳 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | 待上傳可改內文。已發給廠商可收回 |
+| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；已核定後改 ISSUED。待上傳可改內文。已發給廠商可收回 |
 | ContractRecord | 簽署人 | signerName | signer_name | string；1–100 字 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 簽署人職稱 | signerTitle | signer_title | string；1–100 字 | 是 | 否 | 簽署必填 | 中 | 簽署時寫入 |
 | ContractRecord | 人像檔 | faceFileId | face_file_id | uuid；JPEG 或 PNG，最短邊 120 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
@@ -154,12 +192,14 @@
 | ContractSealSetting | 負責人小章 X | personSealX | person_seal_x | float；甲方欄位寬度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
 | ContractSealSetting | 負責人小章 Y | personSealY | person_seal_y | float；甲方欄位高度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
 | OperationSetting | 續約提醒天數 | renewalReminderDays | renewal_reminder_days | int；1–365。已簽約且尚未過期、剩餘天數在這個範圍內，才出現在可續約。不改合約本文與狀態 | 否 | 必填 | 否 | 低 | 有 contracts.issue 可改 |
+| OperationSetting | 續約折扣％ | renewalDiscountPercent | renewal_discount_percent | int；0–100。無異動續約一鍵套用＝目錄價×(100−％)/100；0＝不折。不回寫已核准單 | 否 | 必填 | 否 | 低 | 有 payments.manage，在全域設定修改 |
 | OperationSetting | 證書預設月數 | certificateTermMonths | certificate_term_months | int；1–36。只在新發證書時帶出到期日，已核發證書不回寫 | 否 | 必填 | 否 | 低 | 有 applications.decide 可改 |
 | OperationSetting | 附件大小 | attachmentMaxBytes | attachment_max_bytes | int；1–200 MB。申請附件單檔上限，文件欄可含 PDF、JPEG、PNG、MP4、WebM。照片欄仍只收 JPEG、PNG | 否 | 必填 | 否 | 低 | 有 users.manage，在管理／設定修改 |
-| OperationSetting | 繳費期限天數 | paymentDueDays | payment_due_days | int；1–90。管理員核准方案當天起算，截止於台北時間第 N 天 23:59:59；預設天數待業主確認 | 否 | 必填 | 否 | 低 | 有 payments.manage 可改；不回寫已產生的匯款單 |
+| OperationSetting | 繳費期限天數 | paymentDueDays | payment_due_days | int；1–90。管理員核准方案當天起算，截止於台北時間第 N 天 23:59:59；預設天數待業主確認 | 否 | 必填 | 否 | 低 | 有 payments.manage（方案與收款設定）可改；不回寫已產生的匯款單 |
 | OperationSetting | 收款銀行 | remitBankName | remit_bank_name | string；最多 120 字，含分行與銀行代碼；未填時匯款單顯示待設定 | 否 | 否 | 否 | 低 | 有 payments.manage 可改 |
 | OperationSetting | 收款帳號 | remitAccountNo | remit_account_no | string；最多 40 字，只能數字與 - | 否 | 否 | 否 | 中 | 有 payments.manage 可改 |
 | OperationSetting | 收款戶名 | remitAccountName | remit_account_name | string；最多 120 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改 |
+| OperationSetting | 承辦輪派索引 | officerRoundRobinIndex | officer_round_robin_index | int；啟用中 CASE_OFFICER ≥2 人時，核帳成功遞增取下一位 | 否 | server 寫入 | 否 | 低 | 核帳交易內更新；單人時不依賴此欄 |
 | SystemConnection | 客服開關 | supportEnabled | support_enabled | boolean；打開且有連結時，前台右下角顯示客服按鈕。前台客服按鈕只看這裡 | 否 | 否 | 否 | 低 | 有 users.manage，在管理／設定修改 |
 | SystemConnection | 客服按鈕文字 | supportLabel | support_label | string；1–40 字 | 否 | 否 | 否 | 低 | 有 users.manage，在管理／設定修改 |
 | SystemConnection | 客服連結 | supportUrl | support_url | string；站內路徑或 https 網址。空字串時前台不顯示客服按鈕 | 否 | 否 | 否 | 低 | 有 users.manage，在管理／設定修改 |
@@ -172,6 +212,8 @@
 | SystemConnection | 綠界商店代號 | ecpayMerchantId | ecpay_merchant_id | string；空字串沿用環境變數 | 否 | 否 | 否 | 中 | 有 users.manage，在管理／設定修改 |
 | SystemConnection | 綠界 HashKey | ecpayHashKey | ecpay_hash_key | string；留空表示不改。API 只回傳是否已設定，不回傳內容 | 否 | 否 | 否 | 高 | 有 users.manage，在管理／設定修改 |
 | SystemConnection | 綠界 HashIV | ecpayHashIv | ecpay_hash_iv | string；留空表示不改。API 只回傳是否已設定，不回傳內容 | 否 | 否 | 否 | 高 | 有 users.manage，在管理／設定修改 |
+| ApplicationCategory | 類別代碼 | code | code | string；一卡一碼：CAT_01K／CAT_01R／CAT_01F＋CAT_02～07；舊 CAT_01 遷為 CAT_01F。合約／證書用 baseVerificationCategoryCode | 否 | 必填 | 必填 | 低 | 建立後不建議改 |
+| ApplicationCategory | 選方案類別卡 | wizardCardId | wizard_card_id | string；對 PlanWizardCategory.slug；申請表身分＝此卡（Halal廚房／Halal餐廳分開） | 是 | 申請表類別建議填 | 申請表類別建議填 | 中 | 建立後不建議改 |
 | ApplicationCategory | 未發布表單 | draftDefinition | draft_definition | json；正式完成前的欄位草稿。已建立的申請仍綁定原本的表單版本 | 是 | 否 | 否 | 中 | 有 applications.decide 可改；正式完成才新增版本 |
 | UserFeature | 功能鍵 | featureKey | feature_key | string；與使用者聯合唯一 | 否 | 必填 | 必填 | 中 | 建立帳號時一併勾選；之後可對該帳號開關 |
 | UserFeature | 是否啟用 | enabled | enabled | boolean；關閉後該帳號呼叫對應 API 會被拒絕 | 否 | 必填 | 必填 | 中 | 不可關閉最後一個帳號管理 |
@@ -190,27 +232,32 @@
 | ServicePlan | 方案內容 | description | description | string；最多 4000 字。業者付款頁看到的方案說明 | 否 | 否 | 否 | 低 | 可改 |
 | ServicePlan | 付款連結 | paymentUrl | payment_url | string；空字串或 http/https 網址，最多 500 字。不代扣款 | 否 | 否 | 否 | 中 | 可改 |
 | ServicePlan | 是否開放 | isActive | is_active | boolean；關閉後業者付款頁看不到這個方案 | 否 | 否 | 否 | 低 | 可改 |
-| ServicePlan | 方案種類 | kind | kind | PlanKind；VERIFICATION＝驗證開通／TRAINING＝教育訓練開班收費。業者選購頁只顯示 VERIFICATION | 否 | 建立時寫入 | 必填 | 低 | 建立後不改 |
+| ServicePlan | 對應申請類別 | categoryCode | category_code | string；基礎 CAT_01～CAT_07（合約／人員）；申請表身分以 wizardCardId 對 ApplicationCategory | 是 | 驗證方案必填 | 驗證方案必填 | 中 | 可改 |
+| ServicePlan | 選方案類別卡 | wizardCardId | wizard_card_id | string；kitchen／rest／frest…或自訂 slug；對齊業者選方案卡片 | 是 | 驗證方案必填 | 驗證方案必填 | 中 | 可改 |
+| ServicePlan | 細項對應 | sizeMatch | size_match | string；如 40人以上、8間以下；無細項則空 | 是 | 否 | 否 | 中 | 可改 |
+| ServicePlan | 選方案設定 | wizardConfig | wizard_config | json；舊自訂設定；新流程以 PlanWizardCategory.fields 為準 | 是 | 否 | 否 | 中 | 可改 |
 | ServicePlan | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
-| QuizMailInvite | 用途 | purpose | purpose | QuizMailPurpose；OFFLINE＝管理員線下課準備；ONLINE＝業者公司內部線上課 | 否 | 寄送寫入 | 必填 | 低 | 寄送後不改 |
-| QuizMailInvite | 業者 | organizationId | organization_id | uuid；ONLINE 必填；OFFLINE 為空 | 是 | ONLINE 寫入 | 否 | 中 | 寄送後不改 |
-| QuizMailInvite | 收件信箱 | recipientEmail | recipient_email | string；與入場輸入比對（不分大小寫），不必註冊帳號 | 否 | 寄送必填 | 入場必填 | 中 | 寄送後不改 |
-| QuizMailInvite | 中文姓名 | nameZh | name_zh | string；最多 100 字；開始測驗前填寫，供後續發證 | 否 | 開始測驗必填 | 是 | 中 | 開始後可覆寫至交卷 |
-| QuizMailInvite | 英文姓名 | nameEn | name_en | string；最多 100 字；開始測驗前填寫 | 否 | 開始測驗必填 | 是 | 中 | 開始後可覆寫至交卷 |
-| QuizMailInvite | 抽題數／及格題數 | drawCount／passCountSnapshot | draw_count／pass_count_snapshot | int；寄送時鎖定 10 或 20 題與當時門檻 | 否 | 寄送寫入 | 否 | 低 | 寄送後不改 |
+| PlanWizardCategory | 類別代碼 | slug | slug | string；對 ServicePlan.wizardCardId；英文數字底線 | 否 | 必填 | 必填 | 中 | 建立後不建議改 |
+| PlanWizardCategory | 類別名稱 | name | name | string；業者選方案卡片標題 | 否 | 必填 | 必填 | 低 | 可改 |
+| PlanWizardCategory | 類別說明 | description | description | string；業者卡片說明 | 否 | 否 | 否 | 低 | 可改 |
+| PlanWizardCategory | 細項欄位 | fields | fields | json；可新增／編輯／刪除的業者填寫欄位與選項格子 | 否 | 否 | 否 | 高 | 可改 |
+| PlanWizardCategory | 廚房人員 | requireKitchenStaff | require_kitchen_staff | boolean；是否需主管與廚師 | 否 | 否 | 否 | 中 | 可改 |
+| PlanWizardCategory | 旅宿人員 | requireLodgingStaff | require_lodging_staff | boolean；是否需客房主管 | 否 | 否 | 否 | 中 | 可改 |
+| PlanWizardCategory | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
 | PaymentRecord | 業者 | organizationId | organization_id | uuid；必須是既有業者 | 否 | 登錄必填 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 業者名稱快照 | organizationName | organization_name | string；最多 200 字 | 否 | 登錄時寫入 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 方案 | planId | plan_id | uuid；必須是既有方案 | 否 | 登錄必填 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 方案名稱快照 | planName | plan_name | string；最多 80 字 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
+| PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員與驗證類別／項目勾選；未核案件核定與發約帶入 | 是 | 選方案寫入 | 否 | 中 | 寫入後不改 |
 | PaymentRecord | 付款金額 | amount | amount | int；新台幣整數元 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
-| PaymentRecord | 方案種類 | kind | kind | PlanKind；與方案相同。TRAINING 出現在業者未付款，但核帳在教育訓練；VERIFICATION 核帳才開通服務 | 否 | 開單寫入 | 必填 | 低 | 開單後不改 |
-| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款。案件表付款欄：QUOTED 顯示 —，其後為未付款／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；發約確認後才算核帳開通 |
-| PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59 | 是 | 核准時寫入 | 否 | 低 | 核准時寫入，退回單據不延長 |
-| PaymentRecord | 繳費單據 | receiptFileId | receipt_file_id | uuid；PDF、JPEG、PNG；大小依附件上限。只有該業者與 payments.manage 可下載 | 是 | 業者上傳 | 否 | 中 | 退回重傳時換新檔，舊檔保留 |
+| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款。案件表付款欄：QUOTED 顯示 —，其後為未付款／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；會計核帳寫 PAID 並分派承辦；申請仍須承辦確認合約（PREPARED） |
+| PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59；未付款可手動展延 | 是 | 核准時寫入 | 後台可展延 | 低 | 核准時寫入；未付款可由有核帳／報價權限者展延；退回單據不自動延長 |
+| PaymentRecord | 繳費單據 | receiptFileId | receipt_file_id | uuid；PDF、JPEG、PNG；大小依附件上限。只有該業者與有 payments.quote／reconcile／manage 任一者可下載 | 是 | 業者上傳 | 否 | 中 | 退回重傳時換新檔，舊檔保留 |
 | PaymentRecord | 未成立時間 | voidedAt | voided_at | timestamptz；不核准、逾期或管理員改未成立時寫入 | 是 | server 寫入 | 否 | 低 | 寫入後不改 |
 | PaymentRecord | 未成立原因 | voidReason | void_reason | string；最多 200 字，業者看得到 | 否 | 不核准／改未成立必填 | 否 | 低 | 寫入後不改 |
 | PaymentRecord | 方案選定時間 | quoteConfirmedAt | quote_confirmed_at | timestamptz；無 | 是 | 否 | 業者選方案時寫入 | 低 | 選方案時寫入 |
 | PaymentRecord | 核帳時間 | accountingConfirmedAt | accounting_confirmed_at | timestamptz；無 | 是 | 否 | 核帳完成時寫入 | 低 | 核帳開通時寫入 |
+| PaymentRecord | 分派承辦 | assignedOfficerId | assigned_officer_id | uuid；啟用中 CASE_OFFICER；1 人全給該人，≥2 人 round-robin | 是 | 核帳時寫入 | 否 | 中 | 核帳成功寫入；無承辦則核帳失敗 |
 | ServicePlanImage | 方案 | planId | plan_id | uuid；所屬方案 | 否 | 上傳必填 | 必填 | 低 | 上傳後不改 |
 | ServicePlanImage | 檔案 | fileId | file_id | uuid；JPEG／PNG | 否 | 上傳必填 | 必填 | 低 | 上傳後不改 |
 | ServicePlanImage | 圖說 | caption | caption | string；最多 200 字 | 否 | 否 | 否 | 低 | 可改 |
@@ -229,7 +276,8 @@
 
 - Organization / User：註冊、業者資料、會員管理
 - Application：申請編輯、案件詳情、管理端審查
-- Enrollment / Course：課程、報名、出席與學習紀錄
+- Enrollment / Course / CoursePublicRegistration：課程、業者報名、公開分享報名、出席與學習紀錄
+- AuthorizedResource：授權資源上傳與業者下載
 - Certification：驗證紀錄與核定後人工登錄
 - FileObject / ApplicationAttachment：申請附件
 - SiteContent / EditorialEntry：首頁、關於我們、最新消息、驗證介紹、常見問題。首頁圖庫是頁首與首頁文字之間的輪播。最新消息是一篇篇文章，圖片與 YouTube 在文章上。首頁消息與課程各顯示前五筆

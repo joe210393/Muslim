@@ -10,6 +10,8 @@ import { prisma } from "@mf/db/server";
 async function wipe(keepIds: string[]) {
   await prisma.$transaction([
     prisma.courseQuizAttempt.deleteMany(),
+    prisma.courseQuizInvite.deleteMany(),
+    prisma.quizMailInvite.deleteMany(),
     prisma.trainingCertificate.deleteMany(),
     prisma.enrollment.deleteMany(),
     prisma.notificationJob.deleteMany(),
@@ -21,9 +23,12 @@ async function wipe(keepIds: string[]) {
     prisma.contractRecord.deleteMany(),
     prisma.paymentRecord.deleteMany(),
     prisma.application.deleteMany(),
+    prisma.organizationDocument.deleteMany(),
     prisma.course.deleteMany(),
     prisma.importBatch.deleteMany(),
     prisma.savedReport.deleteMany(),
+    prisma.renewalSurveyResponse.deleteMany(),
+    prisma.renewalCase.deleteMany(),
     prisma.auditLog.deleteMany(),
     prisma.userBasicTraining.deleteMany(),
     prisma.basicTrainingAttempt.deleteMany(),
@@ -37,6 +42,7 @@ async function wipe(keepIds: string[]) {
       AND NOT EXISTS (SELECT 1 FROM contract_seal_settings c WHERE c.company_seal_file_id = f.id OR c.person_seal_file_id = f.id)
       AND NOT EXISTS (SELECT 1 FROM service_plan_images p WHERE p.file_id = f.id)
       AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.video_file_id = f.id OR c.image_file_id = f.id)
+      AND NOT EXISTS (SELECT 1 FROM organization_documents d WHERE d.file_id = f.id)
   `);
   await prisma.fileObject.updateMany({ where: { uploadedById: { notIn: keepIds } }, data: { uploadedById: keepIds[0] } });
   await prisma.user.deleteMany({ where: { id: { notIn: keepIds } } });

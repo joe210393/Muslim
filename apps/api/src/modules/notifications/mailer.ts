@@ -4,7 +4,18 @@ import nodemailer from "nodemailer";
 import type { Env } from "../../config/env";
 import { resolveMail } from "../platform/system-connection";
 
-export async function deliverNotification(env: Env, jobId: string, consoleDetail?: string): Promise<void> {
+export type MailAttachment = {
+  filename: string;
+  content: Buffer | Uint8Array;
+  contentType?: string;
+};
+
+export async function deliverNotification(
+  env: Env,
+  jobId: string,
+  consoleDetail?: string,
+  attachments?: MailAttachment[],
+): Promise<void> {
   const job = await prisma.notificationJob.findUnique({ where: { id: jobId } });
   if (!job || job.status === NotificationJobStatus.SENT || job.status === NotificationJobStatus.MOCKED) return;
   const emailSetting = await prisma.integrationSetting.findUnique({ where: { key: "email" } }).catch(() => null);
@@ -18,7 +29,7 @@ export async function deliverNotification(env: Env, jobId: string, consoleDetail
   const mail = await resolveMail(env);
   if (!mail.enabled) {
     console.info(
-      `[mail:console] type=${job.type} to=${job.recipientEmail} status=MOCKED ${consoleDetail ? `detail=${consoleDetail}` : ""}（未真正寄出）`,
+      `[mail:console] type=${job.type} to=${job.recipientEmail} status=MOCKED attachments=${attachments?.length ?? 0} ${consoleDetail ? `detail=${consoleDetail}` : ""}（未真正寄出）`,
     );
     await prisma.notificationJob.update({
       where: { id: job.id },
@@ -53,6 +64,11 @@ export async function deliverNotification(env: Env, jobId: string, consoleDetail
       to: job.recipientEmail,
       subject: job.subject || subjectFor(job.type),
       text: job.body || consoleDetail || "請登入系統查看案件或帳號通知。",
+      attachments: attachments?.map((item) => ({
+        filename: item.filename,
+        content: Buffer.from(item.content),
+        contentType: item.contentType ?? "application/pdf",
+      })),
     });
     const localCatcher = mail.local;
     await prisma.notificationJob.update({
@@ -81,5 +97,6 @@ function subjectFor(type: string): string {
   if (type === "RENEWAL") return "驗證合約即將到期";
   if (type === "CASE_PROGRESS") return "驗證申請有新進度";
   if (type === "QUIZ_INVITE") return "教育訓練測驗連結";
+  if (type === "QUIZ_CERTIFICATE") return "教育訓練證書核發通知";
   return "已收到驗證申請";
 }

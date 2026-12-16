@@ -40,12 +40,13 @@ export function errorMiddleware(error: unknown, req: Request, res: Response, _ne
     return;
   }
   if (error instanceof ZodError) {
+    const fieldErrors = error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
     res.status(400).json({
       success: false,
       error: {
         code: ErrorCodes.VALIDATION_ERROR,
-        message: "輸入資料不正確",
-        fieldErrors: error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+        message: fieldErrors[0]?.message || "輸入資料不正確",
+        fieldErrors,
       },
       requestId,
     });
@@ -83,5 +84,6 @@ function safeErrorText(error: unknown): string {
 }
 
 export function fieldFailure(issues: { path: string; message: string }[]): never {
-  throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "資料尚未通過驗證", issues);
+  const message = issues.map((item) => item.message).filter(Boolean).join("；") || "資料尚未通過驗證";
+  throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, message, issues);
 }

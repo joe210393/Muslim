@@ -5,7 +5,6 @@ import {
   STAFF_FEATURES,
   UserRole,
   defaultFeatureEnabled,
-  roleForAccountFeatures,
   type FeatureToggle,
   type IntegrationWrite,
   type PlatformFeatureKey,
@@ -24,6 +23,30 @@ export function ensurePlatform(): Promise<void> {
   return pending;
 }
 
+/** 示範專職帳固定權限（與 ensure-demo-switch-accounts／mock 對齊）。 */
+const DEMO_STAFF_FEATURE_KEYS: Record<string, readonly string[]> = {
+  "accountant@example.test": ["payments.reconcile", "reports.export"],
+  "officer.lin@example.test": ["applications.initial_review", "payments.quote", "contracts.issue", "reports.export"],
+  "officer.chen@example.test": ["applications.site_review", "applications.decide", "contracts.issue", "reports.export"],
+};
+
+async function repairDemoStaffFeatures() {
+  const emails = Object.keys(DEMO_STAFF_FEATURE_KEYS);
+  const users = await prisma.user.findMany({ where: { email: { in: emails } }, select: { id: true, email: true } });
+  for (const user of users) {
+    const keys = DEMO_STAFF_FEATURE_KEYS[user.email];
+    if (!keys) continue;
+    for (const feature of PLATFORM_FEATURES) {
+      const enabled = keys.includes(feature.key);
+      await prisma.userFeature.upsert({
+        where: { userId_featureKey: { userId: user.id, featureKey: feature.key } },
+        create: { userId: user.id, featureKey: feature.key, enabled },
+        update: { enabled },
+      });
+    }
+  }
+}
+
 async function writeDefaults() {
   for (const item of INTEGRATION_DEFAULTS) {
     await prisma.integrationSetting.upsert({
@@ -34,21 +57,46 @@ async function writeDefaults() {
   }
   const users = await prisma.user.findMany({ select: { id: true, role: true } });
   for (const user of users) await ensureUserFeatures(user.id, user.role);
+  await repairDemoStaffFeatures();
 }
 
 export async function ensureUserFeatures(userId: string, role: UserRole) {
-  const existing = await prisma.userFeature.findMany({ where: { userId }, select: { featureKey: true } });
+  const existing = await prisma.userFeature.findMany({ where: { userId }, select: { featureKey: true, enabled: true } });
   const have = new Set(existing.map((row) => row.featureKey));
+  const manageEnabled = existing.some((row) => row.featureKey === "payments.manage" && row.enabled);
+  const legacyReviewEnabled = existing.some((row) => row.featureKey === "applications.review" && row.enabled);
+  // 已有專屬權限列的帳號（如會計）補新鍵時預設關閉，避免誤開承辦預設的初審／複審。
+  const useRoleDefaults = existing.length === 0;
   const missing = PLATFORM_FEATURES.filter((feature) => !have.has(feature.key));
-  if (missing.length === 0) return;
-  await prisma.userFeature.createMany({
-    data: missing.map((feature) => ({
-      userId,
-      featureKey: feature.key,
-      enabled: defaultFeatureEnabled(role, feature.key),
-    })),
-    skipDuplicates: true,
-  });
+  if (missing.length > 0) {
+    await prisma.userFeature.createMany({
+      data: missing.map((feature) => {
+        // 舊版「方案報價與核帳」單一鍵：有 payments.manage 時補齊報價／核帳。
+        const backfillFromManage =
+          manageEnabled && (feature.key === "payments.quote" || feature.key === "payments.reconcile");
+        // 舊「審查申請」拆成初審／複審。
+        const backfillFromReview =
+          legacyReviewEnabled
+          && (feature.key === "applications.initial_review" || feature.key === "applications.site_review");
+        return {
+          userId,
+          featureKey: feature.key,
+          enabled: backfillFromManage || backfillFromReview || (useRoleDefaults && defaultFeatureEnabled(role, feature.key)),
+        };
+      }),
+      skipDuplicates: true,
+    });
+  }
+  // 列已存在但關閉時：若舊 review 仍開，強制補開拆分鍵。
+  if (legacyReviewEnabled) {
+    for (const key of ["applications.initial_review", "applications.site_review"] as const) {
+      await prisma.userFeature.upsert({
+        where: { userId_featureKey: { userId, featureKey: key } },
+        create: { userId, featureKey: key, enabled: true },
+        update: { enabled: true },
+      });
+    }
+  }
 }
 
 export async function enabledFeatureKeys(userId: string, role: UserRole): Promise<PlatformFeatureKey[]> {
@@ -61,6 +109,14 @@ export async function assertFeature(actor: SessionActor, featureKey: PlatformFea
   await ensurePlatform();
   const keys = await enabledFeatureKeys(actor.id, actor.role);
   if (!keys.includes(featureKey)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號目前沒有此功能");
+}
+
+export async function assertAnyFeature(actor: SessionActor, featureKeys: readonly PlatformFeatureKey[]) {
+  await ensurePlatform();
+  const keys = await enabledFeatureKeys(actor.id, actor.role);
+  if (!featureKeys.some((key) => keys.includes(key))) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號目前沒有此功能");
+  }
 }
 
 export async function assertIntegration(key: "email" | "payment" | "media" | "signature") {
@@ -82,6 +138,7 @@ export async function listAccess() {
       id: user.id,
       email: user.email,
       displayName: user.displayName,
+      role: user.role === UserRole.ADMIN ? "ADMIN" : "CASE_OFFICER",
       isActive: user.isActive,
       features: STAFF_FEATURES.map((feature) => ({
         featureKey: feature.key,
@@ -110,9 +167,7 @@ export async function updateFeature(actor: SessionActor, input: FeatureToggle) {
     where: { userId_featureKey: { userId: user.id, featureKey: input.featureKey } },
     data: { enabled: input.enabled },
   });
-  const enabled = await prisma.userFeature.findMany({ where: { userId: user.id, enabled: true } });
-  const nextRole = roleForAccountFeatures(user.role, enabled.map((item) => item.featureKey));
-  if (nextRole !== user.role) await prisma.user.update({ where: { id: user.id }, data: { role: nextRole } });
+  // 身分（管理員／承辦）只由權限管理明確設定，不因功能開關自動升／降。
   await prisma.auditLog.create({
     data: {
       actorId: actor.id,

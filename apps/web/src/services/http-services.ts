@@ -1,9 +1,9 @@
-import { FILE_POLICY, APP_NAME, DEMO_CONTACT_EMAIL } from "@mf/contracts";
+import { FILE_POLICY, APP_NAME, DEMO_CONTACT_EMAIL, DEMO_PASSWORD } from "@mf/contracts";
 import { ClientError, type Services } from "./types";
 
 let csrfToken = "";
 
-async function request(method: string, path: string, body?: unknown): Promise<{ data: unknown; meta?: Services extends never ? never : { page: number; pageSize: number; total: number; totalPages: number } }> {
+async function request(method: string, path: string, body?: unknown, retried = false): Promise<{ data: unknown; meta?: Services extends never ? never : { page: number; pageSize: number; total: number; totalPages: number } }> {
   const headers = new Headers();
   const form = body instanceof FormData;
   if (!form && body !== undefined) headers.set("content-type", "application/json");
@@ -31,7 +31,12 @@ async function request(method: string, path: string, body?: unknown): Promise<{ 
     error?: { code: string; message: string; fieldErrors?: { path: string; message: string }[] };
   };
   if (!json.success) {
-    throw new ClientError(json.error?.message ?? "請求失敗", {
+    const message = json.error?.message ?? "請求失敗";
+    if (!retried && method !== "GET" && method !== "HEAD" && response.status === 403 && message.includes("CSRF")) {
+      await refreshCsrf();
+      return request(method, path, body, true);
+    }
+    throw new ClientError(message, {
       code: json.error?.code,
       status: response.status,
       fieldErrors: json.error?.fieldErrors,
@@ -115,10 +120,11 @@ export function createHttpServices(): Services {
     async organizationDocuments() {
       return (await request("GET", "/organizations/me/documents")).data as Awaited<ReturnType<Services["organizationDocuments"]>>;
     },
-    async uploadOrganizationDocument(label, file) {
+    async uploadOrganizationDocument(label, file, kind) {
       const form = new FormData();
       form.append("label", label);
       form.append("file", file);
+      if (kind) form.append("kind", kind);
       return (await request("POST", "/organizations/me/documents", form)).data as Awaited<ReturnType<Services["uploadOrganizationDocument"]>>;
     },
     async deleteOrganizationDocument(documentId) {
@@ -146,8 +152,8 @@ export function createHttpServices(): Services {
     async application(id) {
       return (await request("GET", `/applications/${id}`)).data as Awaited<ReturnType<Services["application"]>>;
     },
-    async createApplication(categoryId) {
-      return (await request("POST", "/applications", { categoryId })).data as Awaited<ReturnType<Services["application"]>>;
+    async createApplication(categoryId, staff) {
+      return (await request("POST", "/applications", staff ? { categoryId, staff } : { categoryId })).data as Awaited<ReturnType<Services["createApplication"]>>;
     },
     async deleteDraft(id) {
       await request("DELETE", `/applications/${id}`);
@@ -245,6 +251,9 @@ export function createHttpServices(): Services {
     async enroll(courseId) {
       return (await request("POST", `/courses/${courseId}/enrollments`)).data as Awaited<ReturnType<Services["enroll"]>>;
     },
+    async registerPublicCourse(courseId, input) {
+      return (await request("POST", `/courses/${courseId}/public-registrations`, input)).data as Awaited<ReturnType<Services["registerPublicCourse"]>>;
+    },
     async cancelEnrollment(id) {
       return (await request("POST", `/enrollments/${id}/cancel`)).data as Awaited<ReturnType<Services["enroll"]>>;
     },
@@ -275,11 +284,33 @@ export function createHttpServices(): Services {
     async redeemCourseQuizInvite(token) {
       return (await request("POST", "/training/quiz-invites/redeem", { token })).data as Awaited<ReturnType<Services["redeemCourseQuizInvite"]>>;
     },
-    async listQuizMailInvites() {
-      return (await request("GET", "/training/quiz-mail")).data as Awaited<ReturnType<Services["listQuizMailInvites"]>>;
+    async listQuizMailInvites(track) {
+      const query = track ? `?track=${encodeURIComponent(track)}` : "";
+      return (await request("GET", `/training/quiz-mail${query}`)).data as Awaited<ReturnType<Services["listQuizMailInvites"]>>;
     },
     async sendQuizMailInvites(input) {
       return (await request("POST", "/training/quiz-mail", input)).data as Awaited<ReturnType<Services["sendQuizMailInvites"]>>;
+    },
+    async listCourseCompletionNominees(enrollmentId) {
+      return (await request("GET", `/enrollments/${enrollmentId}/completion-nominees`)).data as Awaited<ReturnType<Services["listCourseCompletionNominees"]>>;
+    },
+    async submitCourseCompletionNominees(enrollmentId, input) {
+      return (await request("POST", `/enrollments/${enrollmentId}/completion-nominees`, input)).data as Awaited<ReturnType<Services["submitCourseCompletionNominees"]>>;
+    },
+    async courseRosterStats(courseId) {
+      return (await request("GET", `/admin/courses/${courseId}/roster`)).data as Awaited<ReturnType<Services["courseRosterStats"]>>;
+    },
+    async listCourseStudents() {
+      return (await request("GET", "/admin/training/students")).data as Awaited<ReturnType<Services["listCourseStudents"]>>;
+    },
+    async markCourseNomineeAttended(courseId, nomineeId) {
+      return (await request("POST", `/admin/courses/${courseId}/roster/${nomineeId}/attend`)).data as Awaited<ReturnType<Services["markCourseNomineeAttended"]>>;
+    },
+    async setQuizMailAssembled(id, assembled) {
+      return (await request("PATCH", `/training/quiz-mail/${id}/assembled`, { assembled })).data as Awaited<ReturnType<Services["setQuizMailAssembled"]>>;
+    },
+    async issueQuizMailCertificate(id) {
+      return (await request("POST", `/training/quiz-mail/${id}/certificate`)).data as Awaited<ReturnType<Services["issueQuizMailCertificate"]>>;
     },
     async quizMailPreview(token) {
       return (await request("GET", `/public/quiz-mail/${encodeURIComponent(token)}`)).data as Awaited<ReturnType<Services["quizMailPreview"]>>;
@@ -313,6 +344,29 @@ export function createHttpServices(): Services {
       const form = new FormData();
       form.append("file", file);
       return (await request("POST", `/admin/courses/${id}/material`, form)).data as Awaited<ReturnType<Services["uploadCourseMaterial"]>>;
+    },
+    async listAuthorizedResources(scope = "portal") {
+      const path = scope === "manage" ? "/admin/training/authorized-resources" : "/training/authorized-resources";
+      return (await request("GET", path)).data as Awaited<ReturnType<Services["listAuthorizedResources"]>>;
+    },
+    async uploadAuthorizedResource(input) {
+      const form = new FormData();
+      form.append("file", input.file);
+      form.append("title", input.title);
+      form.append("description", input.description ?? "");
+      if (input.sortOrder != null) form.append("sortOrder", String(input.sortOrder));
+      if (input.isPublished != null) form.append("isPublished", String(input.isPublished));
+      return (await request("POST", "/admin/training/authorized-resources", form)).data as Awaited<ReturnType<Services["uploadAuthorizedResource"]>>;
+    },
+    async updateAuthorizedResource(id, input) {
+      return (await request("PATCH", `/admin/training/authorized-resources/${id}`, input)).data as Awaited<ReturnType<Services["updateAuthorizedResource"]>>;
+    },
+    async deleteAuthorizedResource(id) {
+      return (await request("DELETE", `/admin/training/authorized-resources/${id}`)).data as Awaited<ReturnType<Services["deleteAuthorizedResource"]>>;
+    },
+    async downloadAuthorizedResource(id) {
+      const result = await request("GET", `/training/authorized-resources/${id}/download`);
+      return { blob: result.data as Blob, name: "authorized-resource" };
     },
     async startBasicQuiz() {
       return (await request("POST", "/training/basic/quiz/start")).data as Awaited<ReturnType<Services["startBasicQuiz"]>>;
@@ -407,6 +461,9 @@ export function createHttpServices(): Services {
     async trainingCertificates() {
       return (await request("GET", "/admin/training/certificates")).data as Awaited<ReturnType<Services["trainingCertificates"]>>;
     },
+    async myTrainingCertificates() {
+      return (await request("GET", "/training/certificates")).data as Awaited<ReturnType<Services["myTrainingCertificates"]>>;
+    },
     async registerTrainingCertificate(input) {
       return (await request("POST", "/admin/training/certificates", input)).data as Awaited<ReturnType<Services["registerTrainingCertificate"]>>;
     },
@@ -451,6 +508,18 @@ export function createHttpServices(): Services {
     async createPlan(input) {
       return (await request("POST", "/admin/plans", input)).data as Awaited<ReturnType<Services["createPlan"]>>;
     },
+    async listWizardCategories() {
+      return (await request("GET", "/admin/wizard-categories")).data as Awaited<ReturnType<Services["listWizardCategories"]>>;
+    },
+    async createWizardCategory(input) {
+      return (await request("POST", "/admin/wizard-categories", input)).data as Awaited<ReturnType<Services["createWizardCategory"]>>;
+    },
+    async updateWizardCategory(id, input) {
+      return (await request("PATCH", `/admin/wizard-categories/${id}`, input)).data as Awaited<ReturnType<Services["updateWizardCategory"]>>;
+    },
+    async deleteWizardCategory(id) {
+      return (await request("DELETE", `/admin/wizard-categories/${id}`)).data as Awaited<ReturnType<Services["deleteWizardCategory"]>>;
+    },
     async updatePlan(id, input) {
       return (await request("PATCH", `/admin/plans/${id}`, input)).data as Awaited<ReturnType<Services["updatePlan"]>>;
     },
@@ -469,11 +538,20 @@ export function createHttpServices(): Services {
     async selectPlan(input) {
       return (await request("POST", "/payments/select-plan", input)).data as Awaited<ReturnType<Services["selectPlan"]>>;
     },
+    async selectPlans(input) {
+      return (await request("POST", "/payments/select-plans", input)).data as Awaited<ReturnType<Services["selectPlans"]>>;
+    },
+    async selectPlanWizard(input) {
+      return (await request("POST", "/payments/select-plan-wizard", input)).data as Awaited<ReturnType<Services["selectPlanWizard"]>>;
+    },
     async confirmReconciliation(input) {
       return (await request("POST", "/admin/payments/confirm-reconciliation", input)).data as Awaited<ReturnType<Services["confirmReconciliation"]>>;
     },
     async reviewPayment(input) {
       return (await request("POST", "/admin/payments/review", input)).data as Awaited<ReturnType<Services["reviewPayment"]>>;
+    },
+    async extendPaymentDue(input) {
+      return (await request("POST", "/admin/payments/extend-due", input)).data as Awaited<ReturnType<Services["extendPaymentDue"]>>;
     },
     async uploadPaymentReceipt(paymentId, file) {
       const form = new FormData();
@@ -632,6 +710,54 @@ export function createHttpServices(): Services {
     async recordRenewal(id, input) {
       return (await request("POST", `/contracts/${id}/renewal`, input)).data as Awaited<ReturnType<Services["recordRenewal"]>>;
     },
+    async myRenewals() {
+      return (await request("GET", "/renewals/mine")).data as Awaited<ReturnType<Services["myRenewals"]>>;
+    },
+    async renewalCase(id) {
+      return (await request("GET", `/renewals/${id}`)).data as Awaited<ReturnType<Services["renewalCase"]>>;
+    },
+    async decideRenewalIntent(id, input) {
+      return (await request("POST", `/renewals/${id}/intent`, input)).data as Awaited<ReturnType<Services["decideRenewalIntent"]>>;
+    },
+    async saveRenewalSurvey(id, input) {
+      return (await request("POST", `/renewals/${id}/survey`, input)).data as Awaited<ReturnType<Services["saveRenewalSurvey"]>>;
+    },
+    async adminRenewalCase(id) {
+      return (await request("GET", `/admin/renewals/${id}`)).data as Awaited<ReturnType<Services["adminRenewalCase"]>>;
+    },
+    async adminRenewals() {
+      return (await request("GET", "/admin/renewals")).data as Awaited<ReturnType<Services["adminRenewals"]>>;
+    },
+    async surveyQuestions() {
+      return (await request("GET", "/admin/surveys/questions")).data as Awaited<ReturnType<Services["surveyQuestions"]>>;
+    },
+    async createSurveyQuestion(input) {
+      return (await request("POST", "/admin/surveys/questions", input)).data as Awaited<ReturnType<Services["createSurveyQuestion"]>>;
+    },
+    async updateSurveyQuestion(id, input) {
+      return (await request("PATCH", `/admin/surveys/questions/${id}`, input)).data as Awaited<ReturnType<Services["updateSurveyQuestion"]>>;
+    },
+    async deleteSurveyQuestion(id) {
+      await request("DELETE", `/admin/surveys/questions/${id}`);
+    },
+    async surveyDefinition() {
+      return (await request("GET", "/admin/surveys/definition")).data as Awaited<ReturnType<Services["surveyDefinition"]>>;
+    },
+    async saveSurveyDefinition(input) {
+      return (await request("PATCH", "/admin/surveys/definition", input)).data as Awaited<ReturnType<Services["saveSurveyDefinition"]>>;
+    },
+    async renewalSurveyDefinition() {
+      return (await request("GET", "/surveys/renewal-outcome")).data as Awaited<ReturnType<Services["renewalSurveyDefinition"]>>;
+    },
+    async surveyResponses() {
+      return (await request("GET", "/admin/surveys/responses")).data as Awaited<ReturnType<Services["surveyResponses"]>>;
+    },
+    async previewSurveyData(columns) {
+      return (await request("POST", "/admin/surveys/data/preview", { columns })).data as Awaited<ReturnType<Services["previewSurveyData"]>>;
+    },
+    async exportSurveyData(columns) {
+      return await ((await request("POST", "/admin/surveys/data/export", { columns })).data as Blob).text();
+    },
     async contractTemplates() {
       return (await request("GET", "/admin/contract-templates")).data as Awaited<ReturnType<Services["contractTemplates"]>>;
     },
@@ -690,6 +816,30 @@ export function createHttpServices(): Services {
     },
     async updateIntegration(input) {
       await request("PATCH", "/admin/access/integrations", input);
+    },
+    demoAccounts() {
+      return [
+        { email: "admin@example.test", label: "管理員" },
+        { email: "officer.lin@example.test", label: "初審承辦" },
+        { email: "officer.chen@example.test", label: "複審承辦" },
+        { email: "accountant@example.test", label: "會計" },
+        ...Array.from({ length: 200 }, (_, index) => {
+          const n = index + 1;
+          return { email: `applicant${String(n).padStart(3, "0")}@example.test`, label: `帳號${n}` };
+        }),
+      ];
+    },
+    async switchDemoUser(email) {
+      // 本機切帳直接登入示範密碼；伺服端 DEMO_MODE／帳密不對才會失敗。
+      // 不先打 public-config：API 暫掛時會誤判成「正式環境」。
+      try {
+        return await this.login(email, DEMO_PASSWORD);
+      } catch (error) {
+        if (error instanceof ClientError && (error.status === 503 || error.status === 0)) {
+          throw new ClientError("本機 API／資料庫尚未就緒，請稍後再切換帳號", { status: 503, code: "INTERNAL" });
+        }
+        throw error;
+      }
     },
   };
 }

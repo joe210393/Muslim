@@ -18,8 +18,15 @@ export function useSession() {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["me", services.mode], queryFn: () => services.me() });
   async function setUser(user: PublicUser | null) {
+    // 切帳時先取消進行中請求並清掉舊快取，避免用新身分重打上一帳的後台 API（403 洗版）。
+    await client.cancelQueries();
     client.setQueryData(["me", services.mode], user);
-    await client.invalidateQueries({ predicate: (item) => item.queryKey[0] !== "me" });
+    client.removeQueries({
+      predicate: (item) => {
+        const key = item.queryKey[0];
+        return key !== "me" && key !== "public-config" && key !== "site-content";
+      },
+    });
   }
   return { user: query.data ?? null, loading: query.isLoading, refresh: () => query.refetch(), setUser };
 }

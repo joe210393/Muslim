@@ -168,7 +168,6 @@ export function QuizMailPage() {
             {result.passed ? "測驗通過" : "尚未及格"}
             {result.correctCount > 0 ? `（答對 ${result.correctCount}/${result.drawCount}）` : ""}
           </p>
-          <p className="text-sm text-[var(--muted)]">證書與時數後續另發；此頁僅完成測驗作答。</p>
           <Link className="text-sm text-[var(--link)]" to="/">回首頁</Link>
         </Card>
       ) : null}

@@ -43,19 +43,34 @@ export function ImageAdjustDialog({
   const size = natural ? canvasSize(natural.width, natural.height, rotation) : null;
 
   useEffect(() => {
-    if (!file) return;
+    if (!file) {
+      setUrl(null);
+      setNatural(null);
+      sourceRef.current = null;
+      return;
+    }
+    let active = true;
     const objectUrl = URL.createObjectURL(file);
     const image = new Image();
     image.onload = () => {
+      if (!active) return;
       sourceRef.current = image;
       setRotation(0);
       setNatural({ width: image.naturalWidth, height: image.naturalHeight });
       setUrl(objectUrl);
       setError(null);
     };
-    image.onerror = () => setError("這張照片讀取失敗");
+    image.onerror = () => {
+      if (!active) return;
+      setError("這張照片讀取失敗");
+    };
     image.src = objectUrl;
-    return () => URL.revokeObjectURL(objectUrl);
+    return () => {
+      active = false;
+      sourceRef.current = null;
+      // 延後 revoke，避免 Strict Mode／換張時 <img> 仍指向已釋放的 blob。
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+    };
   }, [file]);
 
   useEffect(() => {

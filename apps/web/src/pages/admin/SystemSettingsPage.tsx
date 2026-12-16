@@ -1,7 +1,6 @@
 import type { SystemConnection } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
 import { useServices, useSession } from "../../app/session";
 import { AdminPageHeader, Button, Card, ErrorText, Field, NoticeText, SelectInput, TextInput, failNotice, type Notice } from "../../components/ui";
 import { ClientError } from "../../services/types";
@@ -39,6 +38,7 @@ export function SystemSettingsPage() {
   const [bankName, setBankName] = useState("");
   const [accountNo, setAccountNo] = useState("");
   const [accountName, setAccountName] = useState("");
+  const [renewalDiscountPercent, setRenewalDiscountPercent] = useState("0");
 
   useEffect(() => {
     if (!setting.data) return;
@@ -47,6 +47,7 @@ export function SystemSettingsPage() {
     setBankName(setting.data.remitBankName);
     setAccountNo(setting.data.remitAccountNo);
     setAccountName(setting.data.remitAccountName);
+    setRenewalDiscountPercent(String(setting.data.renewalDiscountPercent ?? 0));
   }, [setting.data]);
 
   useEffect(() => {
@@ -74,6 +75,20 @@ export function SystemSettingsPage() {
         description="可隨時重新設定收款銀行、帳號與戶名。儲存後，業者端尚未繳清的匯款單會顯示最新帳戶。附件、客服、郵件與金鑰依權限顯示。"
       />
       <NoticeText notice={notice} />
+      {canPayments ? (
+        <Card>
+          <h2 className="text-lg font-semibold">續約折扣</h2>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            與上期方案無異動的續約，承辦報價時可一鍵套用「目錄參考價 × (100 − 折扣％)」。填 0 表示不折；已核准的匯款單不會回寫。
+          </p>
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <Field label="折扣百分比" required hint="可填 0 到 100。例如 10 表示打九折（減 10%）。">
+              <TextInput inputMode="numeric" className="w-28" value={renewalDiscountPercent} onChange={(event) => setRenewalDiscountPercent(event.target.value)} />
+            </Field>
+            <Button disabled={busy} onClick={() => void saveRenewalDiscount()}>儲存續約折扣</Button>
+          </div>
+        </Card>
+      ) : null}
       {canPayments ? (
         <Card>
           <h2 className="text-lg font-semibold">收款帳戶（可重新設定）</h2>
@@ -204,9 +219,10 @@ export function SystemSettingsPage() {
             </div>
           </Card>
           <Card>
-            <h2 className="text-lg font-semibold">其他串接開關</h2>
-            <p className="mt-1 text-sm text-[var(--muted)]">媒體儲存、線上簽署等是否啟用，仍在員工頁。</p>
-            <p className="mt-3"><Link to="/admin/permissions?tab=integrations">前往串接開關</Link></p>
+            <h2 className="text-lg font-semibold">串接說明</h2>
+            <p className="mt-1 text-sm text-[var(--muted)]">
+              客服、SMTP、綠界金鑰都在本頁設定。權限管理只負責員工帳號與功能開關，不再放串接。
+            </p>
           </Card>
         </>
       ) : null}
@@ -221,6 +237,27 @@ export function SystemSettingsPage() {
     setAccountNo(fresh.remitAccountNo);
     setAccountName(fresh.remitAccountName);
     setNotice("已還原為目前已儲存的收款帳戶");
+  }
+
+  async function saveRenewalDiscount() {
+    if (!setting.data) return;
+    const percent = Number(renewalDiscountPercent);
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+      setNotice(failNotice("續約折扣請填 0 到 100 的整數"));
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const latest = await client.fetchQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
+      await services.saveOperationSetting({ renewalDiscountPercent: percent, expectedVersion: latest.version });
+      setNotice(percent === 0 ? "續約折扣已設為 0%（不折）" : `續約折扣已設為 ${percent}%`);
+      await client.invalidateQueries({ queryKey: ["operation-setting"] });
+    } catch (error) {
+      setNotice(failNotice(error instanceof ClientError ? error.message : "儲存失敗"));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveSize() {

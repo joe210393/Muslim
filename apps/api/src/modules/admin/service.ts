@@ -7,6 +7,7 @@ import {
   UserRole,
   certificationValidity,
   findCertificateTemplateDef,
+  normalizeCategoryStaffMap,
   normalizeMuslimTeam,
   pageMeta,
   auditActionsIn,
@@ -24,8 +25,8 @@ import {
   type DashboardCounts,
   type OrganizationLookup,
   type OrganizationProfile,
-  roleForAccountFeatures,
   PLATFORM_FEATURES,
+  STAFF_FEATURES,
 } from "@mf/contracts";
 import { prisma, type Prisma } from "@mf/db/server";
 import bcrypt from "bcryptjs";
@@ -34,7 +35,7 @@ import { ApiError } from "../../lib/errors";
 import { fieldFailure } from "../../lib/http";
 import type { SessionActor } from "../../middleware/auth";
 import { officerCaseWhere } from "../applications/service";
-import { assertFeature } from "../platform/access";
+import { assertFeature, ensureUserFeatures } from "../platform/access";
 
 async function countStatus(where: Prisma.ApplicationWhereInput) {
   const grouped = await prisma.application.groupBy({ by: ["status"], where, _count: { _all: true } });
@@ -94,13 +95,14 @@ export async function listUsers(query: string | undefined, page: number, pageSiz
   };
 }
 
-export async function createStaff(actor: SessionActor, input: { email: string; displayName: string; password: string; features: string[] }) {
+export async function createStaff(actor: SessionActor, input: { email: string; displayName: string; password: string; role?: "CASE_OFFICER" | "ADMIN"; features: string[] }) {
   await assertFeature(actor, "users.manage");
   const email = input.email.trim().toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "Email 已存在");
-  const role = roleForAccountFeatures(UserRole.CASE_OFFICER, input.features);
-  const enabled = new Set(input.features);
+  const role = input.role === "ADMIN" ? UserRole.ADMIN : UserRole.CASE_OFFICER;
+  // 管理員預設開通全部員工功能（可覆寫一切）；承辦只開勾選項。
+  const enabled = new Set(role === UserRole.ADMIN ? STAFF_FEATURES.map((item) => item.key) : input.features);
   const user = await prisma.user.create({
     data: {
       email,
@@ -113,12 +115,13 @@ export async function createStaff(actor: SessionActor, input: { email: string; d
     },
   });
   await prisma.auditLog.create({
-    data: { actorId: actor.id, action: "USER_CREATE", entityType: "User", entityId: user.id, requestId: user.id, safeChanges: { email, features: input.features } },
+    data: { actorId: actor.id, action: "USER_CREATE", entityType: "User", entityId: user.id, requestId: user.id, safeChanges: { email, role, features: [...enabled] } },
   });
   return { id: user.id, email: user.email, role: user.role };
 }
 
 export async function updateStaff(actor: SessionActor, id: string, input: { displayName?: string; role?: "CASE_OFFICER" | "ADMIN"; isActive?: boolean }) {
+  await assertFeature(actor, "users.manage");
   const user = await prisma.user.findUnique({ where: { id } });
   if (!user || user.role === UserRole.APPLICANT) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到內部帳號");
   const nextRole = input.role ?? user.role;
@@ -131,6 +134,14 @@ export async function updateStaff(actor: SessionActor, id: string, input: { disp
     where: { id },
     data: { displayName: input.displayName ?? user.displayName, role: nextRole, isActive: nextActive },
   });
+  // 升為管理員時補齊員工功能，確保可覆寫各模組。
+  if (nextRole === UserRole.ADMIN && user.role !== UserRole.ADMIN) {
+    await ensureUserFeatures(id, UserRole.ADMIN);
+    await prisma.userFeature.updateMany({
+      where: { userId: id, featureKey: { in: STAFF_FEATURES.map((item) => item.key) } },
+      data: { enabled: true },
+    });
+  }
   if (!updated.isActive) await prisma.session.deleteMany({ where: { userId: id } });
   await prisma.auditLog.create({
     data: { actorId: actor.id, action: "USER_UPDATE", entityType: "User", entityId: id, requestId: id, safeChanges: { role: updated.role, isActive: updated.isActive } },
@@ -150,12 +161,18 @@ export async function listOrganizations(query: string | undefined, page: number,
     items: rows.map((org) => ({
       id: org.id,
       organizationName: org.organizationName,
+      organizationNameEn: org.organizationNameEn,
       taxId: org.taxId,
       contactName: org.contactName,
       contactPhone: org.contactPhone,
       contactEmail: org.contactEmail,
       address: org.address,
+      addressEn: org.addressEn,
+      businessRegistrationName: org.businessRegistrationName,
+      businessRegistrationAddress: org.businessRegistrationAddress,
+      companyScale: org.companyScale,
       muslimTeam: normalizeMuslimTeam(org.muslimTeam),
+      categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
       createdAt: org.createdAt.toISOString(),
       updatedAt: org.updatedAt.toISOString(),
     })),
@@ -163,7 +180,14 @@ export async function listOrganizations(query: string | undefined, page: number,
   };
 }
 
-const PROFILE_WIDE_FEATURES = ["users.manage", "payments.manage", "contracts.issue", "training.manage"] as const;
+const PROFILE_WIDE_FEATURES = [
+  "users.manage",
+  "payments.quote",
+  "payments.reconcile",
+  "payments.manage",
+  "contracts.issue",
+  "training.manage",
+] as const;
 
 /** 後台點業者名稱看的資料。承辦若只有審查權限，只能看有自己可見案件的業者，案件也只列可見的。 */
 export async function organizationProfile(actor: SessionActor, lookup: OrganizationLookup): Promise<OrganizationProfile> {
@@ -172,7 +196,7 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
   const { officerCaseWhere } = await import("../applications/service");
   const keys = await enabledFeatureKeys(actor.id, actor.role);
   const wide = PROFILE_WIDE_FEATURES.some((key) => keys.includes(key));
-  const reviews = keys.includes("applications.review") || keys.includes("applications.decide");
+  const reviews = keys.includes("applications.initial_review") || keys.includes("applications.site_review") || keys.includes("applications.review") || keys.includes("applications.decide");
   if (!wide && !reviews) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號目前沒有此功能");
 
   let organizationId = lookup.organizationId ?? null;
@@ -188,32 +212,84 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
 
   const limited = !wide && actor.role === UserRole.CASE_OFFICER;
   const appWhere: Prisma.ApplicationWhereInput = limited ? { AND: [{ organizationId }, officerCaseWhere(actor.id)] } : { organizationId };
-  const [org, accounts, applications, payments, contracts] = await Promise.all([
+  const [org, accounts, applications, payments, contracts, documents] = await Promise.all([
     prisma.organization.findUnique({ where: { id: organizationId } }),
     prisma.user.findMany({ where: { organizationId, role: UserRole.APPLICANT }, orderBy: { createdAt: "asc" }, select: { id: true, email: true, displayName: true, isActive: true, createdAt: true } }),
     prisma.application.findMany({ where: appWhere, orderBy: { updatedAt: "desc" }, take: 20, select: { id: true, applicationNo: true, status: true, updatedAt: true, category: { select: { name: true } } } }),
     prisma.paymentRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, planName: true, amount: true, status: true, createdAt: true } }),
-    prisma.contractRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, contractNo: true, title: true, status: true } }),
+    prisma.contractRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, contractNo: true, title: true, status: true, pdfFileId: true } }),
+    prisma.organizationDocument.findMany({
+      where: { organizationId },
+      include: { file: true },
+      orderBy: { createdAt: "desc" },
+    }),
   ]);
   if (!org) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者");
   if (limited && applications.length === 0) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者");
+  const visibleAppIds = applications.map((app) => app.id);
+  const certifications = visibleAppIds.length
+    ? await prisma.certification.findMany({
+        where: { applicationId: { in: visibleAppIds } },
+        orderBy: { registeredAt: "desc" },
+        take: 20,
+        select: {
+          id: true,
+          applicationId: true,
+          certificateNo: true,
+          issuedOnDate: true,
+          validUntilDate: true,
+          application: { select: { applicationNo: true, category: { select: { name: true } } } },
+        },
+      })
+    : [];
   return {
     organization: {
       id: org.id,
       organizationName: org.organizationName,
+      organizationNameEn: org.organizationNameEn,
       taxId: org.taxId,
       contactName: org.contactName,
       contactPhone: org.contactPhone,
       contactEmail: org.contactEmail,
       address: org.address,
+      addressEn: org.addressEn,
+      businessRegistrationName: org.businessRegistrationName,
+      businessRegistrationAddress: org.businessRegistrationAddress,
+      companyScale: org.companyScale,
       muslimTeam: normalizeMuslimTeam(org.muslimTeam),
+      categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
       createdAt: org.createdAt.toISOString(),
       updatedAt: org.updatedAt.toISOString(),
     },
     accounts: accounts.map((user) => ({ ...user, createdAt: user.createdAt.toISOString() })),
     applications: applications.map((app) => ({ id: app.id, applicationNo: app.applicationNo, categoryName: app.category.name, status: app.status, updatedAt: app.updatedAt.toISOString() })),
     payments: payments.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() })),
-    contracts,
+    contracts: contracts.map((row) => ({
+      id: row.id,
+      contractNo: row.contractNo,
+      title: row.title,
+      status: row.status,
+      hasPdf: Boolean(row.pdfFileId),
+    })),
+    certifications: certifications.map((row) => ({
+      id: row.id,
+      applicationId: row.applicationId,
+      applicationNo: row.application.applicationNo,
+      categoryName: row.application.category.name,
+      certificateNo: row.certificateNo,
+      issuedOnDate: row.issuedOnDate,
+      validUntilDate: row.validUntilDate,
+    })),
+    documents: documents.map((row) => ({
+      id: row.id,
+      fileId: row.fileId,
+      label: row.label,
+      kind: row.kind,
+      originalName: row.file.originalName,
+      mimeType: row.file.mimeType,
+      sizeBytes: row.file.sizeBytes,
+      createdAt: row.createdAt.toISOString(),
+    })),
     applicationsLimited: limited,
   };
 }
@@ -244,6 +320,15 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
   });
   await prisma.auditLog.create({
     data: { actorId: actor.id, action: "CERTIFICATION_SAVE", entityType: "Certification", entityId: saved.id, requestId: saved.id, safeChanges: { certificateNo: saved.certificateNo, templateKey: composed.templateKey, validUntilDate: saved.validUntilDate } },
+  });
+  // 合約／續約提醒到期日以證書效期為準；已建立的續約案件一併更新。
+  await prisma.renewalCase.updateMany({
+    where: { certificationId: saved.id },
+    data: {
+      certificateNo: saved.certificateNo,
+      certificateIssuedOn: saved.issuedOnDate,
+      certificateValidUntil: saved.validUntilDate,
+    },
   });
   const validity = certificationValidity(saved);
   return {
@@ -371,6 +456,8 @@ export async function commitImport(actor: SessionActor, id: string, requestId: s
             contactPhone: organization.contactPhone,
             contactEmail: organization.contactEmail,
             organizationAddress: organization.address,
+            businessRegistrationName: organization.businessRegistrationName,
+            businessRegistrationAddress: organization.businessRegistrationAddress,
             siteName: record.siteName || null,
             siteAddress: record.siteAddress || null,
             applicationDescription: record.applicationDescription || null,
@@ -393,6 +480,8 @@ export async function commitImport(actor: SessionActor, id: string, requestId: s
               contactPhoneSnapshot: content.contactPhone,
               contactEmailSnapshot: content.contactEmail,
               organizationAddressSnapshot: content.organizationAddress,
+              businessRegistrationNameSnapshot: content.businessRegistrationName,
+              businessRegistrationAddressSnapshot: content.businessRegistrationAddress,
               siteName: content.siteName,
               siteAddress: content.siteAddress,
               applicationDescription: content.applicationDescription,

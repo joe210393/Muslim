@@ -22,6 +22,17 @@ if (env.NODE_ENV === "production") {
 
 const server = app.listen(env.PORT, "0.0.0.0", () => {
   console.info(`API listening on 0.0.0.0:${env.PORT} (${env.APP_ENV}, demo=${env.DEMO_MODE})`);
+  if (env.DEMO_MODE) {
+    void import("./dev/ensure-demo-switch-staff")
+      .then(({ ensureDemoSwitchStaffAccounts }) => ensureDemoSwitchStaffAccounts())
+      .then((rows) => {
+        const created = rows.filter((row) => row.created).length;
+        if (created > 0) console.info(`DEMO：已補齊本機切帳員工 ${created} 個`);
+      })
+      .catch((error: unknown) => {
+        console.error("DEMO：補齊切帳員工失敗", error instanceof Error ? error.message : "unknown");
+      });
+  }
 });
 
 const sweepOverdue = () => {

@@ -17,6 +17,16 @@ export function formatTwd(amount: number) {
   return `NT$ ${amount.toLocaleString("zh-Hant-TW")}`;
 }
 
+/** 業者端不顯示目錄價；說明文字中的價格行一併拿掉。 */
+export function redactCatalogPriceText(description: string) {
+  return description
+    .split(/\r?\n/)
+    .filter((line) => !/價格（未稅）|NT\$\s*[\d,]+/.test(line))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function isInTaipeiMonth(iso: string, now = new Date()) {
   const { start, end } = taipeiMonthRange(now);
   const time = new Date(iso).getTime();
@@ -68,6 +78,18 @@ export function paymentDueAt(dueDays: number, from = new Date()) {
   const label = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(from);
   const [year, month, day] = label.split("-").map(Number);
   return new Date(Date.UTC(year!, month! - 1, day! + dueDays, 15, 59, 59));
+}
+
+/** 指定台北日曆日為繳費截止日（該日 23:59:59 台北＝UTC 15:59:59）。dateOnly 須為 YYYY-MM-DD。 */
+export function paymentDueAtOnDate(dateOnly: string): Date {
+  const [year, month, day] = dateOnly.split("-").map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day!, 15, 59, 59));
+}
+
+/** 從 dueAt ISO 取出台北日曆 YYYY-MM-DD，供展延期日輸入預填。 */
+export function paymentDueOnLabel(dueAt: string | Date | null | undefined): string {
+  if (!dueAt) return "";
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(dueAt));
 }
 
 export function remittanceSlipNo(from = new Date(), suffix = Math.random().toString(36).slice(2, 8)) {

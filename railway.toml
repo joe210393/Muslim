@@ -1,0 +1,11 @@
+# Railway：用根目錄 Dockerfile 建置並啟動（pnpm start = migrate + seed:boot + api）
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health/live"
+# migrate + seed:boot 後才聽 port；給足時間避免被誤判未就緒而重啟
+healthcheckTimeout = 300
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

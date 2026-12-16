@@ -378,7 +378,7 @@ fields 每個項目包含 `key`、`label`、`inputType`、`requiredOnSubmit`、`
 
 - 欄位：`title`、`description`、`location`、`startsAt`、`endsAt`、`registrationOpensAt`、`registrationClosesAt`、`capacity`、`durationMinutes`、`requiredAttendanceMinutes`、`status`。
 - CourseStatus：`DRAFT`、`PUBLISHED`、`CANCELLED`、`COMPLETED`。
-- 檢查開始早於結束、報名起迄順序、名額正整數；已報名後不能把容量改成小於現有有效報名數。
+- 檢查開始早於結束、報名起迄順序、名額正整數；名額以學員人數佔位，不能改成小於目前已登錄學員數。
 - 初版免費／人工處理收費，不呈現信用卡付款畫面。
 
 ### 會員端
@@ -386,7 +386,7 @@ fields 每個項目包含 `key`、`label`、`inputType`、`requiredOnSubmit`、`
 - 只有公開、在報名期間內且未額滿課程可報名。
 - Enrollment 唯一鍵為 `[courseId, userId]`，一人一梯次只有一筆；取消後若規則允許再次報名，更新同筆，不插重複資料。
 - 報名成功顯示確認資訊。可取消的條件暫定為報名截止前，寫入共用政策並標示待確認。
-- 名額在 server transaction 中檢查與保留，搭配資料庫鎖或 Serializable 交易重試；不能只靠畫面上「剩餘名額」。
+- 名額在送出學員名單時於 server transaction 中檢查與保留（以學員人數佔位，非業者報名筆數），搭配資料庫鎖或 Serializable 交易重試；不能只靠畫面上「剩餘名額」。
 - 初版不做候補；額滿時清楚顯示。
 
 ### 出席與完課

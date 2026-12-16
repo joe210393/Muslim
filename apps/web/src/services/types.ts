@@ -29,6 +29,7 @@ import type {
   SystemConnectionWrite,
   PublicConfig,
   PublicUser,
+  RegisterRequest,
   ReportPreview,
   MyPayments,
   EcpayCheckout,
@@ -118,10 +119,17 @@ export type ContractItem = {
   /** 綁定的方案付款；一案一約，不可沿用別案合約狀態。 */
   paymentId: string | null;
   title: string;
-  status: "ISSUED" | "SIGNED" | "RENEWED" | "NOT_RENEWED" | "VOID";
+  status: "PREPARED" | "ISSUED" | "SIGNED" | "RENEWED" | "NOT_RENEWED" | "VOID";
   signerName: string | null;
   signerTitle: string | null;
   signedAt: string | null;
+  /**
+   * 續約／列表用的到期日：有綁定證書時＝證書到期日；否則＝簽署日＋365。
+   * 核發證書時可調整效期，此欄會跟著變。
+   */
+  expiresOn: string | null;
+  /** 綁定申請之證書到期日；無證書為 null。 */
+  certificateValidUntil: string | null;
   hasSignature: boolean;
   hasFace: boolean;
   hasPdf: boolean;
@@ -134,6 +142,7 @@ export type AccessSettings = {
     id: string;
     email: string;
     displayName: string;
+    role: "ADMIN" | "CASE_OFFICER";
     isActive: boolean;
     features: Array<{ featureKey: string; label: string; enabled: boolean }>;
   }>;
@@ -156,7 +165,7 @@ export type Services = {
   mode: "mock" | "api";
   config: () => Promise<PublicConfig>;
   login: (email: string, password: string) => Promise<PublicUser>;
-  register: (input: { displayName: string; email: string; password: string; confirmPassword: string; organizationName: string; taxId: string }) => Promise<PublicUser>;
+  register: (input: RegisterRequest) => Promise<PublicUser>;
   logout: () => Promise<void>;
   me: () => Promise<PublicUser | null>;
   forgot: (email: string) => Promise<{ message: string; demoResetUrl?: string }>;
@@ -165,7 +174,7 @@ export type Services = {
   organization: () => Promise<Organization>;
   updateOrganization: (patch: OrganizationPatch) => Promise<Organization>;
   organizationDocuments: () => Promise<OrganizationDocument[]>;
-  uploadOrganizationDocument: (label: string, file: File) => Promise<OrganizationDocument>;
+  uploadOrganizationDocument: (label: string, file: File, kind?: string) => Promise<OrganizationDocument>;
   deleteOrganizationDocument: (documentId: string) => Promise<void>;
   categories: () => Promise<CategorySummary[]>;
   categoryForm: (categoryId: string) => Promise<CategoryFormView>;
@@ -173,7 +182,7 @@ export type Services = {
   publishCategoryForm: (categoryId: string, definition: CategoryDefinition) => Promise<{ version: number; definition: CategoryDefinition }>;
   applications: (query?: { q?: string; status?: string; categoryId?: string; certification?: "pending" | "issued"; page?: number; pageSize?: number }) => Promise<Page<ApplicationListItem>>;
   application: (id: string) => Promise<ApplicationDetail>;
-  createApplication: (categoryId: string) => Promise<ApplicationDetail>;
+  createApplication: (categoryId: string, staff?: import("@mf/contracts").CategoryStaffProfile) => Promise<ApplicationDetail>;
   deleteDraft: (id: string) => Promise<void>;
   updateApplication: (id: string, patch: ApplicationPatch) => Promise<{ version: number; updatedAt: string }>;
   submit: (id: string, expectedVersion: number, requestId: string) => Promise<ApplicationDetail>;
@@ -201,6 +210,7 @@ export type Services = {
   course: (id: string, scope?: "public" | "manage") => Promise<Course>;
   saveCourse: (input: CourseWrite, id?: string) => Promise<Course>;
   enroll: (courseId: string) => Promise<LearningRecord>;
+  registerPublicCourse: (courseId: string, input: { nameZh: string; organizationUnit: string; jobTitle: string; phone: string; email: string; nameEn?: string }) => Promise<import("@mf/contracts").CoursePublicRegistration>;
   cancelEnrollment: (id: string) => Promise<LearningRecord>;
   learning: () => Promise<LearningRecord[]>;
   courseEnrollments: (courseId: string) => Promise<LearningRecord[]>;
@@ -209,10 +219,17 @@ export type Services = {
   recordBasicModuleWatch: (moduleId: string, input: { watchedSeconds: number; videoDurationSeconds: number }) => Promise<BasicTrainingStatus>;
   startCourseQuiz: (enrollmentId: string) => Promise<NonNullable<BasicTrainingStatus["activeAttempt"]>>;
   submitCourseQuiz: (enrollmentId: string, input: { attemptId: string; answers: Array<{ questionId: string; selectedIndex: number }> }) => Promise<{ passed: boolean; correctCount: number; drawCount: number; recognizedMinutes: number; record: LearningRecord }>;
-  sendCourseQuizInvite: (enrollmentId: string, input: { drawCount: 10 | 20 }) => Promise<{ sent: boolean; drawCount: number; passCount: number; expiresAt: string; recipientEmail: string; demoInviteUrl?: string }>;
+  sendCourseQuizInvite: (enrollmentId: string, input: { drawCount: number; passCount?: number }) => Promise<{ sent: boolean; drawCount: number; passCount: number; expiresAt: string; recipientEmail: string; demoInviteUrl?: string }>;
   redeemCourseQuizInvite: (token: string) => Promise<{ enrollmentId: string; courseTitle: string; attemptId: string; drawCount: number; passCount: number; questions: Array<{ id: string; prompt: string; options: string[]; sortOrder: number; isActive: boolean }> }>;
-  listQuizMailInvites: () => Promise<Array<{ id: string; purpose: "OFFLINE" | "ONLINE"; recipientEmail: string; drawCount: number; passCount: number; nameZh: string; nameEn: string; passed: boolean; correctCount: number; status: string; expiresAt: string; submittedAt: string | null; createdAt: string }>>;
-  sendQuizMailInvites: (input: { emails: string[]; drawCount: 10 | 20 }) => Promise<{ sent: number; purpose: "OFFLINE" | "ONLINE"; drawCount: number; passCount: number; expiresAt: string; items: Array<{ email: string; demoInviteUrl?: string }> }>;
+  listQuizMailInvites: (track?: "BASIC" | "ADVANCED") => Promise<Array<{ id: string; purpose: "OFFLINE" | "ONLINE"; track: "BASIC" | "ADVANCED"; wizardCardId: string | null; recipientEmail: string; drawCount: number; passCount: number; nameZh: string; nameEn: string; passed: boolean; correctCount: number; assembled: boolean; certificateNo: string | null; certificateIssuedAt: string | null; status: string; expiresAt: string; submittedAt: string | null; createdAt: string }>>;
+  sendQuizMailInvites: (input: { emails: string[]; drawCount: number; passCount?: number; track?: "BASIC" | "ADVANCED"; wizardCardId: string }) => Promise<{ sent: number; purpose: "OFFLINE" | "ONLINE"; track: "BASIC" | "ADVANCED"; wizardCardId: string; drawCount: number; passCount: number; expiresAt: string; items: Array<{ email: string; demoInviteUrl?: string }> }>;
+  listCourseCompletionNominees: (enrollmentId: string) => Promise<import("@mf/contracts").CourseCompletionNominee[]>;
+  submitCourseCompletionNominees: (enrollmentId: string, input: { nominees: Array<{ nameZh: string; organizationUnit: string; jobTitle: string; phone: string; email: string; nameEn?: string }> }) => Promise<import("@mf/contracts").CourseCompletionNominee[]>;
+  courseRosterStats: (courseId: string) => Promise<import("@mf/contracts").CourseRosterStatsRow[]>;
+  listCourseStudents: () => Promise<import("@mf/contracts").CourseStudentListRow[]>;
+  markCourseNomineeAttended: (courseId: string, nomineeId: string) => Promise<import("@mf/contracts").CourseCompletionNominee>;
+  setQuizMailAssembled: (id: string, assembled: boolean) => Promise<Awaited<ReturnType<Services["listQuizMailInvites"]>>[number]>;
+  issueQuizMailCertificate: (id: string) => Promise<Awaited<ReturnType<Services["listQuizMailInvites"]>>[number]>;
   quizMailPreview: (token: string) => Promise<{ status: string; purpose: "OFFLINE" | "ONLINE"; drawCount: number; passCount: number; expiresAt: string; maskedEmail: string; passed: boolean; nameZh: string | null; nameEn: string | null }>;
   quizMailEnter: (token: string, input: { email: string }) => Promise<{ ok: boolean; purpose: "OFFLINE" | "ONLINE"; drawCount: number; passCount: number; submitted: boolean; passed: boolean; nameZh: string; nameEn: string; hasStarted: boolean }>;
   quizMailStart: (token: string, input: { email: string; nameZh: string; nameEn: string }) => Promise<{ drawCount: number; passCount: number; nameZh: string; nameEn: string; questions: Array<{ id: string; prompt: string; options: string[]; sortOrder: number }> }>;
@@ -230,6 +247,11 @@ export type Services = {
   confirmTrainingReconciliation: (input: { paymentId: string; note?: string }) => Promise<PaymentItem>;
   downloadCourseMaterial: (courseId: string) => Promise<{ blob: Blob; name: string }>;
   uploadCourseMaterial: (id: string, file: File) => Promise<Course>;
+  listAuthorizedResources: (scope?: "portal" | "manage") => Promise<import("@mf/contracts").AuthorizedResource[]>;
+  uploadAuthorizedResource: (input: { title: string; description?: string; sortOrder?: number; isPublished?: boolean; file: File }) => Promise<import("@mf/contracts").AuthorizedResource>;
+  updateAuthorizedResource: (id: string, input: { title: string; description?: string; sortOrder?: number; isPublished?: boolean }) => Promise<import("@mf/contracts").AuthorizedResource>;
+  deleteAuthorizedResource: (id: string) => Promise<{ ok: true }>;
+  downloadAuthorizedResource: (id: string) => Promise<{ blob: Blob; name: string }>;
   startBasicQuiz: () => Promise<NonNullable<BasicTrainingStatus["activeAttempt"]>>;
   submitBasicQuiz: (input: { attemptId: string; answers: Array<{ questionId: string; selectedIndex: number }> }) => Promise<BasicTrainingStatus & { justPassed: boolean; scorePercent: number; correctCount: number; drawCount: number }>;
   downloadBasicModuleMaterial: (moduleId: string) => Promise<{ blob: Blob; name: string }>;
@@ -290,6 +312,8 @@ export type Services = {
   adminCompanyTrainingRequests: () => Promise<CompanyTrainingRequest[]>;
   reviewCompanyTrainingRequest: (id: string, input: { action: "APPROVE" | "REJECT"; adminNote: string; courseId?: string | null; expectedVersion: number }) => Promise<CompanyTrainingRequest>;
   trainingCertificates: () => Promise<TrainingCertificate[]>;
+  /** 業者本單位訓練證書（驗證歷程用）。 */
+  myTrainingCertificates: () => Promise<TrainingCertificate[]>;
   registerTrainingCertificate: (input: { enrollmentId: string; certificateNo: string; issuedOnDate: string; validUntilDate: string }) => Promise<TrainingCertificate>;
   certificateTemplates: () => Promise<Array<{
     key: string;
@@ -338,7 +362,7 @@ export type Services = {
   saveCertification: (applicationId: string, input: { certificateNo: string; issuedOnDate: string; validUntilDate: string; templateKey?: string }) => Promise<Certification>;
   certificationDocument: (applicationId: string) => Promise<{ blob: Blob; name: string }>;
   users: (q?: string) => Promise<Array<{ id: string; email: string; displayName: string; role: string; organizationName: string | null; isActive: boolean }>>;
-  createUser: (input: { email: string; displayName: string; password: string; features: string[] }) => Promise<void>;
+  createUser: (input: { email: string; displayName: string; password: string; role?: "CASE_OFFICER" | "ADMIN"; features: string[] }) => Promise<void>;
   updateUser: (id: string, input: { isActive?: boolean; role?: "CASE_OFFICER" | "ADMIN" }) => Promise<void>;
   organizations: (q?: string) => Promise<Organization[]>;
   organizationProfile: (lookup: OrganizationLookup) => Promise<OrganizationProfile>;
@@ -346,11 +370,18 @@ export type Services = {
   createPlan: (input: ServicePlanWrite) => Promise<ServicePlanItem>;
   updatePlan: (id: string, input: ServicePlanUpdate) => Promise<ServicePlanItem>;
   deletePlan: (id: string) => Promise<{ id: string }>;
+  listWizardCategories: () => Promise<import("@mf/contracts").PlanWizardCategoryItem[]>;
+  createWizardCategory: (input: import("@mf/contracts").PlanWizardCategoryWrite) => Promise<import("@mf/contracts").PlanWizardCategoryItem>;
+  updateWizardCategory: (id: string, input: import("@mf/contracts").PlanWizardCategoryUpdate) => Promise<import("@mf/contracts").PlanWizardCategoryItem>;
+  deleteWizardCategory: (id: string) => Promise<{ id: string }>;
   uploadPlanImage: (planId: string, file: File, caption?: string) => Promise<ServicePlanItem>;
   removePlanImage: (planId: string, imageId: string) => Promise<ServicePlanItem>;
-  selectPlan: (input: { planId: string }) => Promise<PaymentItem>;
+  selectPlan: (input: { planId: string; staff: import("@mf/contracts").CategoryStaffProfile; verificationChecks?: Record<string, boolean> }) => Promise<PaymentItem>;
+  selectPlans: (input: { planIds: string[]; staffByPlanId: Record<string, import("@mf/contracts").CategoryStaffProfile>; verificationChecks?: Record<string, boolean> }) => Promise<PaymentItem[]>;
+  selectPlanWizard: (input: import("@mf/contracts").SelectPlanWizardInput) => Promise<PaymentItem>;
   confirmReconciliation: (input: { paymentId: string; note?: string }) => Promise<PaymentItem>;
   reviewPayment: (input: PaymentReview) => Promise<PaymentItem>;
+  extendPaymentDue: (input: { paymentId: string; expectedStatus: "PENDING"; dueOn: string; note?: string }) => Promise<PaymentItem>;
   uploadPaymentReceipt: (paymentId: string, file: File) => Promise<PaymentItem>;
   paymentReceipt: (paymentId: string) => Promise<{ blob: Blob; name: string }>;
   markPaidPending: (paymentId: string) => Promise<PaymentItem>;
@@ -395,6 +426,22 @@ export type Services = {
   uploadSignedContract: (id: string, input: { expectedVersion: number; pdf: Blob }) => Promise<ContractItem & { body: string }>;
   contractDocument: (id: string) => Promise<{ blob: Blob; name: string }>;
   recordRenewal: (id: string, input: { decision: "RENEWED" | "NOT_RENEWED"; expectedVersion: number }) => Promise<ContractItem & { body: string; renewalApplicationNo: string | null; renewalApplicationId: string | null; renewalNote: string | null }>;
+  myRenewals: () => Promise<import("@mf/contracts").RenewalCaseItem[]>;
+  renewalCase: (id: string) => Promise<import("@mf/contracts").RenewalCaseItem>;
+  decideRenewalIntent: (id: string, input: import("@mf/contracts").DecideRenewalIntentInput) => Promise<import("@mf/contracts").RenewalCaseItem>;
+  saveRenewalSurvey: (id: string, input: import("@mf/contracts").SaveRenewalSurveyInput) => Promise<import("@mf/contracts").RenewalCaseItem>;
+  adminRenewalCase: (id: string) => Promise<import("@mf/contracts").RenewalCaseItem>;
+  adminRenewals: () => Promise<import("@mf/contracts").RenewalCaseItem[]>;
+  surveyQuestions: () => Promise<import("@mf/contracts").SurveyQuestionItem[]>;
+  createSurveyQuestion: (input: import("@mf/contracts").SurveyQuestionWrite) => Promise<import("@mf/contracts").SurveyQuestionItem>;
+  updateSurveyQuestion: (id: string, input: import("@mf/contracts").SurveyQuestionWrite) => Promise<import("@mf/contracts").SurveyQuestionItem>;
+  deleteSurveyQuestion: (id: string) => Promise<void>;
+  surveyDefinition: () => Promise<import("@mf/contracts").SurveyDefinitionItem>;
+  saveSurveyDefinition: (input: import("@mf/contracts").SurveyDefinitionWrite) => Promise<import("@mf/contracts").SurveyDefinitionItem>;
+  renewalSurveyDefinition: () => Promise<import("@mf/contracts").SurveyDefinitionItem>;
+  surveyResponses: () => Promise<import("@mf/contracts").RenewalSurveyResponseItem[]>;
+  previewSurveyData: (columns: string[]) => Promise<{ columns: Array<{ key: string; label: string }>; rows: Array<Record<string, string>> }>;
+  exportSurveyData: (columns: string[]) => Promise<string>;
   contractTemplates: () => Promise<ContractTemplateItem[]>;
   createContractTemplate: (input: { title: string; body: string }) => Promise<ContractTemplateItem>;
   createContractTemplateVersion: (id: string, input: { title: string; body: string }) => Promise<ContractTemplateItem>;
@@ -432,8 +479,11 @@ export type Services = {
     checkHalalKitchen?: boolean;
     checkHalalRestaurant?: boolean;
     checkMuslimFriendlyRestaurant?: boolean;
-    checkMealService?: boolean;
-    checkDrinksSnacks?: boolean;
+    checkMealBreakfast?: boolean;
+    checkMealLunch?: boolean;
+    checkMealDinner?: boolean;
+    checkMealDrink?: boolean;
+    checkMealSnack?: boolean;
     checkFullHalalKitchen?: boolean;
     checkPartialKitchen?: boolean;
     checkRestaurantRestroom?: boolean;
@@ -446,6 +496,29 @@ export type Services = {
     checkExperienceWithoutFood?: boolean;
     checkEnvironment?: boolean;
     checkShop?: boolean;
+    productFood?: boolean;
+    productNonFood?: boolean;
+    productCount1?: boolean;
+    productCount2?: boolean;
+    productCount3?: boolean;
+    productCount4?: boolean;
+    productCount5?: boolean;
+    productCount6?: boolean;
+    productCount7?: boolean;
+    productNameZh1?: string;
+    productNameEn1?: string;
+    productNameZh2?: string;
+    productNameEn2?: string;
+    productNameZh3?: string;
+    productNameEn3?: string;
+    productNameZh4?: string;
+    productNameEn4?: string;
+    productNameZh5?: string;
+    productNameEn5?: string;
+    productNameZh6?: string;
+    productNameEn6?: string;
+    productNameZh7?: string;
+    productNameEn7?: string;
     partyBName?: string;
     partyBAddress?: string;
     partyBOwner?: string;
@@ -453,6 +526,7 @@ export type Services = {
     signYear?: string;
     signMonth?: string;
     signDay?: string;
+    bodySnapshot?: string;
   }) => Promise<ContractItem>;
   reviseContract: (id: string, input: {
     templateId: string;
@@ -462,8 +536,11 @@ export type Services = {
     checkHalalKitchen?: boolean;
     checkHalalRestaurant?: boolean;
     checkMuslimFriendlyRestaurant?: boolean;
-    checkMealService?: boolean;
-    checkDrinksSnacks?: boolean;
+    checkMealBreakfast?: boolean;
+    checkMealLunch?: boolean;
+    checkMealDinner?: boolean;
+    checkMealDrink?: boolean;
+    checkMealSnack?: boolean;
     checkFullHalalKitchen?: boolean;
     checkPartialKitchen?: boolean;
     checkRestaurantRestroom?: boolean;
@@ -476,10 +553,34 @@ export type Services = {
     checkExperienceWithoutFood?: boolean;
     checkEnvironment?: boolean;
     checkShop?: boolean;
+    productFood?: boolean;
+    productNonFood?: boolean;
+    productCount1?: boolean;
+    productCount2?: boolean;
+    productCount3?: boolean;
+    productCount4?: boolean;
+    productCount5?: boolean;
+    productCount6?: boolean;
+    productCount7?: boolean;
+    productNameZh1?: string;
+    productNameEn1?: string;
+    productNameZh2?: string;
+    productNameEn2?: string;
+    productNameZh3?: string;
+    productNameEn3?: string;
+    productNameZh4?: string;
+    productNameEn4?: string;
+    productNameZh5?: string;
+    productNameEn5?: string;
+    productNameZh6?: string;
+    productNameEn6?: string;
+    productNameZh7?: string;
+    productNameEn7?: string;
     partyBName?: string;
     partyBAddress?: string;
     partyBOwner?: string;
     partyBTaxId?: string;
+    bodySnapshot?: string;
   }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   recallContract: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   contractSeals: () => Promise<{

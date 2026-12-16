@@ -1,4 +1,5 @@
 import type { CategoryDefinition, CategoryField } from "../domain/category-definition";
+import { APPLICATION_CATEGORY_CARD_SPECS } from "../domain/application-category-cards";
 
 export const DEMO_CATEGORY_NOTE = "示範設定。正式類別名稱、表單與附件名稱尚未提供。";
 
@@ -110,30 +111,14 @@ export function genericCategoryDefinition(code: string): CategoryDefinition {
   };
 }
 
-export const categoryBlueprints = [
-  {
-    code: "CAT_01",
-    name: "穆斯林友善餐廳",
-    description: "Halal廚房／餐廳與穆斯林友善餐廳：獨立清真廚房或友善餐點標示，檢視食材、專區與接待。",
-    displayOrder: 1,
-  },
-  {
-    code: "CAT_02",
-    name: "穆斯林友善產品",
-    description: "Halal 產品：審查配方原料、製程管控與包裝標示是否符合清真要求。",
-    displayOrder: 7,
-  },
-  {
-    code: "CAT_03",
-    name: "穆斯林友善旅宿",
-    description: "穆斯林友善旅宿：朝拜方向、淨下設施、友善早餐或祈禱空間等服務。",
-    displayOrder: 2,
-  },
-  { code: "CAT_04", name: "穆斯林友善商店", description: "穆斯林友善商店：Halal 商品專區與至少五樣商品清單。", displayOrder: 5 },
-  { code: "CAT_05", name: "穆斯林友善旅行社", description: "穆斯林友善旅行社：中英文穆斯林遊程與驗證場域安排。", displayOrder: 6 },
-  { code: "CAT_06", name: "穆斯林友善環境", description: "穆斯林友善環境：祈禱室、洗手間與中英文指引標示。", displayOrder: 3 },
-  { code: "CAT_07", name: "穆斯林友善體驗活動", description: "穆斯林友善體驗活動：中英文活動清單、價格與合規材料。", displayOrder: 4 },
-] as const;
+/** 申請表一卡一列（含 Halal廚房／Halal餐廳／友善餐廳）。 */
+export const categoryBlueprints = APPLICATION_CATEGORY_CARD_SPECS.map((item) => ({
+  code: item.code,
+  name: item.name,
+  description: item.description,
+  displayOrder: item.displayOrder,
+  wizardCardId: item.wizardCardId,
+}));
 
 const FORM_NOTE = "欄位依 2026 年空白申請表。表上寫人員須修畢指定時數，時數沒有印在表上，送件時不檢查。";
 
@@ -148,6 +133,43 @@ function notes(key: string, label: string, required = true, helpText?: string, w
     inputType: "textarea",
     requiredOnSubmit: when || whenAny ? false : required,
     maxLength: 4000,
+    ...(helpText ? { helpText } : {}),
+    ...(when ? { requiredWhen: when, visibleWhenAny: [when] } : {}),
+    ...(whenAny ? { requiredWhenAny: whenAny, visibleWhenAny: whenAny } : {}),
+  };
+}
+
+function ingredientTable(
+  key: string,
+  label: string,
+  required: boolean,
+  helpText: string,
+  mealOptions: Array<[string, string]> | null,
+  when?: { field: string; equals: string },
+  whenAny?: { field: string; equals: string }[],
+): CategoryField {
+  const columns: NonNullable<CategoryField["columns"]> = [
+    ...(mealOptions
+      ? [{
+          key: "mealType",
+          label: "餐別",
+          inputType: "select" as const,
+          required: true,
+          options: mealOptions.map(([value, optionLabel]) => ({ value, label: optionLabel })),
+        }]
+      : []),
+    { key: "dishName", label: "餐點名稱", inputType: "text" as const, required: true, maxLength: 120 },
+    { key: "ingredients", label: "原物料／調味料", inputType: "text" as const, required: true, maxLength: 500 },
+    { key: "note", label: "備註", inputType: "text" as const, required: false, maxLength: 200 },
+  ];
+  return {
+    key,
+    label,
+    inputType: "table",
+    requiredOnSubmit: when || whenAny ? false : required,
+    columns,
+    minRows: 1,
+    maxRows: 40,
     ...(helpText ? { helpText } : {}),
     ...(when ? { requiredWhen: when, visibleWhenAny: [when] } : {}),
     ...(whenAny ? { requiredWhenAny: whenAny, visibleWhenAny: whenAny } : {}),
@@ -190,6 +212,7 @@ const certificateFields: CategoryField[] = [
 ];
 
 const staffFields: CategoryField[] = [
+  text("companyScale", "員工規模", true, undefined, 100),
   text("supervisorName", "驗證監督主管姓名"),
   text("supervisorTitle", "驗證監督主管職稱"),
   text("supervisorPhone", "驗證監督主管電話", true, undefined, 30),
@@ -228,64 +251,133 @@ function tick(key: string, label: string, helpText?: string): CategoryField {
   return { key, label, inputType: "checkbox", requiredOnSubmit: false, ...(helpText ? { helpText } : {}) };
 }
 
+function kitchenFamilyDefinition(
+  applyOptions: Array<[string, string]>,
+  helpSuffix: string,
+): CategoryDefinition {
+  return {
+    schemaVersion: 1,
+    helpText: `${FORM_NOTE}${helpSuffix}`,
+    fields: [
+      choice("applyType", "申請項目", applyOptions, applyOptions.length > 1 ? "請擇一。" : "本申請表已對應選方案類別。"),
+      tick("mealBreakfast", "早餐"),
+      tick("mealLunch", "午餐"),
+      tick("mealDinner", "晚餐"),
+      tick("mealDrink", "飲品"),
+      tick("mealSnack", "點心"),
+      ...certificateFields,
+      ...staffFields,
+      text("managerName", "餐廳主管姓名"),
+      text("managerTitle", "餐廳主管職稱", false),
+      text("managerPhone", "餐廳主管電話", true, undefined, 30),
+      text("managerEmail", "餐廳主管信箱", true, undefined, 320),
+      text("chefName", "餐廳廚師姓名"),
+      text("chefTitle", "餐廳廚師職稱", false),
+      text("chefPhone", "餐廳廚師電話", true, undefined, 30),
+      text("chefEmail", "餐廳廚師信箱", true, undefined, 320),
+      {
+        ...meatChoice,
+        requiredOnSubmit: false,
+        visibleWhenAny: anyRestaurantMealWhen,
+        requiredWhenAny: anyRestaurantMealWhen,
+      },
+      ingredientTable(
+        "ingredientDetail",
+        "Halal菜單原物料明細（早／午／晚餐）",
+        true,
+        "請以表格列出餐點名稱與原物料（含調味料、肉品）。",
+        [["breakfast", "早餐"], ["lunch", "午餐"], ["dinner", "晚餐"]],
+        undefined,
+        mealMainWhen,
+      ),
+      ingredientTable(
+        "ingredientDetailDrinkSnack",
+        "Halal菜單原物料明細（飲品／點心）",
+        true,
+        "請以表格列出品項名稱與原物料。",
+        [["drink", "飲品"], ["snack", "點心"]],
+        undefined,
+        mealSnackWhen,
+      ),
+    ],
+    attachmentRequirements: [
+      file("registration_copy", "附件一：公司／商業設立登記影本"),
+      file("operating_license", "附件二：營業登記證／該行業許可執照影本"),
+      file("photo_environment", "附件三：環境照片（請貼上專用標示）", { image: true, multiple: true, helpText: "含專用烹調區、廚具、工作臺、冰箱、儲藏、水槽、清潔劑、用餐區、廁所淨下等。最多 16 張。" }),
+      file("menu_bilingual", "附件四：中英文版 Halal 菜單（早／午／晚餐）", { whenAny: mealMainWhen }),
+      file("ingredient_list", "附件五：Halal菜單原物料明細（早／午／晚餐）", { whenAny: mealMainWhen }),
+      file("photo_ingredient_set", "附件六：食材及醬料成分照片（早／午／晚餐）", { image: true, multiple: true, whenAny: mealMainWhen }),
+      file("menu_drink_snack", "附件四：中英文版 Halal 菜單（飲品／點心）", { whenAny: mealSnackWhen }),
+      file("ingredient_list_drink_snack", "附件五：Halal菜單原物料明細（飲品／點心）", { whenAny: mealSnackWhen }),
+      file("photo_ingredient_drink_snack", "附件六：食材及醬料成分照片（飲品／點心）", { image: true, multiple: true, whenAny: mealSnackWhen }),
+      file("meat_certificate", "附件七：肉類 Halal 證書與 2 個月內採購證明", { when: usesMeat, helpText: "有使用肉品才要上傳。" }),
+    ],
+  };
+}
+
 export function officialCategoryDefinition(code: string): CategoryDefinition {
   const common = { schemaVersion: 1 as const, helpText: FORM_NOTE };
-  if (code === "CAT_01") {
-    return {
-      ...common,
-      helpText: `${FORM_NOTE}欄位與附件依「穆斯林友善餐廳驗證申請表」。`,
-      fields: [
-        choice("applyType", "申請項目", [
-          ["halal_kitchen", "Halal廚房：無餐飲內用座位"],
-          ["halal_restaurant", "Halal餐廳：全菜單與全 Halal 廚房"],
-          ["friendly_restaurant", "穆斯林友善餐廳：部分菜單 Halal 並區隔"],
-        ], "請擇一。"),
-        tick("mealBreakfast", "早餐"),
-        tick("mealLunch", "午餐"),
-        tick("mealDinner", "晚餐"),
-        tick("mealDrink", "飲品"),
-        tick("mealSnack", "點心"),
-        ...certificateFields,
-        ...staffFields,
-        text("managerName", "餐廳主管姓名"),
-        text("managerTitle", "餐廳主管職稱"),
-        text("chefName", "餐廳廚師姓名"),
-        text("chefTitle", "餐廳廚師職稱"),
-        {
-          ...meatChoice,
-          requiredOnSubmit: false,
-          visibleWhenAny: anyRestaurantMealWhen,
-          requiredWhenAny: anyRestaurantMealWhen,
-        },
-        notes("ingredientDetail", "Halal菜單原物料明細（早／午／晚餐）", true, "每列寫餐點名稱與成分，含調味料和肉品。", undefined, mealMainWhen),
-        notes("ingredientDetailDrinkSnack", "Halal菜單原物料明細（飲品／點心）", true, "每列寫品項名稱與成分。", undefined, mealSnackWhen),
-      ],
-      attachmentRequirements: [
-        file("registration_copy", "附件一：公司／商業設立登記影本"),
-        file("operating_license", "附件二：營業登記證／該行業許可執照影本"),
-        file("photo_environment", "附件三：環境照片（請貼上專用標示）", { image: true, multiple: true, helpText: "含專用烹調區、廚具、工作臺、冰箱、儲藏、水槽、清潔劑、用餐區、廁所淨下等。最多 16 張。" }),
-        file("menu_bilingual", "附件四：中英文版 Halal 菜單（早／午／晚餐）", { whenAny: mealMainWhen }),
-        file("ingredient_list", "附件五：Halal菜單原物料明細（早／午／晚餐）", { whenAny: mealMainWhen }),
-        file("photo_ingredient_set", "附件六：食材及醬料成分照片（早／午／晚餐）", { image: true, multiple: true, whenAny: mealMainWhen }),
-        file("menu_drink_snack", "附件四：中英文版 Halal 菜單（飲品／點心）", { whenAny: mealSnackWhen }),
-        file("ingredient_list_drink_snack", "附件五：Halal菜單原物料明細（飲品／點心）", { whenAny: mealSnackWhen }),
-        file("photo_ingredient_drink_snack", "附件六：食材及醬料成分照片（飲品／點心）", { image: true, multiple: true, whenAny: mealSnackWhen }),
-        file("meat_certificate", "附件七：肉類 Halal 證書與 2 個月內採購證明", { when: usesMeat, helpText: "有使用肉品才要上傳。" }),
-      ],
-    };
+  // 一卡一表：Halal廚房／Halal餐廳／友善餐廳分開；舊 CAT_01 相容友善餐廳選項。
+  if (code === "CAT_01K") {
+    return kitchenFamilyDefinition(
+      [["halal_kitchen", "Halal廚房：無餐飲內用座位"]],
+      "欄位與附件依 Halal廚房申請表（對應選方案卡）。",
+    );
+  }
+  if (code === "CAT_01R") {
+    return kitchenFamilyDefinition(
+      [["halal_restaurant", "Halal餐廳：全菜單與全 Halal 廚房"]],
+      "欄位與附件依 Halal餐廳申請表（對應選方案卡）。",
+    );
+  }
+  if (code === "CAT_01F" || code === "CAT_01") {
+    return kitchenFamilyDefinition(
+      code === "CAT_01"
+        ? [
+            ["halal_kitchen", "Halal廚房：無餐飲內用座位"],
+            ["halal_restaurant", "Halal餐廳：全菜單與全 Halal 廚房"],
+            ["friendly_restaurant", "穆斯林友善餐廳：部分菜單 Halal 並區隔"],
+          ]
+        : [["friendly_restaurant", "穆斯林友善餐廳：部分菜單 Halal 並區隔"]],
+      "欄位與附件依「穆斯林友善餐廳驗證申請表」。",
+    );
   }
   if (code === "CAT_02") {
+    const productCountFields = [1, 2, 3, 4, 5, 6, 7].map((slot) =>
+      tick(`productCount${slot}`, `驗證項目 ${slot} 項`, "與選方案細項相同；1～7 擇一。"),
+    );
+    const productNameFields = [1, 2, 3, 4, 5, 6, 7].flatMap((slot) => {
+      const when = checked(Array.from({ length: 8 - slot }, (_, index) => `productCount${slot + index}`));
+      return [
+        {
+          ...text(`productNameZh${slot}`, `驗證商品 ${slot}（中文）`, true, "證書與合約品項表使用。", 200),
+          visibleWhenAny: when,
+          requiredWhenAny: when,
+        },
+        {
+          ...text(`productNameEn${slot}`, `驗證商品 ${slot}（英文）`, true, "證書與合約品項表使用。", 200),
+          visibleWhenAny: when,
+          requiredWhenAny: when,
+        },
+      ];
+    });
     return {
       ...common,
-      helpText: `${FORM_NOTE}欄位與附件依「食用品驗證申請表」。`,
+      helpText: `${FORM_NOTE}欄位與附件依「食用品驗證申請表」。方案選「Halal產線／食用品」後，於細項勾食品／非食品與驗證項目 1～7；商品名稱請分開填寫。`,
       fields: [
+        choice("applyType", "產品類型", [
+          ["food", "食品"],
+          ["non_food", "非食品"],
+        ], "對應選方案細項的食品／非食品；已付款會自動帶入。"),
+        ...productCountFields,
         ...certificateFields,
         text("oemName", "代工廠名稱", false, "沒有代工則免填", 200),
         text("oemAddress", "代工廠地址", false, "沒有代工則免填", 300),
         text("oemPhone", "代工廠電話", false, "沒有代工則免填", 30),
         ...staffFields,
         meatChoice,
-        notes("productDetail", "申請 Halal 驗證產品清單及使用的原物料清單", true, "每列寫產品與原物料。"),
+        ...productNameFields,
+        notes("productDetail", "原物料與製程補充說明", false, "選填。商品名稱請填在上方各項，這裡可補充原物料明細。"),
         notes("halalTeam", "清真小組", true, "請提供所有參與清真產品製作流程的人員名單。"),
       ],
       attachmentRequirements: [
@@ -293,7 +385,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
         file("factory_registration", "附件二：工廠登記證影本"),
         file("floor_plan", "附件三：製造單位生產線平面圖"),
         file("photo_process", "附件四：製造單位生產作業流程圖與現場照片", { image: true, multiple: true }),
-        file("product_material_list", "附件五：申請 Halal 驗證產品清單及原物料清單"),
+        file("product_material_list", "附件五：申請 Halal 驗證產品清單及使用的原物料清單"),
         file("photo_materials", "附件六：原物料成分明細照片", { image: true, multiple: true }),
         file("meat_certificate", "附件七：肉製品原料 Halal 證書", { when: usesMeat }),
         file("other_proof", "附件八：產品其他相關證明", { helpText: "例如 ISO、HACCP、產地證明、無農藥殘留證明等。" }),
@@ -314,7 +406,9 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
         text("lodgingLicenseNo", "旅宿合法編號", true, undefined, 40),
         ...staffFields,
         text("roomManagerName", "客房主管姓名"),
-        text("roomManagerTitle", "客房主管職稱"),
+        text("roomManagerTitle", "客房主管職稱", false),
+        text("roomManagerPhone", "客房主管電話", true, undefined, 30),
+        text("roomManagerEmail", "客房主管信箱", true, undefined, 320),
         text("chefName", "餐廳廚師姓名", false, "空白表這欄沒有標必填"),
         text("chefTitle", "餐廳廚師職稱", false),
         {
@@ -324,7 +418,14 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
           requiredWhenAny: [lodgingWithBreakfast],
         },
         notes("roomDetail", "旅宿設有免治馬桶或沖洗器的房號表", true, "每列寫房號、房型與間數。表上寫旅館至少 10 間、民宿至少 5 間。"),
-        notes("ingredientDetail", "Halal菜單原物料明細", false, "含早餐才要填。", lodgingWithBreakfast),
+        ingredientTable(
+          "ingredientDetail",
+          "Halal菜單原物料明細",
+          false,
+          "含早餐才要填。請以表格列出餐點名稱與原物料。",
+          [["breakfast", "早餐"]],
+          lodgingWithBreakfast,
+        ),
       ],
       attachmentRequirements: [
         file("registration_copy", "附件一：公司／商業設立登記影本"),

@@ -3,15 +3,23 @@ import { describe, expect, it } from "vitest";
 import { validateDraft, validateSubmit } from "./application-validation";
 import { resolveTransition } from "./application-workflow";
 import { customerNotice } from "./application-mail";
-import { certificateDefaultUntil, certificationValidity, validateCertificationDates } from "./certification";
-import { isContractRenewalDue } from "./official-contract";
+import {
+  certificateDefaultUntil,
+  certificationValidity,
+  consecutiveValidityFromEnd,
+  dayAfterDateOnly,
+  validateCertificationDates,
+} from "./certification";
+import { formDataFromVerificationChecks } from "./contract-fields";
+import { consecutiveContractTerm, isContractOrCertificateRenewalDue, isContractRenewalDue, resolveContractExpiresOn } from "./official-contract";
 import { cat01DefinitionV1, officialCategoryDefinition } from "../fixtures/categories";
 import { buildDemoDataset } from "../fixtures/demo-dataset";
 import { sanitizeCsvCell, toCsv } from "./csv";
-import { acceptWatchProgress, buildLearningRecord, canEnroll, courseQuizState } from "./training";
+import { acceptWatchProgress, buildLearningRecord, canEnroll, canOccupyNomineeSeats, courseQuizState } from "./training";
 import { CourseStatus } from "@mf/db/enums";
 import { applicationStatusLabels, userRoleLabels } from "./status-labels";
 import {
+  basicGateModuleIds,
   canStartVerificationApplication,
   basicWatchPassSeconds,
   drawRandomQuestions,
@@ -27,16 +35,120 @@ import {
 const filled = {
   organizationName: "星月廚房示範店",
   taxId: "12345601",
-  contactName: "聯絡人",
+  contactName: "負責人",
   contactPhone: "0912000001",
   contactEmail: "org1@example.test",
   organizationAddress: "台北市示範路 1 號",
+  businessRegistrationName: "星月廚房營業登記",
+  businessRegistrationAddress: "台北市示範路 1 號",
   siteName: "星月場所",
   siteAddress: "台北市示範路 1 號",
   applicationDescription: "示範說明",
   declarationAccepted: true,
   formData: { kitchenType: "restaurant" },
 };
+
+describe("選方案勾選帶入申請", () => {
+  it("旅宿含早餐寫入 applyType 與驗證勾選", () => {
+    const formData = formDataFromVerificationChecks("CAT_03", {
+      lodgingWithBreakfast: true,
+      lodgingWithoutBreakfast: false,
+      itemBreakfast: true,
+      itemGuestRoom: true,
+    });
+    expect(formData.applyType).toBe("with_breakfast");
+    expect(formData.lodgingWithBreakfast).toBe(true);
+    expect(formData.itemBreakfast).toBe(true);
+    expect(formData.itemGuestRoom).toBe(true);
+  });
+
+  it("verificationSubtypeLabel 不把 Halal廚房顯示成友善餐廳", async () => {
+    const { verificationSubtypeLabel } = await import("./plan-selection-wizard");
+    expect(verificationSubtypeLabel({
+      categoryCode: "CAT_01",
+      categoryName: "穆斯林友善餐廳",
+      wizardCardId: "kitchen",
+      planName: "Halal廚房",
+    })).toBe("Halal廚房");
+    expect(verificationSubtypeLabel({
+      categoryCode: "CAT_01",
+      categoryName: "穆斯林友善餐廳",
+      applyType: "halal_kitchen",
+    })).toBe("Halal廚房");
+    expect(verificationSubtypeLabel({
+      categoryCode: "CAT_01",
+      categoryName: "穆斯林友善餐廳",
+      applyType: "friendly_restaurant",
+    })).toBe("穆斯林友善餐廳");
+  });
+
+  it("resolveApplicationCategoryCode 以選方案卡對到一卡一碼", async () => {
+    const { resolveApplicationCategoryCode, baseVerificationCategoryCode } = await import("./application-category-cards");
+    expect(resolveApplicationCategoryCode({ categoryCode: "CAT_01", wizardCardId: "kitchen" })).toBe("CAT_01K");
+    expect(resolveApplicationCategoryCode({ categoryCode: "CAT_01", wizardCardId: "rest" })).toBe("CAT_01R");
+    expect(resolveApplicationCategoryCode({ categoryCode: "CAT_01", wizardCardId: "frest" })).toBe("CAT_01F");
+    expect(resolveApplicationCategoryCode({ categoryCode: "CAT_01", applyType: "halal_kitchen" })).toBe("CAT_01K");
+    expect(baseVerificationCategoryCode("CAT_01K")).toBe("CAT_01");
+    expect(baseVerificationCategoryCode("CAT_01F")).toBe("CAT_01");
+  });
+
+  it("餐廳友善與餐點項目帶入 applyType 與餐點細項", () => {
+    const formData = formDataFromVerificationChecks("CAT_01", {
+      checkMuslimFriendlyRestaurant: true,
+      checkMealBreakfast: true,
+      checkMealLunch: true,
+      checkMealDrink: true,
+    });
+    expect(formData.applyType).toBe("friendly_restaurant");
+    expect(formData.mealBreakfast).toBe(true);
+    expect(formData.mealLunch).toBe(true);
+    expect(formData.mealDinner).toBeUndefined();
+    expect(formData.mealDrink).toBe(true);
+    expect(formData.mealSnack).toBeUndefined();
+  });
+
+  it("舊 checkMealService 與 meals 陣列會展開成早午晚餐點", () => {
+    const fromLegacy = formDataFromVerificationChecks("CAT_01", {
+      checkHalalKitchen: true,
+      checkFullHalalKitchen: true,
+      checkMealService: true,
+    });
+    expect(fromLegacy.applyType).toBe("halal_kitchen");
+    expect(fromLegacy.mealBreakfast).toBe(true);
+    expect(fromLegacy.mealLunch).toBe(true);
+    expect(fromLegacy.mealDinner).toBe(true);
+
+    const fromMeals = formDataFromVerificationChecks(
+      "CAT_01",
+      { checkHalalKitchen: true, checkFullHalalKitchen: true },
+      { meals: ["早餐", "午餐", "晚餐"] },
+    );
+    expect(fromMeals.mealBreakfast).toBe(true);
+    expect(fromMeals.mealLunch).toBe(true);
+    expect(fromMeals.mealDinner).toBe(true);
+    expect(fromMeals.checkMealBreakfast).toBe(true);
+  });
+
+  it("Halal 產品類型與項數帶入申請", () => {
+    const formData = formDataFromVerificationChecks("CAT_02", {
+      productFood: true,
+      productCount3: true,
+    });
+    expect(formData.applyType).toBe("food");
+    expect(formData.productCount3).toBe(true);
+    expect(formData.productCount1).toBe(false);
+    expect(formData.productCount7).toBe(false);
+  });
+});
+
+describe("產品方案細項", () => {
+  it("食品／非食品與項數都要勾", async () => {
+    const { productVerificationIssues } = await import("./contract-fields");
+    expect(productVerificationIssues({ productFood: true, productCount2: true })).toEqual([]);
+    expect(productVerificationIssues({ productFood: true }).length).toBe(1);
+    expect(productVerificationIssues({ productCount1: true }).length).toBe(1);
+  });
+});
 
 describe("申請驗證", () => {
   it("草稿允許缺資料", () => {
@@ -140,8 +252,31 @@ describe("狀態轉移", () => {
     expect(resubmit.ok && resubmit.toStatus).toBe(ApplicationStatus.SECOND_REVIEW);
   });
 
-  it("承辦不能核定", () => {
+  it("管理員可對補件中案件退件結案", () => {
     const result = resolveTransition({
+      action: ApplicationAction.REJECT,
+      status: ApplicationStatus.NEED_SUPPLEMENT,
+      resumeStatus: ApplicationStatus.INITIAL_REVIEW,
+      role: UserRole.ADMIN,
+      isAssignee: false,
+      isSiteReviewer: false,
+      hasAssignee: true,
+    });
+    expect(result.ok && result.toStatus).toBe(ApplicationStatus.REJECTED);
+    const officer = resolveTransition({
+      action: ApplicationAction.REJECT,
+      status: ApplicationStatus.NEED_SUPPLEMENT,
+      resumeStatus: ApplicationStatus.INITIAL_REVIEW,
+      role: UserRole.CASE_OFFICER,
+      isAssignee: true,
+      isSiteReviewer: false,
+      hasAssignee: true,
+    });
+    expect(officer.ok).toBe(false);
+  });
+
+  it("承辦可核定；業者不能", () => {
+    const officer = resolveTransition({
       action: ApplicationAction.APPROVE,
       status: ApplicationStatus.FINAL_REVIEW,
       resumeStatus: null,
@@ -150,7 +285,17 @@ describe("狀態轉移", () => {
       isSiteReviewer: false,
       hasAssignee: true,
     });
-    expect(result.ok).toBe(false);
+    expect(officer.ok && officer.toStatus).toBe(ApplicationStatus.APPROVED);
+    const applicant = resolveTransition({
+      action: ApplicationAction.APPROVE,
+      status: ApplicationStatus.FINAL_REVIEW,
+      resumeStatus: null,
+      role: UserRole.APPLICANT,
+      isAssignee: false,
+      isSiteReviewer: false,
+      hasAssignee: true,
+    });
+    expect(applicant.ok).toBe(false);
   });
 
   it("初審承辦不是複審人員時不能複審通過", () => {
@@ -280,6 +425,12 @@ describe("學習紀錄", () => {
     });
     expect(result.ok).toBe(false);
   });
+
+  it("送學員不可超過剩餘名額", () => {
+    expect(canOccupyNomineeSeats({ capacity: 20, occupiedByOthers: 15, incomingCount: 5 }).ok).toBe(true);
+    const over = canOccupyNomineeSeats({ capacity: 20, occupiedByOthers: 15, incomingCount: 6 });
+    expect(over.ok).toBe(false);
+  });
 });
 
 describe("證書與 CSV", () => {
@@ -291,11 +442,82 @@ describe("證書與 CSV", () => {
     expect(certificateDefaultUntil("2026-11-23", 12)).toBe("2027-11-22");
     expect(isContractRenewalDue("2026-01-01T00:00:00.000Z", new Date("2026-11-23T00:00:00.000Z"), 60)).toBe(true);
     expect(isContractRenewalDue("2026-01-01T00:00:00.000Z", new Date("2026-11-23T00:00:00.000Z"), 30)).toBe(false);
+    // 有證書時續約窗跟證書到期日，不再跟簽署日＋365 打架
+    expect(resolveContractExpiresOn({ signedAt: "2026-01-01T00:00:00.000Z", certificateValidUntil: "2027-01-29" })).toBe("2027-01-29");
+    expect(isContractOrCertificateRenewalDue({
+      status: "SIGNED",
+      signedAt: "2025-01-01T00:00:00.000Z",
+      certificateValidUntil: "2027-01-29",
+    }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(true);
+  });
+
+  it("續約效期＝舊到期隔日接一年；未到起算日為尚未生效", () => {
+    expect(dayAfterDateOnly("2026-12-30")).toBe("2026-12-31");
+    expect(consecutiveValidityFromEnd("2026-12-30", 12)).toEqual({
+      issuedOnDate: "2026-12-31",
+      validUntilDate: "2027-12-30",
+    });
+    expect(certificationValidity({ issuedOnDate: "2026-12-31", validUntilDate: "2027-12-30", today: "2026-12-10" }).label).toBe(
+      "尚未生效",
+    );
+    const term = consecutiveContractTerm("2026-01-01T00:00:00.000Z");
+    expect(term?.previousEndsOn).toBe("2027-01-01");
+    expect(term?.startsOn).toBe("2027-01-02");
+    expect(term?.endsOn).toBe("2028-01-02");
   });
 
   it("避免 CSV 公式注入", () => {
     expect(sanitizeCsvCell("=1+1").startsWith("'")).toBe(true);
     expect(toCsv(["名稱"], [["=cmd"]])).toContain("'=cmd");
+  });
+
+  it("複審通過後 refill 會寫入立約頁民國年月日", async () => {
+    const { refillContractBodyFields } = await import("./official-contract");
+    const body = `
+      <p>發出日期：</p>
+      <section data-contract-parties="true" class="contract-parties">
+        <p class="contract-parties-date">中華民國　　年　　月　　日</p>
+      </section>
+    `;
+    const filled = refillContractBodyFields(body, {
+      organizationName: "示範業者",
+      taxId: "12345678",
+      contractNo: "C-1",
+      issuedOn: "2026-12-16",
+      siteName: "場域",
+      feeAmount: "1000",
+      checkHalalKitchen: false,
+      checkHalalRestaurant: false,
+      checkMuslimFriendlyRestaurant: true,
+      checkMealBreakfast: false,
+      checkMealLunch: false,
+      checkMealDinner: false,
+      checkMealDrink: false,
+      checkMealSnack: false,
+      checkFullHalalKitchen: false,
+      checkPartialKitchen: false,
+      checkRestaurantRestroom: false,
+      lodgingWithBreakfast: false,
+      lodgingWithoutBreakfast: false,
+      itemBreakfast: false,
+      itemGuestRoom: false,
+      checkExperience: false,
+      checkExperienceWithFood: false,
+      checkExperienceWithoutFood: false,
+      checkEnvironment: false,
+      checkShop: false,
+      productFood: false,
+      productNonFood: false,
+      productCount1: false,
+      productCount2: false,
+      productCount3: false,
+      productCount4: false,
+      productCount5: false,
+      productCount6: false,
+      productCount7: false,
+    });
+    expect(filled).toContain("發出日期：2026-12-16");
+    expect(filled).toContain("中華民國 115 年 12 月 16 日");
   });
 });
 
@@ -306,9 +528,83 @@ describe("基礎教育訓練與專班", () => {
     expect(canStartVerificationApplication({ requireBasicBeforeApply: false, basicPassed: false }).ok).toBe(true);
   });
 
+  it("原物料明細表格欄位可解析與驗證", () => {
+    const definition = officialCategoryDefinition("CAT_01");
+    const field = definition.fields.find((item) => item.key === "ingredientDetail");
+    expect(field?.inputType).toBe("table");
+    expect(field?.columns?.some((column) => column.key === "dishName")).toBe(true);
+    const ok = validateDraft(
+      {
+        ...filled,
+        formData: {
+          mealBreakfast: true,
+          ingredientDetail: [
+            { mealType: "breakfast", dishName: "白飯", ingredients: "米、水", note: "" },
+          ],
+        },
+      },
+      definition,
+    );
+    expect(ok.filter((item) => item.path === "formData.ingredientDetail")).toEqual([]);
+    const bad = validateDraft(
+      {
+        ...filled,
+        formData: {
+          mealBreakfast: true,
+          ingredientDetail: [
+            { mealType: "nope", dishName: "白飯", ingredients: "米、水", note: "" },
+          ],
+        },
+      },
+      definition,
+    );
+    expect(bad.some((item) => item.path === "formData.ingredientDetail")).toBe(true);
+  });
+
+  it("formDataFromOrganization 帶入證書電話／負責人／營業登記", async () => {
+    const { formDataFromOrganization } = await import("../schemas/organization");
+    const definition = {
+      fields: [
+        { key: "certificatePhone" },
+        { key: "ownerName" },
+        { key: "registeredName" },
+        { key: "registeredAddress" },
+        { key: "certificateNameEn" },
+      ],
+    };
+    const seeded = formDataFromOrganization(definition, {
+      organizationNameEn: "Demo Co",
+      contactPhone: "02-1111-2222",
+      contactName: "王小明",
+      businessRegistrationName: "王記商行",
+      businessRegistrationAddress: "台北市一路 1 號",
+    }, { ownerName: "已有值" });
+    expect(seeded.certificatePhone).toBe("02-1111-2222");
+    expect(seeded.ownerName).toBe("已有值");
+    expect(seeded.registeredName).toBe("王記商行");
+    expect(seeded.registeredAddress).toBe("台北市一路 1 號");
+    expect(seeded.certificateNameEn).toBe("Demo Co");
+  });
+
   it("必做模組與測驗分數", () => {
     expect(requiredModulesComplete({ requiredModuleIds: ["a", "b"], completedModuleIds: ["a"] })).toBe(false);
     expect(requiredModulesComplete({ requiredModuleIds: ["a", "b"], completedModuleIds: ["b", "a"] })).toBe(true);
+    // every([]) 語意為 true；basicGateModuleIds 會在無必做時改看有影片的模組
+    expect(requiredModulesComplete({ requiredModuleIds: [], completedModuleIds: [] })).toBe(true);
+    expect(basicGateModuleIds([
+      { id: "a", isRequired: false, youtubeUrl: "https://youtu.be/x" },
+      { id: "b", isRequired: true, youtubeUrl: "https://youtu.be/y" },
+    ])).toEqual(["b"]);
+    expect(basicGateModuleIds([
+      { id: "a", isRequired: false, youtubeUrl: "https://youtu.be/x" },
+      { id: "b", isRequired: false, youtubeUrl: "" },
+    ])).toEqual(["a"]);
+    // 無門檻模組 → 空陣列；呼叫端應視為 requiredComplete（不永久卡住）
+    expect(basicGateModuleIds([])).toEqual([]);
+    expect(basicGateModuleIds([
+      { id: "a", isRequired: false, youtubeUrl: "" },
+      { id: "b", isRequired: false, youtubeUrl: "   " },
+    ])).toEqual([]);
     const scored = scoreBasicQuiz(
       [
         { id: "q1", correctIndex: 1, options: ["x", "y"] },
@@ -404,7 +700,7 @@ describe("示範資料", () => {
     expect(data.basicQuestions.length).toBeGreaterThanOrEqual(3);
     expect(data.trainingPolicy?.privateRequestMinHeadcount).toBe(20);
     expect(data.users.filter((user) => user.role === UserRole.ADMIN)).toHaveLength(1);
-    expect(data.users.filter((user) => user.role === UserRole.CASE_OFFICER)).toHaveLength(2);
+    expect(data.users.filter((user) => user.role === UserRole.CASE_OFFICER)).toHaveLength(3);
     expect(Object.keys(applicationStatusLabels).length).toBe(Object.values(ApplicationStatus).length);
     expect(Object.keys(userRoleLabels).length).toBe(Object.values(UserRole).length);
   });

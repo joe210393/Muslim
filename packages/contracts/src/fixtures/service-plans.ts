@@ -3,141 +3,168 @@ export type OfficialServicePlanSeed = {
   name: string;
   amount: number;
   description: string;
+  /** 對應申請類別；選方案時依此填寫人員資料。 */
+  categoryCode: "CAT_01" | "CAT_02" | "CAT_03" | "CAT_04" | "CAT_05" | "CAT_06" | "CAT_07";
+  /** 選方案示意卡；廚房／餐廳分開。 */
+  wizardCardId: string;
+  /** 細項對應（座位數／房數）；無則 null。 */
+  sizeMatch: string | null;
 };
+
+/**
+ * 已下架、不再種子重建的方案名稱。
+ * 啟動時若資料庫仍有同名列，改為停用（isActive=false），不硬刪付款紀錄。
+ */
+/** 產品方案固定名稱：一案；食品／非食品與項數改在細項勾選。 */
+export const PRODUCT_SERVICE_PLAN_NAME = "Halal產線／食用品";
+
+export const RETIRED_OFFICIAL_SERVICE_PLAN_NAMES = [
+  "印尼友善商店",
+  "印尼友善餐廳",
+  "印尼穆斯林友善攤販",
+  "印尼Halal餐廳",
+  "Halal食用品／產線（七項）",
+  "Halal食用品／產線（三項）",
+  "Halal食用品／產線（五項）",
+  "Halal食用品／產線（六項）",
+  "Halal食用品／產線（四項）",
+  "Halal食用品／產線（兩項）",
+  "Halal食用品／產線（單項）",
+  "食品",
+  "非食品",
+  "Halal 產品（食品）",
+  "Halal 產品（非食品）",
+] as const;
+
+/** 選方案時先勾的驗證大類（對應方案 categoryCode）。 */
+export const PLAN_SELECTION_CATEGORY_OPTIONS = [
+  { code: "CAT_01" as const, label: "餐廳／廚房" },
+  { code: "CAT_03" as const, label: "穆斯林友善旅宿" },
+  { code: "CAT_06" as const, label: "穆斯林友善環境" },
+  { code: "CAT_07" as const, label: "穆斯林友善體驗活動" },
+  { code: "CAT_04" as const, label: "穆斯林友善商店" },
+  { code: "CAT_05" as const, label: "穆斯林友善旅行社" },
+  { code: "CAT_02" as const, label: "Halal 產品" },
+];
 
 export const OFFICIAL_SERVICE_PLANS_2026: OfficialServicePlanSeed[] = [
   {
     name: "穆斯林友善環境",
     amount: 15000,
-    description: `申請對象：風景區及遊客中心、交通站點、公私立醫院、主題樂園等。
-價格（未稅）：NT$ 15,000／效期 1 年。
-依驗證規範：證書效期一年；續約為當年度驗證費定價五折；現場諮詢交通費實報實銷。
-通過後可獲流程輔導、觀光署／官網／社群曝光等推廣資源。`,
+    categoryCode: "CAT_06",
+    wizardCardId: "env",
+    sizeMatch: null,
+    description: `如風景區、遊客中心、交通站點、醫院、主題樂園等友善公共場所。`,
   },
   {
     name: "穆斯林友善旅宿（民宿）",
     amount: 10000,
-    description: `申請對象：民宿。
-價格（未稅）：NT$ 10,000／效期 1 年（業者總房數 8 間以下）。
-依驗證規範：含早餐者需附 Halal 早餐菜單與食材證明；客房淨下／禮拜毯等依規範。續約五折。`,
+    categoryCode: "CAT_03",
+    wizardCardId: "hotel",
+    sizeMatch: "8間以下",
+    description: `提供穆斯林友善的住宿服務（民宿／8 間以下）。`,
   },
   {
     name: "穆斯林友善旅宿（旅館 50 間以下）",
     amount: 12000,
-    description: `申請對象：旅館。
-價格（未稅）：NT$ 12,000／效期 1 年（業者總房數 50 間以下）。
-依驗證規範：旅館客房至少 10 間裝設免治馬桶或淨下噴頭、禮拜毯至少 10 條等。續約五折。`,
+    categoryCode: "CAT_03",
+    wizardCardId: "hotel",
+    sizeMatch: "50間以下",
+    description: `提供穆斯林友善的住宿服務（旅館 50 間以下）。`,
   },
   {
     name: "穆斯林友善旅宿（旅館 50 間以上）",
     amount: 16000,
-    description: `申請對象：旅館。
-價格（未稅）：NT$ 16,000／效期 1 年（業者總房數 50 間以上）。
-依驗證規範：客房淨下設施、禮拜毯與朝拜方向等依旅宿驗證標準。續約五折。`,
+    categoryCode: "CAT_03",
+    wizardCardId: "hotel",
+    sizeMatch: "50間以上",
+    description: `提供穆斯林友善的住宿服務（旅館 50 間以上）。`,
+  },
+  {
+    name: "Halal餐廳（容納量 40 人以下）",
+    amount: 12000,
+    categoryCode: "CAT_01",
+    wizardCardId: "rest",
+    sizeMatch: "40人以下",
+    description: `全菜單僅專穆斯林可以吃的,廚務為全Halal應用。`,
+  },
+  {
+    name: "Halal餐廳（容納量 40 人以上）",
+    amount: 16000,
+    categoryCode: "CAT_01",
+    wizardCardId: "rest",
+    sizeMatch: "40人以上",
+    description: `全菜單僅專穆斯林可以吃的,廚務為全Halal應用。`,
   },
   {
     name: "穆斯林友善餐廳（容納量 40 人以下）",
     amount: 12000,
-    description: `申請對象：餐廳、茶飲咖啡店、甜點冰品店等。
-價格（未稅）：NT$ 12,000／效期 1 年（容納量 40 人以下）。
-含 Halal 餐廳與穆斯林友善餐廳；申請項目與餐點種類依餐廳申請表。續約五折。`,
+    categoryCode: "CAT_01",
+    wizardCardId: "frest",
+    sizeMatch: "40人以下",
+    description: `部分菜單為Halal餐點,廚具設備與Halal餐點備餐有區隔。`,
   },
   {
     name: "穆斯林友善餐廳（容納量 40 人以上）",
     amount: 16000,
-    description: `申請對象：餐廳。
-價格（未稅）：NT$ 16,000／效期 1 年（容納量 40 人以上）。
-含 Halal 餐廳與穆斯林友善餐廳；洗手間需備淨下設施。續約五折。`,
+    categoryCode: "CAT_01",
+    wizardCardId: "frest",
+    sizeMatch: "40人以上",
+    description: `部分菜單為Halal餐點,廚具設備與Halal餐點備餐有區隔。`,
   },
   {
     name: "Halal廚房",
     amount: 15000,
-    description: `申請對象：麵包店、中央廚房或工作間等無餐飲內用座位之全 Halal 廚房。
-價格（未稅）：NT$ 15,000／效期 1 年。
-廚具、餐具、器具、洗劑與食材皆須 Halal。續約五折。`,
+    categoryCode: "CAT_01",
+    wizardCardId: "kitchen",
+    sizeMatch: null,
+    description: `如麵包店或中央廚房或工作間,無餐飲內用座位。`,
   },
   {
     name: "穆斯林友善商店",
     amount: 8000,
-    description: `申請對象：量販店、超級市場、便利商店、雜貨店。
-價格（未稅）：NT$ 8,000／效期 1 年（至少販售 5 項 Halal 產品）。
-依商店驗證申請表繳交商品一覽與陳列照片。續約五折。`,
+    categoryCode: "CAT_04",
+    wizardCardId: "shop",
+    sizeMatch: null,
+    description: `至少販售5項Halal產品。`,
   },
   {
     name: "穆斯林友善體驗活動",
     amount: 10000,
-    description: `申請對象：公私營機關行號。
-價格（未稅）：NT$ 10,000／效期 1 年。
-含食品體驗者，食材不得含豬肉、酒精、血液及非 Halal 肉品添加物，器具須區隔標示。續約五折。`,
+    categoryCode: "CAT_07",
+    wizardCardId: "exp",
+    sizeMatch: null,
+    description: `穆斯林友善觀光體驗、手作或文化體驗。`,
   },
   {
     name: "穆斯林友善旅行社",
     amount: 15000,
-    description: `申請對象：綜合／甲種／乙種旅行社。
-價格（未稅）：NT$ 15,000／效期 1 年（教育訓練費用另計）。
-需提報至少 2 位受訓從業人員與 2 條穆斯林旅遊行程。續約五折。`,
+    categoryCode: "CAT_05",
+    wizardCardId: "travel",
+    sizeMatch: null,
+    description: `提供穆斯林友善相關行程與接駁服務。`,
   },
   {
-    name: "Halal食用品／產線（單項）",
-    amount: 15000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：單項 NT$ 15,000／效期 1 年（皆含 LOGO 授權）。
-依食用品驗證申請表繳交產線與清真小組等附件。`,
-  },
-  {
-    name: "Halal食用品／產線（兩項）",
-    amount: 30000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：兩項 NT$ 30,000／效期 1 年（皆含 LOGO 授權）。`,
-  },
-  {
-    name: "Halal食用品／產線（三項）",
-    amount: 45000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：三項 NT$ 45,000／效期 1 年（9 折優惠已反映於報價表）。皆含 LOGO 授權。`,
-  },
-  {
-    name: "Halal食用品／產線（四項）",
-    amount: 60000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：四項 NT$ 60,000／效期 1 年（9 折）。皆含 LOGO 授權。`,
-  },
-  {
-    name: "Halal食用品／產線（五項）",
-    amount: 75000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：五項 NT$ 75,000／效期 1 年（8.5 折）。皆含 LOGO 授權。`,
-  },
-  {
-    name: "Halal食用品／產線（六項）",
-    amount: 90000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：六項 NT$ 90,000／效期 1 年（8.5 折）。皆含 LOGO 授權。`,
-  },
-  {
-    name: "Halal食用品／產線（七項）",
-    amount: 105000,
-    description: `申請對象：各類型食用品製造及加工廠。
-價格（未稅）：七項 NT$ 105,000／效期 1 年（8 折）。皆含 LOGO 授權。`,
-  },
-  {
-    name: "印尼友善商店",
-    amount: 5000,
-    description: `依 2026 印尼收費標準。價格（未稅）：NT$ 5,000／效期 1 年。`,
-  },
-  {
-    name: "印尼友善餐廳",
-    amount: 5000,
-    description: `依 2026 印尼收費標準。價格（未稅）：NT$ 5,000／效期 1 年。`,
-  },
-  {
-    name: "印尼Halal餐廳",
-    amount: 5000,
-    description: `依 2026 印尼收費標準。價格（未稅）：NT$ 5,000／效期 1 年。`,
-  },
-  {
-    name: "印尼穆斯林友善攤販",
-    amount: 3000,
-    description: `申請對象：夜市攤販。依 2026 印尼收費標準。價格（未稅）：NT$ 3,000／效期 1 年。`,
+    name: PRODUCT_SERVICE_PLAN_NAME,
+    amount: 0,
+    categoryCode: "CAT_02",
+    wizardCardId: "prod",
+    sizeMatch: null,
+    description: `依產品項數填寫中英文名稱。`,
   },
 ];
+
+/** 舊產品相關方案名稱 → 單一方案「Halal產線／食用品」。 */
+export const PRODUCT_PLAN_RENAMES = [
+  { from: "食品", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "非食品", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal 產品（食品）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal 產品（非食品）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（單項）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（兩項）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（三項）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（四項）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（五項）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（六項）", to: PRODUCT_SERVICE_PLAN_NAME },
+  { from: "Halal食用品／產線（七項）", to: PRODUCT_SERVICE_PLAN_NAME },
+] as const;

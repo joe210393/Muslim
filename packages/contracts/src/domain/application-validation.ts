@@ -1,5 +1,7 @@
 import { VERIFICATION_EXCLUSIVE, VERIFICATION_PICK_KEYS } from "../fixtures/categories";
 import type { CategoryDefinition, CategoryField } from "./category-definition";
+import { parseFormDataTable, tableRowHasContent } from "./category-definition";
+import { CONTRACT_CHECK_KEYS, productCountFromChecks } from "./contract-fields";
 
 export type CommonApplicationInput = {
   organizationName: string | null;
@@ -8,6 +10,8 @@ export type CommonApplicationInput = {
   contactPhone: string | null;
   contactEmail: string | null;
   organizationAddress: string | null;
+  businessRegistrationName: string | null;
+  businessRegistrationAddress: string | null;
   siteName: string | null;
   siteAddress: string | null;
   applicationDescription: string | null;
@@ -99,6 +103,37 @@ export function attachmentIsRequired(requirement: CategoryDefinition["attachment
 
 function checkFieldValue(field: CategoryField, raw: unknown, issues: FieldIssue[], required: boolean, formData: Record<string, unknown>) {
   const path = `formData.${field.key}`;
+  if (field.inputType === "table") {
+    const columns = field.columns ?? [];
+    const rows = parseFormDataTable(raw).filter((row) => tableRowHasContent(row, columns));
+    const maxRows = field.maxRows ?? 50;
+    if (raw != null && raw !== "" && !Array.isArray(raw)) {
+      issues.push({ path, message: `${field.label}須為表格列` });
+      return;
+    }
+    if (required && fieldIsRequired(field, formData) && rows.length === 0) {
+      issues.push({ path, message: `請至少新增一列${field.label}` });
+      return;
+    }
+    if (rows.length > maxRows) {
+      issues.push({ path, message: `${field.label}最多 ${maxRows} 列` });
+    }
+    rows.forEach((row, index) => {
+      for (const column of columns) {
+        const cell = (row[column.key] ?? "").trim();
+        if (column.required && !cell) {
+          issues.push({ path, message: `${field.label}第 ${index + 1} 列請填寫${column.label}` });
+        }
+        if (cell && column.maxLength && cell.length > column.maxLength) {
+          issues.push({ path, message: `${field.label}第 ${index + 1} 列${column.label}最長 ${column.maxLength} 字` });
+        }
+        if (cell && column.inputType === "select" && !column.options?.some((option) => option.value === cell)) {
+          issues.push({ path, message: `${field.label}第 ${index + 1} 列${column.label}不是有效選項` });
+        }
+      }
+    });
+    return;
+  }
   const empty = raw === undefined || raw === null || raw === "";
   if (empty) {
     if (required && fieldIsRequired(field, formData)) issues.push({ path, message: `請填寫${field.label}` });
@@ -135,16 +170,19 @@ function checkFieldValue(field: CategoryField, raw: unknown, issues: FieldIssue[
 
 export function validateDraft(input: CommonApplicationInput, definition: CategoryDefinition): FieldIssue[] {
   const issues: FieldIssue[] = [];
-  draftText(input.organizationName, "organizationName", "業者名稱", issues, 200);
+  draftText(input.organizationName, "organizationName", "單位名稱（中文）", issues, 200);
   checkTaxId(input.taxId, issues, false);
-  draftText(input.contactName, "contactName", "聯絡人", issues, 100);
+  draftText(input.contactName, "contactName", "負責人", issues, 100);
   checkPhone(input.contactPhone, issues, false);
   checkEmail(input.contactEmail, issues, false);
-  draftText(input.organizationAddress, "organizationAddress", "地址", issues, 300);
-  draftText(input.siteName, "siteName", "場所名稱", issues, 200);
-  draftText(input.siteAddress, "siteAddress", "場所地址", issues, 300);
+  draftText(input.organizationAddress, "organizationAddress", "單位地址（中文）", issues, 300);
+  draftText(input.businessRegistrationName, "businessRegistrationName", "營業登記名稱", issues, 200);
+  draftText(input.businessRegistrationAddress, "businessRegistrationAddress", "營業登記地址", issues, 300);
+  draftText(input.siteName, "siteName", "單位名稱（中文）", issues, 200);
+  draftText(input.siteAddress, "siteAddress", "單位地址（中文）", issues, 300);
   draftText(input.applicationDescription, "applicationDescription", "申請說明", issues, 4000);
-  const known = new Set(definition.fields.map((field) => field.key));
+  // 合約／選方案勾選鍵不在類別 fields，但仍寫在 formData 供申請內容步驟顯示與帶入。
+  const known = new Set<string>([...definition.fields.map((field) => field.key), ...CONTRACT_CHECK_KEYS]);
   for (const key of Object.keys(input.formData)) {
     if (!known.has(key)) issues.push({ path: `formData.${key}`, message: "此類別版本沒有這個欄位" });
   }
@@ -160,12 +198,14 @@ export function validateSubmit(
   activeAttachmentKeys: string[],
 ): FieldIssue[] {
   const issues = validateDraft(input, definition);
-  requiredText(input.organizationName, "organizationName", "業者名稱", issues);
+  requiredText(input.organizationName, "organizationName", "單位名稱（中文）", issues);
   checkTaxId(input.taxId, issues, false);
   requiredText(input.contactName, "contactName", "聯絡人", issues, 100);
   checkPhone(input.contactPhone, issues, true);
   checkEmail(input.contactEmail, issues, true);
-  requiredText(input.organizationAddress, "organizationAddress", "地址", issues, 300);
+  requiredText(input.organizationAddress, "organizationAddress", "單位地址（中文）", issues, 300);
+  requiredText(input.businessRegistrationName, "businessRegistrationName", "營業登記名稱", issues, 200);
+  requiredText(input.businessRegistrationAddress, "businessRegistrationAddress", "營業登記地址", issues, 300);
   requiredText(input.siteName, "siteName", "單位名稱（中文）", issues);
   requiredText(input.siteAddress, "siteAddress", "單位地址（中文）", issues, 300);
   requiredText(input.applicationDescription, "applicationDescription", "申請說明", issues, 4000);
@@ -178,6 +218,19 @@ export function validateSubmit(
   if (definition.fields.some((field) => field.key === "mealBreakfast")) {
     const picked = VERIFICATION_PICK_KEYS.some((key) => input.formData[key] === true);
     if (!picked) issues.push({ path: "formData.mealBreakfast", message: "請至少勾選一項申請餐點種類" });
+  }
+  if (definition.fields.some((field) => field.key === "productNameZh1")) {
+    const count = productCountFromChecks(
+      Object.fromEntries(Object.entries(input.formData).map(([key, value]) => [key, value === true])),
+    );
+    if (count < 1) {
+      issues.push({ path: "formData.productCount1", message: "請先勾選要驗證的產品項數（1～7 項擇一）" });
+    } else {
+      for (let slot = 1; slot <= count; slot += 1) {
+        const zh = String(input.formData[`productNameZh${slot}`] ?? "").trim();
+        if (!zh) issues.push({ path: `formData.productNameZh${slot}`, message: `請填寫驗證商品 ${slot}（中文）` });
+      }
+    }
   }
   for (const [left, right] of VERIFICATION_EXCLUSIVE) {
     if (input.formData[left] === true && input.formData[right] === true) {
@@ -211,6 +264,8 @@ export function snapshotPayload(input: CommonApplicationInput, categoryFormVersi
     contactPhone: input.contactPhone,
     contactEmail: input.contactEmail,
     organizationAddress: input.organizationAddress,
+    businessRegistrationName: input.businessRegistrationName,
+    businessRegistrationAddress: input.businessRegistrationAddress,
     siteName: input.siteName,
     siteAddress: input.siteAddress,
     applicationDescription: input.applicationDescription,

@@ -1,4 +1,4 @@
-import { homePathForRole, siteBuiltinPage, userRoleLabels, type SiteBuiltinSlug, type UserRole } from "@mf/contracts";
+import { homePathForRole, siteBuiltinPage, UserRole, type SiteBuiltinSlug } from "@mf/contracts";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router";
 import { useServices, useSession } from "../../../app/session";
@@ -14,7 +14,6 @@ export const HOME_ANCHORS = [
   ["/#benefits", "驗證好處"],
   ["/#intro", "驗證類別"],
   ["/#process", "驗證流程"],
-  ["/#training", "教育訓練"],
   ["/#faq", "常見問題"],
   ["/#contact", "聯絡我們"],
 ] as const;
@@ -29,16 +28,12 @@ export const PUBLIC_PAGE_REDIRECTS: Record<string, string> = {
   "/news": "/",
   "/faq": "/#faq",
   "/contact": "/#contact",
-  "/courses": "/#training",
+  "/courses": "/",
 };
 
 function usePageTitle(title: string) {
   useEffect(() => {
-    const previous = document.title;
-    document.title = `${title} · ${brand.name}`;
-    return () => {
-      document.title = previous;
-    };
+    document.title = title;
   }, [title]);
 }
 
@@ -54,15 +49,41 @@ function SiteFrame() {
     if (!location.hash) window.scrollTo(0, 0);
   }, [location.pathname]);
 
+  useEffect(() => {
+    if (location.pathname !== "/") document.title = brand.name;
+  }, [location.pathname]);
+
+  async function logout() {
+    await services.logout();
+    await session.setUser(null);
+    setOpen(false);
+    navigate("/");
+  }
+
+  const role = session.user?.role as UserRole | undefined;
+  const areaLabel = role === UserRole.APPLICANT ? "業者專區" : role ? "內部後台" : null;
+  const authLinks = session.user && role ? (
+    <>
+      <Link className="pv-login" to={homePathForRole(role)} onClick={() => setOpen(false)}>
+        {areaLabel}
+      </Link>
+      <button type="button" className="pv-login" onClick={() => void logout()}>登出</button>
+    </>
+  ) : (
+    <Link className="pv-login" to="/login" onClick={() => setOpen(false)}>登入／註冊</Link>
+  );
+
   return (
     <div className="pv is-landing">
       <header className={`pv-header${open ? " is-open" : ""}`}>
-        <Link to="/" className="pv-brand" aria-label={brand.publicTitle}>
-          <img src={brand.logoSrc} alt={brand.logoAlt} />
-          <span className="pv-brand-text">
+        <div className="pv-brand">
+          <a href={brand.companyHomeUrl} target="_blank" rel="noreferrer" aria-label={`${brand.companyName}官網`}>
+            <img src={brand.logoSrc} alt={brand.logoAlt} />
+          </a>
+          <Link to="/" className="pv-brand-text" aria-label={brand.publicTitle}>
             <strong>{brand.publicTitle}</strong>
-          </span>
-        </Link>
+          </Link>
+        </div>
         <button
           type="button"
           className={`pv-menu${open ? " is-open" : ""}`}
@@ -79,28 +100,9 @@ function SiteFrame() {
           {HOME_ANCHORS.map(([href, label]) => (
             <a key={href} className="pv-nav-mobile-only" href={href} onClick={() => setOpen(false)}>{label}</a>
           ))}
-          {session.user ? (
-            <>
-              <Link className="pv-login" to={homePathForRole(session.user.role as UserRole)} onClick={() => setOpen(false)}>
-                {userRoleLabels[session.user.role as UserRole]?.label ?? "進入作業"}
-              </Link>
-              <button
-                type="button"
-                className="pv-login"
-                onClick={async () => {
-                  await services.logout();
-                  await session.setUser(null);
-                  setOpen(false);
-                  navigate("/");
-                }}
-              >
-                登出
-              </button>
-            </>
-          ) : (
-            <Link className="pv-login" to="/login" onClick={() => setOpen(false)}>登入／註冊</Link>
-          )}
         </nav>
+        {/* 與業者專區／內部後台統一：登入／註冊或已登入操作固定頂欄最右側 */}
+        <div className="pv-header-actions">{authLinks}</div>
       </header>
       <div className="pv-subnav" aria-label="主頁章節">
         {HOME_ANCHORS.map(([href, label]) => (
@@ -151,7 +153,6 @@ const ONE_PAGE_ANCHORS: Record<string, string> = {
   驗證好處: "benefits",
   驗證類別: "intro",
   驗證流程: "process",
-  教育訓練: "training",
   常見問題: "faq",
   聯絡我們: "contact",
 };
@@ -178,4 +179,3 @@ export function BuiltSections({ sections, backgroundImage = "" }: { sections: Se
     </article>
   );
 }
-

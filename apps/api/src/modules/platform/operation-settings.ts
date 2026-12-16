@@ -8,6 +8,7 @@ const DEFAULT_ID = "default";
 
 function view(row: {
   renewalReminderDays: number;
+  renewalDiscountPercent: number;
   certificateTermMonths: number;
   attachmentMaxBytes: number;
   paymentDueDays: number;
@@ -18,6 +19,7 @@ function view(row: {
 }) {
   return {
     renewalReminderDays: row.renewalReminderDays,
+    renewalDiscountPercent: row.renewalDiscountPercent,
     certificateTermMonths: row.certificateTermMonths,
     attachmentMaxBytes: row.attachmentMaxBytes,
     attachmentMaxMb: Math.round(row.attachmentMaxBytes / (1024 * 1024)),
@@ -41,6 +43,7 @@ export async function getOperationSetting() {
 export async function saveOperationSetting(actor: SessionActor, raw: unknown) {
   const input = operationSettingWriteSchema.parse(raw);
   if (input.renewalReminderDays !== undefined) await assertFeature(actor, "contracts.issue");
+  if (input.renewalDiscountPercent !== undefined) await assertFeature(actor, "payments.manage");
   if (input.certificateTermMonths !== undefined) await assertFeature(actor, "applications.decide");
   if (input.attachmentMaxMb !== undefined) await assertFeature(actor, "users.manage");
   const touchesRemittance = [input.paymentDueDays, input.remitBankName, input.remitAccountNo, input.remitAccountName].some((item) => item !== undefined);
@@ -51,6 +54,7 @@ export async function saveOperationSetting(actor: SessionActor, raw: unknown) {
     where: { id: DEFAULT_ID, version: input.expectedVersion },
     data: {
       ...(input.renewalReminderDays !== undefined ? { renewalReminderDays: input.renewalReminderDays } : {}),
+      ...(input.renewalDiscountPercent !== undefined ? { renewalDiscountPercent: input.renewalDiscountPercent } : {}),
       ...(input.certificateTermMonths !== undefined ? { certificateTermMonths: input.certificateTermMonths } : {}),
       ...(input.attachmentMaxMb !== undefined ? { attachmentMaxBytes: input.attachmentMaxMb * 1024 * 1024 } : {}),
       ...(input.paymentDueDays !== undefined ? { paymentDueDays: input.paymentDueDays } : {}),
@@ -71,6 +75,7 @@ export async function saveOperationSetting(actor: SessionActor, raw: unknown) {
       requestId: crypto.randomUUID(),
       safeChanges: {
         renewalReminderDays: saved.renewalReminderDays,
+        renewalDiscountPercent: saved.renewalDiscountPercent,
         certificateTermMonths: saved.certificateTermMonths,
         attachmentMaxBytes: saved.attachmentMaxBytes,
         paymentDueDays: saved.paymentDueDays,

@@ -12,7 +12,7 @@
     radial-gradient(1200px 480px at 100% -10%, rgba(184, 137, 58, 0.16), transparent 60%),
     var(--cream);
   color: var(--ink);
-  font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
 }
 
 .pv a {
@@ -338,9 +338,17 @@ button.pv-gallery-item {
   color: inherit;
 }
 
+.pv-brand > a {
+  display: inline-flex;
+  flex-shrink: 0;
+  text-decoration: none;
+}
+
 .pv-brand img {
-  height: 48px;
+  height: 56px;
   width: auto;
+  max-width: 48px;
+  object-fit: contain;
 }
 
 .pv-brand-text {
@@ -348,13 +356,17 @@ button.pv-gallery-item {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  text-decoration: none;
+  color: inherit;
 }
 
 .pv-brand-text strong {
-  font-size: 17px;
+  /* 對齊 icdhalal.com 頂欄：Noto Sans TC／700；系統名略大於快捷 */
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1.2;
+  letter-spacing: 0.6px;
+  line-height: 1.3;
 }
 
 .pv-brand small,
@@ -364,6 +376,26 @@ button.pv-gallery-item {
   font-size: 12px;
   letter-spacing: 0.08em;
   line-height: 1.3;
+}
+
+.pv-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pv-header-actions .pv-login {
+  border-radius: 10px;
+  padding: 8px 14px !important;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-decoration: none;
 }
 
 .pv-nav {
@@ -380,7 +412,11 @@ button.pv-gallery-item {
 .pv-nav button {
   padding: 10px 14px;
   border-radius: 999px;
-  font-size: 15px;
+  /* 對齊 icdhalal.com 主導覽：18px／700／letter-spacing 0.6px */
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
   line-height: 1.3;
   white-space: nowrap;
   flex-shrink: 0;
@@ -415,7 +451,8 @@ button.pv-gallery-item {
   place-items: center;
   width: 46px;
   height: 46px;
-  margin-left: auto;
+  /* 右上留給 .pv-header-actions；漢堡緊鄰其後 */
+  margin-left: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--paper);
@@ -970,6 +1007,7 @@ button.pv-gallery-item {
 
   .pv-nav.open {
     display: flex;
+    position: absolute;
     z-index: 45;
   }
 
@@ -977,10 +1015,17 @@ button.pv-gallery-item {
     display: block;
     position: fixed;
     inset: 0;
-    z-index: 35;
+    z-index: 30;
     border: 0;
     background: rgba(28, 22, 8, 0.28);
     cursor: pointer;
+  }
+
+  /* 選單開啟時先收起 FAB，避免蓋住選單按鈕 */
+  .pv.is-landing:has(.pv-header.is-open) .mf-fab,
+  .pv.is-landing:has(.pv-header.is-open) .mf-fab-panel {
+    visibility: hidden;
+    pointer-events: none;
   }
 }
 

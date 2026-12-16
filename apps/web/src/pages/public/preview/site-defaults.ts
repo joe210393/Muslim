@@ -186,15 +186,6 @@ export function defaultSections(slug: SiteBuiltinSlug, site?: PublicSite): Secti
           w("steps", { items: VERIFICATION_PROCESS_STEPS.map((item) => ({ title: item.title, body: item.body })) }),
           w("button", { title: "開始申請", link: "/login" }),
         ]]], "box"),
-        s("教育訓練", [["1/1", [
-          w("heading", { kicker: "Training", title: "教育訓練" }),
-          w("text", {
-            title: "說明",
-            body: "協助業者與從業人員建立穆斯林友善接待與驗證實務知識。完成課程並通過線上測驗，即可取得時數證明；非驗證業者與專案學員也能報名教育訓練。",
-          }),
-          w("courses", { title: "課程清單" }),
-          w("button", { title: "報名課程入口", link: "/courses" }),
-        ]]]),
         s("常見問題", [["1/1", [
           w("heading", { kicker: "FAQ", title: "常見問題" }),
           w("faq", {

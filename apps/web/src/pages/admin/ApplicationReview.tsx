@@ -1,4 +1,4 @@
-import { applicationStatusLabels, attachmentIsVisible, fieldIsVisible, formatSiteReviewSchedule, reviewTargets, siteCheckAcknowledged, type ApplicationDetail, type FieldReview, type SiteReviewSlot } from "@mf/contracts";
+import { applicationStatusLabels, attachmentIsVisible, fieldIsVisible, formatSiteReviewSchedule, formatTableFieldValue, reviewTargets, siteCheckAcknowledged, type ApplicationDetail, type FieldReview, type SiteReviewSlot } from "@mf/contracts";
 import { AttachmentImages } from "../../components/AttachmentImages";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +21,7 @@ function displayValue(item: ApplicationDetail, key: string) {
   if (extra) {
     const raw = item.formData[key];
     if (raw === undefined || raw === null || raw === "") return "未填";
+    if (extra.inputType === "table") return formatTableFieldValue(raw, extra.columns) || "未填";
     if (extra.inputType === "select") return extra.options?.find((option) => option.value === String(raw))?.label ?? String(raw);
     if (extra.inputType === "checkbox") return raw ? "是" : "否";
     return String(raw);
@@ -40,8 +41,6 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
   const session = useSession();
   const client = useQueryClient();
   const canDecide = session.user?.featureKeys?.includes("applications.decide") ?? false;
-  const users = useQuery({ queryKey: ["admin-users"], queryFn: () => services.users(), enabled: canDecide });
-  const [siteReviewerId, setSiteReviewerId] = useState("");
   const [siteReviewDate, setSiteReviewDate] = useState("");
   const [siteReviewSlot, setSiteReviewSlot] = useState<SiteReviewSlot | "">("");
   const [marks, setMarks] = useState<Record<string, Mark>>(() => marksFrom(item));
@@ -49,6 +48,8 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
   const [decisionComment, setDecisionComment] = useState("");
   const [assignee, setAssignee] = useState("");
   const [reassign, setReassign] = useState(false);
+  // 改派用 staff-options，勿打 /admin/users（需 users.manage，核定承辦常會 403）。
+  const staff = useQuery({ queryKey: ["staff-options"], queryFn: () => services.staffOptions(), enabled: canDecide && reassign });
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>(() => {
@@ -68,9 +69,14 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
     return true;
   });
   const isAssignee = item.assignedToId === session.user?.id;
-  const canMark = (session.user?.role === "ADMIN" || isAssignee)
+  const isSiteReviewer = item.siteReviewerId === session.user?.id;
+  // 管理員隨時可支援覆寫；流程由受派初審／指定複審承辦執行；待核定另需「核定與發證」。
+  const canActOnCase = session.user?.role === "ADMIN"
+    || isAssignee
+    || ((item.status === "SECOND_REVIEW" || item.status === "FINAL_REVIEW") && isSiteReviewer)
+    || (item.status === "FINAL_REVIEW" && canDecide);
+  const canMark = canActOnCase
     && (item.status === "INITIAL_REVIEW" || item.status === "SECOND_REVIEW" || (item.status === "FINAL_REVIEW" && canDecide));
-  const reviewers = useQuery({ queryKey: ["staff-options"], queryFn: () => services.staffOptions(), enabled: canMark && item.status === "INITIAL_REVIEW" });
   const sections = [...new Set(targets.map((target) => target.section))];
   function currentReviews(): FieldReview[] {
     return targets.map((target) => ({
@@ -111,10 +117,6 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
     }
   }
   async function run(action: string) {
-    if (action === "PASS_INITIAL" && !siteReviewerId) {
-      setError("請指定複審人員");
-      return;
-    }
     if (action === "PASS_INITIAL") {
       if (!siteReviewDate.trim()) {
         setError("請選擇複審日期");
@@ -133,7 +135,6 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
         publicComment: action === "APPROVE" || action === "REJECT" ? decisionComment : undefined,
         internalNote: note.trim() || (action === "PASS_INITIAL" ? "初審通過" : note),
         fieldReviews: currentReviews(),
-        siteReviewerId: action === "PASS_INITIAL" ? siteReviewerId : undefined,
         siteReviewDate: action === "PASS_INITIAL" ? siteReviewDate : undefined,
         siteReviewSlot: action === "PASS_INITIAL" ? siteReviewSlot || undefined : undefined,
       });
@@ -147,20 +148,32 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
       setError(reason instanceof ClientError ? reason.message : "動作失敗");
     }
   }
-  const actions = availableActions(item.status, canDecide).filter(() => session.user?.role === "ADMIN" || isAssignee);
-  const canStart = item.status === "SUBMITTED" && Boolean(item.assignedToId) && (session.user?.role === "ADMIN" || isAssignee);
+  const actions = availableActions(item.status, canDecide).filter(() => canActOnCase);
+  const canStart = item.status === "SUBMITTED" && (session.user?.role === "ADMIN" || isAssignee);
   const panel = (
     <>
       <CaseFacts rows={caseFactRows(item)} />
       <Card className="space-y-3 p-4">
         <h2 className="text-base font-semibold">承辦</h2>
-        {item.assignedToId ? <p className="text-sm">{item.assignedToName} 負責初審。初審通過時另外指定現場複審人員，承辦不變。</p> : <p className="text-sm">這件還沒有承辦。請管理員先指派。</p>}
-        {!item.assignedToId && session.user?.role === "CASE_OFFICER" ? <p className="text-sm text-[var(--muted)]">承辦不能自己接案。請管理員指派後再開始審查。</p> : null}
-        {canDecide && !item.assignedToId ? <AssignFields users={users.data ?? []} value={assignee} onChange={setAssignee} onSubmit={() => void assignTo(assignee)} label="指派承辦" /> : null}
-        {canDecide && item.assignedToId ? (
+        {item.assignedToId ? (
+          <p className="text-sm">{item.assignedToName} 負責初審（送件自動派給有「初審」權限的承辦；初審通過後複審自動派給有「複審」權限的承辦）。管理員不必被派案，隨時可改；其他承辦不能動非自己的案。</p>
+        ) : (
+          <p className="text-sm">尚未分派初審承辦。管理員可手動分派或直接開始初審；有初審權限的承辦須先被派到才能動。</p>
+        )}
+        {canDecide ? (
           <div>
-            <Button variant="secondary" onClick={() => setReassign((current) => !current)}>{reassign ? "取消改派" : "其他狀況才改派"}</Button>
-            {reassign ? <div className="mt-3"><AssignFields users={users.data ?? []} value={assignee} onChange={setAssignee} onSubmit={() => void assignTo(assignee)} label="確認改派" /></div> : null}
+            <Button variant="secondary" onClick={() => setReassign((current) => !current)}>{reassign ? "取消改派" : item.assignedToId ? "其他狀況才改派" : "手動分派"}</Button>
+            {reassign ? (
+              <div className="mt-3">
+                <AssignFields
+                  users={(staff.data ?? []).map((row) => ({ ...row, isActive: true }))}
+                  value={assignee}
+                  onChange={setAssignee}
+                  onSubmit={() => void assignTo(assignee)}
+                  label="確認分派"
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
         {canStart ? <Button className="w-full" onClick={() => void run("START_REVIEW")}>開始初審</Button> : null}
@@ -178,13 +191,7 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
           ) : null}
           {actions.some((action) => action.code === "PASS_INITIAL") ? (
             <div className="space-y-3 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
-              <p className="text-sm font-medium">初審通過時請同時指定複審人員與時間</p>
-              <Field label="複審人員" required>
-                <SelectInput value={siteReviewerId} onChange={(event) => setSiteReviewerId(event.target.value)}>
-                  <option value="">選擇現場複審人員</option>
-                  {(reviewers.data ?? []).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
-                </SelectInput>
-              </Field>
+              <p className="text-sm font-medium">初審通過時請指定複審時間；複審人員由系統自動分派給有「複審」權限、負載較低的承辦。</p>
               <Field label="複審日期" required hint="之後在複審頁仍可調整。">
                 <TextInput type="date" value={siteReviewDate} onChange={(event) => setSiteReviewDate(event.target.value)} required />
               </Field>
@@ -266,7 +273,7 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
       {siteCheckRows.length > 0 ? (
         <Card id="site-check-record" className="space-y-4">
           <h2 className="text-lg font-semibold">複審檢查與簽名告知</h2>
-          <p className="text-sm text-[var(--muted)]">現場複審時業者對每項結果的簽名紀錄。僅內部可見。</p>
+          <p className="text-sm text-[var(--muted)]">現場複審時業者對每項結果的簽名紀錄。業者在案件詳情也可查看自己的簽名告知。</p>
           {siteCheckRows.map(({ requirement, check }) => (
             <div key={requirement.key} className="space-y-2 border-t border-[var(--line)] pt-3">
               <p className="text-sm font-medium">{requirement.label}</p>
@@ -315,7 +322,7 @@ export function caseFactRows(item: ApplicationDetail): Array<[string, ReactNode]
 function AssignFields({ users, value, onChange, onSubmit, label }: { users: Array<{ id: string; displayName: string; role: string; isActive: boolean }>; value: string; onChange: (value: string) => void; onSubmit: () => void; label: string }) {
   return (
     <div className="space-y-2">
-      <Field label="承辦"><SelectInput value={value} onChange={(event) => onChange(event.target.value)}><option value="">選擇</option>{users.filter((user) => user.role !== "APPLICANT" && user.isActive).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}</SelectInput></Field>
+      <Field label="初審承辦" hint="僅承辦人；請選有「初審」權限者。"><SelectInput value={value} onChange={(event) => onChange(event.target.value)}><option value="">選擇</option>{users.filter((user) => user.role === "CASE_OFFICER" && user.isActive).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}</SelectInput></Field>
       <Button variant="secondary" onClick={onSubmit}>{label}</Button>
     </div>
   );

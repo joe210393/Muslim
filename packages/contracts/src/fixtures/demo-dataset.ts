@@ -42,12 +42,18 @@ export type DemoUser = {
 export type DemoOrganization = {
   id: string;
   organizationName: string;
+  organizationNameEn: string;
   taxId: string;
   contactName: string;
   contactPhone: string;
   contactEmail: string;
   address: string;
+  addressEn: string;
+  businessRegistrationName: string;
+  businessRegistrationAddress: string;
+  companyScale: string;
   muslimTeam: Array<{ name: string; title: string; phone: string; email: string }>;
+  categoryStaff: import("../schemas/organization").CategoryStaffMap;
   createdAt: string;
   updatedAt: string;
 };
@@ -59,6 +65,7 @@ export type DemoCategory = {
   description: string;
   isActive: boolean;
   displayOrder: number;
+  wizardCardId?: string | null;
 };
 
 export type DemoFormVersion = {
@@ -96,11 +103,13 @@ export type DemoApplication = {
   contactPhoneSnapshot: string | null;
   contactEmailSnapshot: string | null;
   organizationAddressSnapshot: string | null;
+  businessRegistrationNameSnapshot: string | null;
+  businessRegistrationAddressSnapshot: string | null;
   siteName: string | null;
   siteAddress: string | null;
   applicationDescription: string | null;
   declarationAccepted: boolean;
-  formData: Record<string, string | number | boolean | null>;
+  formData: Record<string, string | number | boolean | null | Array<Record<string, string>>>;
   fieldReviews?: Array<{ key: string; needsSupplement: boolean; publicComment: string; internalNote: string }>;
   sourceSystem: string | null;
   sourceRecordKey: string | null;
@@ -166,6 +175,7 @@ export type DemoDataset = {
     title: string;
     description: string;
     location: string;
+    selfPaced?: boolean;
     startsAt: string;
     endsAt: string;
     registrationOpensAt: string;
@@ -175,6 +185,8 @@ export type DemoDataset = {
     requiredAttendanceMinutes: number;
     status: CourseStatus;
     delivery: CourseDelivery;
+    track: "BASIC" | "ADVANCED";
+    wizardCardId?: string | null;
     youtubeUrl: string;
     imageFileId: string | null;
     videoFileId: string | null;
@@ -232,6 +244,8 @@ export type DemoDataset = {
     id: string;
     token: string;
     purpose: "OFFLINE" | "ONLINE";
+    track: "BASIC" | "ADVANCED";
+    wizardCardId?: string | null;
     organizationId: string | null;
     recipientEmail: string;
     drawCount: number;
@@ -243,6 +257,9 @@ export type DemoDataset = {
     answers: { questionId: string; selectedIndex: number }[] | null;
     correctCount: number;
     passed: boolean;
+    assembled: boolean;
+    certificateNo: string | null;
+    certificateIssuedAt: string | null;
     enteredAt: string | null;
     startedAt: string | null;
     submittedAt: string | null;
@@ -455,17 +472,23 @@ export function buildDemoDataset(): DemoDataset {
   const organizations: DemoOrganization[] = ORG_NAMES.map(([name, taxId, address], index) => ({
     id: demoUuid(0x100 + index + 1),
     organizationName: name,
+    organizationNameEn: `Demo Org ${index + 1}`,
     taxId,
-    contactName: `聯絡人${index + 1}示範`,
+    contactName: `負責人${index + 1}示範`,
     contactPhone: `091200000${index + 1}`,
     contactEmail: `org${index + 1}@example.test`,
     address,
+    addressEn: `Demo Address ${index + 1}, Taipei`,
+    businessRegistrationName: `${name}營業登記`,
+    businessRegistrationAddress: address,
+    companyScale: "中型（示範）",
     muslimTeam: Array.from({ length: 5 }, (_, member) => ({
       name: `示範組員${index + 1}-${member + 1}`,
       title: member === 0 ? "驗證監督主管（示範）" : `組員職稱${member + 1}（示範）`,
       phone: `0912${String(index + 1).padStart(2, "0")}${String(member + 1).padStart(4, "0")}`,
       email: `team${index + 1}m${member + 1}@example.test`,
     })),
+    categoryStaff: {},
     createdAt: isoDaysBefore(40 - index),
     updatedAt: isoDaysBefore(3),
   }));
@@ -501,6 +524,16 @@ export function buildDemoDataset(): DemoDataset {
       createdAt: isoDaysBefore(50),
       updatedAt: isoDaysBefore(1),
     },
+    {
+      id: demoUuid(0x204),
+      email: "accountant@example.test",
+      displayName: "會計示範",
+      role: UserRole.CASE_OFFICER,
+      organizationId: null,
+      isActive: true,
+      createdAt: isoDaysBefore(50),
+      updatedAt: isoDaysBefore(1),
+    },
     ...organizations.map((org, index) => ({
       id: demoUuid(0x210 + index + 1),
       email: `applicant${String(index + 1).padStart(2, "0")}@example.test`,
@@ -515,7 +548,7 @@ export function buildDemoDataset(): DemoDataset {
 
   const admin = users[0]!;
   const officers = [users[1]!, users[2]!];
-  const applicants = users.slice(3);
+  const applicants = users.filter((item) => item.role === UserRole.APPLICANT);
 
   const categories: DemoCategory[] = categoryBlueprints.map((item, index) => ({
     id: demoUuid(0x300 + index + 1),
@@ -524,13 +557,15 @@ export function buildDemoDataset(): DemoDataset {
     description: item.description,
     isActive: true,
     displayOrder: item.displayOrder,
+    wizardCardId: item.wizardCardId,
   }));
 
   const formVersions: DemoFormVersion[] = [];
   const versionByCategory = new Map<string, { v1: string; latest: string; definition: CategoryDefinition }>();
   categories.forEach((category, index) => {
     const v1Id = demoUuid(0x400 + index + 1);
-    const definition = category.code === "CAT_01" ? cat01DefinitionV1 : genericCategoryDefinition(category.code);
+    const isKitchenFamily = category.code === "CAT_01F" || category.code === "CAT_01K" || category.code === "CAT_01R";
+    const definition = isKitchenFamily && category.code === "CAT_01F" ? cat01DefinitionV1 : genericCategoryDefinition(category.code);
     formVersions.push({
       id: v1Id,
       categoryId: category.id,
@@ -541,7 +576,7 @@ export function buildDemoDataset(): DemoDataset {
     });
     let latest = v1Id;
     let latestDefinition = definition;
-    if (category.code === "CAT_01") {
+    if (category.code === "CAT_01F") {
       const v2Id = demoUuid(0x410);
       formVersions.push({
         id: v2Id,
@@ -560,7 +595,7 @@ export function buildDemoDataset(): DemoDataset {
     formVersions.push({
       id: demoUuid(0x420 + index + 1),
       categoryId: category.id,
-      version: category.code === "CAT_01" ? 3 : 2,
+      version: category.code === "CAT_01F" ? 3 : 2,
       configurationStatus: ConfigurationStatus.CONFIRMED,
       definition: beforeChecklist,
       createdAt: isoDaysBefore(1),
@@ -568,7 +603,7 @@ export function buildDemoDataset(): DemoDataset {
     formVersions.push({
       id: demoUuid(0x430 + index + 1),
       categoryId: category.id,
-      version: category.code === "CAT_01" ? 4 : 3,
+      version: category.code === "CAT_01F" ? 4 : 3,
       configurationStatus: ConfigurationStatus.CONFIRMED,
       definition: official,
       createdAt: isoDaysBefore(0),
@@ -576,7 +611,7 @@ export function buildDemoDataset(): DemoDataset {
     formVersions.push({
       id: demoUuid(0x440 + index + 1),
       categoryId: category.id,
-      version: category.code === "CAT_01" ? 5 : 4,
+      version: category.code === "CAT_01F" ? 5 : 4,
       configurationStatus: ConfigurationStatus.CONFIRMED,
       definition: official,
       createdAt: isoDaysBefore(0),
@@ -663,6 +698,8 @@ export function buildDemoDataset(): DemoDataset {
       contactPhoneSnapshot: incomplete ? null : org.contactPhone,
       contactEmailSnapshot: incomplete ? null : org.contactEmail,
       organizationAddressSnapshot: incomplete ? null : org.address,
+      businessRegistrationNameSnapshot: incomplete ? null : org.businessRegistrationName,
+      businessRegistrationAddressSnapshot: incomplete ? null : org.businessRegistrationAddress,
       siteName: incomplete ? null : `${org.organizationName}場所`,
       siteAddress: incomplete ? null : org.address,
       applicationDescription: incomplete ? null : "這是示範申請說明，用來展示送件與審核流程。",
@@ -793,12 +830,14 @@ export function buildDemoDataset(): DemoDataset {
 
     if (status === ApplicationStatus.APPROVED) {
       const expired = index === 8;
+      /** 第一張有效證刻意落在續約提醒窗（約 45 天）供 VF-26 旅程示範。 */
+      const nearRenewal = !expired && certifications.filter((item) => item.validUntilDate >= "2026-12-01").length === 0;
       certifications.push({
         id: demoUuid(0x6000 + certifications.length + 1),
         applicationId: application.id,
         certificateNo: `DEMO-${application.applicationNo}`,
         issuedOnDate: expired ? "2025-01-01" : "2026-09-01",
-        validUntilDate: expired ? "2026-01-01" : "2027-08-31",
+        validUntilDate: expired ? "2026-01-01" : nearRenewal ? "2027-01-29" : "2027-08-31",
         registeredById: admin.id,
         registeredAt: isoDaysBefore(1),
         updatedAt: isoDaysBefore(1),
@@ -930,7 +969,7 @@ export function buildDemoDataset(): DemoDataset {
       createdAt: isoDaysBefore(9),
       updatedAt: isoDaysBefore(1),
     },
-  ] satisfies Array<Omit<DemoDataset["courses"][number], "youtubeUrl" | "imageFileId" | "delivery" | "videoFileId" | "materialFileId" | "videoDurationSeconds">>).map((course) => ({ ...course, youtubeUrl: "", imageFileId: null, delivery: CourseDelivery.OFFLINE, videoFileId: null, materialFileId: null, videoDurationSeconds: 0 }));
+  ] satisfies Array<Omit<DemoDataset["courses"][number], "youtubeUrl" | "imageFileId" | "delivery" | "track" | "videoFileId" | "materialFileId" | "videoDurationSeconds">>).map((course) => ({ ...course, youtubeUrl: "", imageFileId: null, delivery: CourseDelivery.OFFLINE, track: "BASIC" as const, videoFileId: null, materialFileId: null, videoDurationSeconds: 0 }));
   courses.push({
     id: demoUuid(0x510),
     title: "線上示範：穆斯林友善接待",
@@ -945,6 +984,7 @@ export function buildDemoDataset(): DemoDataset {
     requiredAttendanceMinutes: 40,
     status: CourseStatus.PUBLISHED,
     delivery: CourseDelivery.ONLINE,
+    track: "BASIC",
     youtubeUrl: "",
     imageFileId: null,
     videoFileId: null,
@@ -979,11 +1019,11 @@ export function buildDemoDataset(): DemoDataset {
 
   const approvedSpecs: Array<{
     categoryCode: string;
-    formData: Record<string, string | number | boolean | null>;
+    formData: Record<string, string | number | boolean | null | Array<Record<string, string>>>;
     siteLabel: string;
   }> = [
     {
-      categoryCode: "CAT_01",
+      categoryCode: "CAT_01F",
       siteLabel: "友善餐廳正餐示範店",
       formData: {
         applyType: "friendly_restaurant",
@@ -999,7 +1039,7 @@ export function buildDemoDataset(): DemoDataset {
       },
     },
     {
-      categoryCode: "CAT_01",
+      categoryCode: "CAT_01K",
       siteLabel: "Halal廚房示範店",
       formData: {
         applyType: "halal_kitchen",
@@ -1174,6 +1214,8 @@ export function buildDemoDataset(): DemoDataset {
       contactPhoneSnapshot: org.contactPhone,
       contactEmailSnapshot: org.contactEmail,
       organizationAddressSnapshot: org.address,
+      businessRegistrationNameSnapshot: org.businessRegistrationName,
+      businessRegistrationAddressSnapshot: org.businessRegistrationAddress,
       siteName: spec.siteLabel,
       siteAddress: org.address,
       applicationDescription: `已核定待發證示範案件（${category.name}）。`,
@@ -1303,12 +1345,14 @@ export function buildDemoDataset(): DemoDataset {
     updatedAt: isoDaysBefore(1),
   };
 
+  // 示範用公開影片；正式教材／網址待甲方提供後替換（見 OPEN_QUESTIONS）。
+  const demoBasicYoutubeUrl = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
   const basicModules: DemoDataset["basicModules"] = [
     {
       id: demoUuid(0x910),
       title: "基礎課1：穆斯林友善與 Halal 基礎概念（示範）",
       description: "示範設定。說明穆斯林友善場域的基本概念、禁止項目與服務注意事項。可搭配網址與教材檔。正式教材待甲方提供後替換。",
-      youtubeUrl: "",
+      youtubeUrl: demoBasicYoutubeUrl,
       requiredWatchPercent: 80,
       sortOrder: 1,
       isRequired: true,
@@ -1323,7 +1367,7 @@ export function buildDemoDataset(): DemoDataset {
       id: demoUuid(0x911),
       title: "基礎課2：申請與現場複審流程概要（示範）",
       description: "示範設定。說明業者送件附件、初審與現場複審的角色分工。正式流程說明待確認。",
-      youtubeUrl: "",
+      youtubeUrl: demoBasicYoutubeUrl,
       requiredWatchPercent: 80,
       sortOrder: 2,
       isRequired: true,

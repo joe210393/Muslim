@@ -1,6 +1,12 @@
 import {
   ContentSlot,
   CONTRACT_TEMPLATE_CODE,
+  CONTRACT_TEMPLATE_CODE_PRODUCT,
+  CONTRACT_TEMPLATE_CODE_TRAVEL,
+  OFFICIAL_PRODUCT_CONTRACT_BODY,
+  OFFICIAL_PRODUCT_CONTRACT_TITLE,
+  OFFICIAL_TRAVEL_CONTRACT_BODY,
+  OFFICIAL_TRAVEL_CONTRACT_TITLE,
   DEFAULT_CONTRACT_BODY,
   DEFAULT_CONTRACT_TITLE,
   DEFAULT_EDITORIAL,
@@ -31,6 +37,20 @@ export async function ensureContent() {
       update: {},
     });
   }
+  // 舊預設眉題改為正式系統名；僅覆寫未人工改過的舊值
+  await prisma.siteContent.updateMany({
+    where: { eyebrow: { in: ["HALAL 驗證", "HALA 驗證", "穆斯林友善驗證數位系統"] } },
+    data: { eyebrow: "穆斯林友善驗證數位化系統" },
+  });
+  await prisma.siteContent.updateMany({
+    where: {
+      OR: [
+        { body: { contains: "對外名稱暫用 HALAL 驗證" } },
+        { body: { contains: "對外名稱為穆斯林友善驗證數位系統" } },
+      ],
+    },
+    data: { body: "對外名稱為穆斯林友善驗證數位化系統。若甲方有正式機構名稱、標章使用規範或不可使用的用語，請直接替換本段，不要在畫面上另寫一套名稱。" },
+  });
   for (const kind of Object.values(EditorialKind)) {
     const seeds = DEFAULT_EDITORIAL.filter((item) => item.kind === kind);
     if (kind === EditorialKind.CATEGORY_INTRO) {
@@ -93,10 +113,58 @@ export async function ensureContent() {
     || (!template.body.includes("data-contract-parties") && !template.body.includes("<<<PARTIES>>>"))
     || !template.body.includes("checkHalalKitchen")
     || !template.body.includes("contract-parties-grid")
+    || template.body.includes("checkMealService")
+    || !template.body.includes("checkMealBreakfast")
   ) {
     await prisma.contractTemplate.update({
       where: { id: template.id },
       data: { title: DEFAULT_CONTRACT_TITLE, body: DEFAULT_CONTRACT_BODY, version: { increment: 1 } },
+    });
+  }
+  const productTemplate = await prisma.contractTemplate.findFirst({
+    where: { code: CONTRACT_TEMPLATE_CODE_PRODUCT },
+    orderBy: { revision: "desc" },
+  });
+  if (!productTemplate) {
+    await prisma.contractTemplate.create({
+      data: {
+        code: CONTRACT_TEMPLATE_CODE_PRODUCT,
+        revision: 1,
+        title: OFFICIAL_PRODUCT_CONTRACT_TITLE,
+        body: OFFICIAL_PRODUCT_CONTRACT_BODY,
+      },
+    });
+  } else if (!productTemplate.body.includes("productNameZh1") || !productTemplate.body.includes("商標")) {
+    await prisma.contractTemplate.update({
+      where: { id: productTemplate.id },
+      data: {
+        title: OFFICIAL_PRODUCT_CONTRACT_TITLE,
+        body: OFFICIAL_PRODUCT_CONTRACT_BODY,
+        version: { increment: 1 },
+      },
+    });
+  }
+  const travelTemplate = await prisma.contractTemplate.findFirst({
+    where: { code: CONTRACT_TEMPLATE_CODE_TRAVEL },
+    orderBy: { revision: "desc" },
+  });
+  if (!travelTemplate) {
+    await prisma.contractTemplate.create({
+      data: {
+        code: CONTRACT_TEMPLATE_CODE_TRAVEL,
+        revision: 1,
+        title: OFFICIAL_TRAVEL_CONTRACT_TITLE,
+        body: OFFICIAL_TRAVEL_CONTRACT_BODY,
+      },
+    });
+  } else if (!travelTemplate.body.includes("穆斯林旅遊行程產品") || !travelTemplate.body.includes("data-contract-parties")) {
+    await prisma.contractTemplate.update({
+      where: { id: travelTemplate.id },
+      data: {
+        title: OFFICIAL_TRAVEL_CONTRACT_TITLE,
+        body: OFFICIAL_TRAVEL_CONTRACT_BODY,
+        version: { increment: 1 },
+      },
     });
   }
 }

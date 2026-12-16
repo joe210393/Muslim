@@ -94,7 +94,7 @@ function present(row: TemplateRow) {
 
 async function requireTemplateReader(actor: SessionActor) {
   const keys = await enabledFeatureKeys(actor.id, actor.role);
-  if (!keys.includes("applications.decide") && !keys.includes("applications.review")) {
+  if (!keys.includes("applications.decide") && !keys.includes("applications.initial_review") && !keys.includes("applications.site_review") && !keys.includes("applications.review")) {
     throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有權限查看證書範本");
   }
 }

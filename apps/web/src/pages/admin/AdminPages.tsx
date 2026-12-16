@@ -1,4 +1,4 @@
-import { AUDIT_CATEGORIES, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, certificateDefaultUntil, courseDeliveryLabels, courseStatusLabels, formatSiteReviewSchedule, layoutCertificateRowsHtml, matchCertificateTemplates, taipeiDateString, type ApplicationDetail, type ApplicationListItem, type CourseStatus } from "@mf/contracts";
+import { AUDIT_CATEGORIES, TRAINING_CATEGORY_OPTIONS, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, buildQuizInviteEmailCsv, certificateDefaultUntil, courseDeliveryLabels, courseDisplayStatus, courseOccupancyLabel, courseSessionModeLabel, courseStatusLabels, formatSiteReviewSchedule, layoutCertificateRowsHtml, matchCertificateTemplates, parseQuizInviteEmailCsv, planWizardCardById, taipeiDateString, trainingTrackLabels, type ApplicationDetail, type ApplicationListItem, type CourseStatus, type TrainingTrack } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
@@ -6,9 +6,9 @@ import { useServices, useSession } from "../../app/session";
 import { ApplicationReview } from "./ApplicationReview";
 import { OrgLink } from "../../components/OrgLink";
 import { SiteReviewCalendar } from "../../components/SiteReviewCalendar";
-import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Pager, SectionHeader, SelectInput, TextArea, TextInput, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
+import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Modal, Pager, SectionHeader, SelectInput, TextArea, TextInput, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
 import { PermissionsPage, SiteReviewBody } from "./InfoAdminPages";
-import { formatTaipei, labels } from "../../lib/format";
+import { formatTaipei } from "../../lib/format";
 import { invalidateWorkspaceDesk, useWorkspaceBadges } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 import type { NavFromState } from "../../components/shell/Shell";
@@ -32,8 +32,11 @@ function ModBadge({ count, tone }: { count?: number; tone?: "r" | "a" | "g" }) {
 }
 
 function ModTile({ label, to, count, tone }: { label: string; to: string; count?: number; tone?: "r" | "a" | "g" }) {
+  const inProgress = Boolean(count && count > 0 && tone !== "g");
+  const completed = Boolean(count && count > 0 && tone === "g");
+  const stateClass = inProgress ? " is-active" : completed ? " is-done" : "";
   return (
-    <Link to={to} className="mod-tile">
+    <Link to={to} className={`mod-tile${stateClass}`}>
       <span>{label}</span>
       <ModBadge count={count} tone={tone} />
     </Link>
@@ -57,9 +60,13 @@ export function AdminHome() {
   const services = useServices();
   const features = new Set(session.user?.featureKeys ?? []);
   const badges = useWorkspaceBadges("admin");
-  const canReview = features.has("applications.review") || features.has("applications.decide");
+  const canReview = features.has("applications.initial_review") || features.has("applications.site_review") || features.has("applications.review") || features.has("applications.decide");
+  const canInitial = features.has("applications.initial_review") || features.has("applications.review") || features.has("applications.decide");
+  const canSite = features.has("applications.site_review") || features.has("applications.review") || features.has("applications.decide");
   const canDecide = features.has("applications.decide");
-  const canPay = features.has("payments.manage");
+  const canQuote = features.has("payments.quote");
+  const canReconcile = features.has("payments.reconcile");
+  const canManagePay = features.has("payments.manage");
   const canContract = features.has("contracts.issue");
   const canTraining = features.has("training.manage");
   const canUsers = features.has("users.manage");
@@ -74,31 +81,46 @@ export function AdminHome() {
   const badge = (to: string) => badges[to];
   const cases = [
     canReview || canDecide ? { label: "案件總覽", to: "/admin/cases", count: badge("/admin/cases")?.count, tone: badge("/admin/cases")?.tone ?? ("g" as const) } : null,
-    canPay ? { label: "未核案件", to: "/admin/cases?focus=quoted", count: badge("/admin/cases?focus=quoted")?.count } : null,
-    canPay ? { label: "未核付款", to: "/admin/cases?focus=payment-review", count: badge("/admin/cases?focus=payment-review")?.count, tone: "a" as const } : null,
-    canContract ? { label: "未核合約", to: "/admin/cases?focus=unsigned", count: badge("/admin/cases?focus=unsigned")?.count, tone: "a" as const } : null,
-    canReview ? { label: "未核申請", to: "/admin/cases?focus=submitted", count: badge("/admin/cases?focus=submitted")?.count, tone: "a" as const } : null,
+    canQuote ? { label: "未核案件", to: "/admin/cases?focus=quoted", count: badge("/admin/cases?focus=quoted")?.count } : null,
+    canReconcile ? { label: "未核付款", to: "/admin/cases?focus=payment-review", count: badge("/admin/cases?focus=payment-review")?.count, tone: "a" as const } : null,
+    canContract ? { label: "待確認合約", to: "/admin/contracts/issue", count: badge("/admin/contracts/issue")?.count, tone: "a" as const } : null,
+    canInitial ? { label: "未核申請", to: "/admin/cases?focus=submitted", count: badge("/admin/cases?focus=submitted")?.count, tone: "a" as const } : null,
     canReview ? { label: "未核補件", to: "/admin/cases?focus=supplement", count: badge("/admin/cases?focus=supplement")?.count } : null,
-    canReview ? { label: "未核複審", to: "/admin/cases?focus=second-review", count: badge("/admin/cases?focus=second-review")?.count, tone: "a" as const } : null,
+    canSite ? { label: "未核複審", to: "/admin/cases?focus=second-review", count: badge("/admin/cases?focus=second-review")?.count, tone: "a" as const } : null,
+    canContract ? { label: "未核合約", to: "/admin/cases?focus=unsigned", count: badge("/admin/cases?focus=unsigned")?.count, tone: "a" as const } : null,
     canDecide ? { label: "未核證書", to: "/admin/cases?focus=certificate-review", count: badge("/admin/cases?focus=certificate-review")?.count, tone: "g" as const } : null,
     canContract ? { label: "續約提醒", to: "/admin/cases?focus=renewal", count: badge("/admin/cases?focus=renewal")?.count, tone: "r" as const } : null,
-    canContract || canDecide ? { label: "範本管理", to: canContract ? "/admin/contracts/templates" : "/admin/certificates/templates" } : null,
+    canContract || canDecide || canManagePay
+      ? {
+          label: "範本管理",
+          to: canDecide
+            ? "/admin/application-forms"
+            : canContract
+              ? "/admin/contracts/templates"
+              : "/admin/payments/plans",
+        }
+      : null,
+    canDecide ? { label: "申請單管理", to: "/admin/application-forms" } : null,
+    canManagePay ? { label: "方案管理", to: "/admin/payments/plans" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   const learning = canTraining ? [
-    { label: "基礎課", to: "/admin/training/basic" },
-    { label: "課程管理", to: "/admin/courses" },
-    { label: "線下測驗邀請", to: "/admin/training/quiz-mail" },
-    { label: "訓練方案", to: "/admin/training/plans" },
+    { label: "驗證須知", to: "/admin/training/basic" },
+    { label: "課程安排", to: "/admin/courses" },
+    { label: "測驗邀請", to: "/admin/training/quiz-mail" },
+    { label: "專班申請", to: "/admin/training/company", count: badge("/admin/training/company-requests")?.count },
     { label: "資源下載", to: "/admin/training/resources/courses" },
-    { label: "管理", to: "/admin/training/manage", count: badge("/admin/training/company-requests")?.count },
+    { label: "管理", to: "/admin/training/manage" },
   ] : [];
   const manage = [
     canReports ? { label: "營運報表", to: "/admin/reports" } : null,
+    canReports ? { label: "問卷調查", to: "/admin/surveys" } : null,
+    canReports ? { label: "追蹤成效", to: "/admin/tracking" } : null,
+    canUsers ? { label: "會員管理", to: "/admin/organizations" } : null,
     canUsers ? { label: "權限管理", to: "/admin/permissions" } : null,
     canUsers ? { label: "訊息通知", to: "/admin/notifications" } : null,
     canCms ? { label: "一頁式主頁", to: "/admin/studio" } : null,
     canAudit ? { label: "歷程記錄", to: "/admin/audit-logs" } : null,
-    canUsers || canPay ? { label: "全域設定", to: "/admin/settings" } : null,
+    canUsers || canManagePay ? { label: "全域設定", to: "/admin/settings" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   return (
     <div className="space-y-4">
@@ -125,7 +147,7 @@ const caseReviewStatuses = [
   ["INITIAL_REVIEW", "初審中", "承辦正在看文件。還沒到核定。", "/admin/applications/initial-review"],
   ["NEED_SUPPLEMENT", "待補件", "退回業者改指定欄位。改完送回當初要求補件的階段。", "/admin/applications/need-supplement"],
   ["SECOND_REVIEW", "複審中", "初審通過後，指定的複審人員在這裡做現場複審。通過後仍留在案件審查，進入待核定。", "/admin/applications/second-review"],
-  ["FINAL_REVIEW", "待核定", "初審和現場複審都過了，等管理員核定或退件。", "/admin/applications/final-review"],
+  ["FINAL_REVIEW", "待核定", "初審和現場複審都過了，由有「核定與發證」的承辦核定或退件；管理員可支援覆寫。", "/admin/applications/final-review"],
   ["APPROVED", "已核定", "管理員已核定。可依類別／項目發證書。", "/admin/applications/approved"],
   ["REJECTED", "已退件", "管理員已退件，案件結束。", "/admin/applications/rejected"],
 ] as const;
@@ -326,21 +348,30 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
     templateKey: application.templateKey ?? matched[0]?.key ?? "",
   });
   const [message, setMessage] = useState<Notice>(null);
+  const consecutive = application.consecutiveValidity;
   useEffect(() => {
     if (!setting.data || application.certificateNo) return;
     setMonths(String(setting.data.certificateTermMonths));
     setForm((current) => {
       if (current.issuedOnDate) return current;
+      if (consecutive) {
+        return { ...current, issuedOnDate: consecutive.issuedOnDate, validUntilDate: consecutive.validUntilDate };
+      }
       const issued = taipeiDateString();
       return { ...current, issuedOnDate: issued, validUntilDate: certificateDefaultUntil(issued, setting.data.certificateTermMonths) };
     });
-  }, [setting.data, application.certificateNo]);
+  }, [setting.data, application.certificateNo, consecutive]);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (
     <div className="space-y-2">
       <h2 className="text-lg font-semibold">核發證書</h2>
-      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。</p>
+      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發日／到期日可自行選擇；合約到期日與證書到期日一致。</p>
+      {consecutive && !application.certificateNo ? (
+        <p className="text-sm text-[var(--muted)]">
+          續約案建議效期：舊約／舊證到期 {consecutive.previousEndsOn} 的隔日起算（{consecutive.issuedOnDate}～{consecutive.validUntilDate}）。未到起算日會顯示「尚未生效」。仍可手動改日期。
+        </p>
+      ) : null}
       {application.certificateNo ? <p className="text-sm">目前已發證：<strong>{application.certificateNo}</strong>。重新儲存會更新這張證書。</p> : null}
       {matched.length === 0 ? <p className="text-sm text-[var(--danger)]">找不到對應證書範本，請先確認申請項目。</p> : null}
       <Field label="證書範本">
@@ -382,8 +413,10 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
           </Button>
         </div>
       </Field>
-      <Field label="證書編號"><TextInput value={form.certificateNo} onChange={(event) => setForm({ ...form, certificateNo: event.target.value })} /></Field>
-      <Field label="核發日"><TextInput type="date" value={form.issuedOnDate} onChange={(event) => {
+      <Field label="證書編號" required hint="必填。選好日期後仍須填編號才能發證。">
+        <TextInput value={form.certificateNo} onChange={(event) => setForm({ ...form, certificateNo: event.target.value })} placeholder="例如 ICD2026MFTA001" autoComplete="off" />
+      </Field>
+      <Field label="核發日" required><TextInput type="date" value={form.issuedOnDate} onChange={(event) => {
         const issuedOnDate = event.target.value;
         const count = Number(months);
         setForm({
@@ -392,18 +425,45 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
           validUntilDate: !untilTouched && Number.isInteger(count) && count >= 1 ? certificateDefaultUntil(issuedOnDate, count) : form.validUntilDate,
         });
       }} /></Field>
-      <Field label="到期日"><TextInput type="date" value={form.validUntilDate} onChange={(event) => { setUntilTouched(true); setForm({ ...form, validUntilDate: event.target.value }); }} /></Field>
+      <Field label="到期日" required hint="此日＝證書效期，也作為合約／續約提醒的到期日。可手動調整；進入續約提醒窗（預設到期前 60 天）後業者「續約提醒」才會出現此證。">
+        <TextInput type="date" value={form.validUntilDate} onChange={(event) => { setUntilTouched(true); setForm({ ...form, validUntilDate: event.target.value }); }} />
+      </Field>
       <div className="flex flex-wrap gap-2">
         <Button
+          type="button"
           disabled={busy || !form.templateKey}
           onClick={async () => {
+            if (!form.templateKey.trim()) {
+              setMessage(failNotice("請選擇證書範本"));
+              return;
+            }
+            if (!form.certificateNo.trim()) {
+              setMessage(failNotice("請填證書編號"));
+              return;
+            }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(form.issuedOnDate)) {
+              setMessage(failNotice("請選擇核發日"));
+              return;
+            }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(form.validUntilDate)) {
+              setMessage(failNotice("請選擇到期日"));
+              return;
+            }
             setBusy(true);
             setMessage(null);
             try {
-              const saved = await services.saveCertification(application.id, form);
+              const saved = await services.saveCertification(application.id, {
+                certificateNo: form.certificateNo.trim(),
+                issuedOnDate: form.issuedOnDate,
+                validUntilDate: form.validUntilDate,
+                templateKey: form.templateKey.trim() || undefined,
+              });
               await client.invalidateQueries({ queryKey: ["application", application.id] });
+              await client.invalidateQueries({ queryKey: ["certifications"] });
+              await client.invalidateQueries({ queryKey: ["renewals"] });
+              await client.invalidateQueries({ queryKey: ["contracts"] });
               await invalidateWorkspaceDesk(client);
-              setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。`);
+              setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。合約／續約到期日已對齊此證書效期。`);
               setPreviewHtml(saved.bodyHtml ?? null);
             } catch (error) {
               setMessage(failNotice(error instanceof ClientError ? error.message : "登錄失敗"));
@@ -453,187 +513,479 @@ export function CourseListPage() {
   const services = useServices();
   const courses = useQuery({ queryKey: ["courses", "manage"], queryFn: () => services.courses("manage") });
   const rows = courses.data ?? [];
+  const published = rows.filter((course) => course.status === "PUBLISHED").length;
+  const full = rows.filter((course) => course.status === "PUBLISHED" && course.remainingSeats === 0).length;
   return (
-    <div className="space-y-4">
-      <SectionHeader
-        title="梯次列表"
-        hint="點課程名稱編輯內容與時間；報名名單可登錄出席與匯出。"
-        actions={<Link className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline" to="/admin/courses/new">＋ 新增課程</Link>}
-      />
-      {courses.isLoading ? <p>載入中…</p> : null}
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-medium">梯次列表</h2>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            共 {rows.length} 門 · 公開 {published} · 已額滿 {full}
+          </p>
+        </div>
+        <Link className="btn btn-primary rounded-md px-3.5 py-2 text-sm no-underline" to="/admin/courses/new">＋ 新增課程</Link>
+      </div>
+      {courses.isLoading ? <p className="text-sm text-[var(--muted)]">載入課程…</p> : null}
       {!courses.isLoading && rows.length === 0 ? <Empty title="還沒有課程" body="按右上角新增第一個梯次。" /> : null}
       {rows.length > 0 ? (
-        <DataTable columns={["課程", "方式", "開始時間", "名額", "狀態", "操作"]}>
-          {rows.map((course) => (
-            <tr key={course.id} className={tableRowClass}>
-              <td className="p-3 font-medium">{course.title}</td>
-              <td className="p-3">{courseDeliveryLabels[course.delivery].label}</td>
-              <td className="p-3 whitespace-nowrap">{formatTaipei(course.startsAt)}</td>
-              <td className="p-3">{course.confirmedCount}/{course.capacity}</td>
-              <td className="p-3"><Badge tone={courseStatusLabels[course.status].tone}>{courseStatusLabels[course.status].label}</Badge></td>
-              <td className="p-3 whitespace-nowrap">
-                <Link className="text-[var(--link)] underline" to={`/admin/courses/${course.id}/edit`}>編輯</Link>
-                <Link className="ml-3 text-[var(--link)] underline" to={`/admin/courses/${course.id}/enrollments`}>報名名單</Link>
-              </td>
-            </tr>
-          ))}
-        </DataTable>
+        <div className="grid gap-4">
+          {rows.map((course) => {
+            const display = courseDisplayStatus(course);
+            const unlimited = course.capacity <= 0;
+            const seatPct = !unlimited && course.capacity > 0 ? Math.min(100, Math.round((course.confirmedCount / course.capacity) * 100)) : 0;
+            return (
+              <Card key={course.id} className="overflow-hidden p-0">
+                <div className={`grid ${course.imageUrl ? "lg:grid-cols-[200px_1fr]" : ""}`}>
+                  {course.imageUrl ? (
+                    <div className="relative min-h-36 bg-[var(--panel)] lg:min-h-full">
+                      <img src={course.imageUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
+                    </div>
+                  ) : null}
+                  <div className="space-y-4 p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={display.tone}>{display.label}</Badge>
+                          <Badge tone="neutral">{trainingTrackLabels[course.track ?? "BASIC"].label}</Badge>
+                          <Badge tone="neutral">{courseDeliveryLabels[course.delivery].label}</Badge>
+                        </div>
+                        <h3 className="text-xl leading-snug">{course.title}</h3>
+                        {course.description ? (
+                          <p className="line-clamp-2 text-sm leading-6 text-[var(--muted)]">{course.description}</p>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          variant="secondary"
+                          onClick={async () => {
+                            const url = `${window.location.origin}/courses/${course.id}`;
+                            try {
+                              await navigator.clipboard.writeText(url);
+                              window.alert(`已複製報名連結：\n${url}`);
+                            } catch {
+                              window.prompt("複製報名連結", url);
+                            }
+                          }}
+                        >
+                          複製分享連結
+                        </Button>
+                        <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to={`/admin/courses/${course.id}/edit`}>編輯</Link>
+                        <Link className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline" to={`/admin/courses/${course.id}/enrollments`}>報名名單</Link>
+                      </div>
+                    </div>
+                    <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+                      <div>
+                        <dt className="text-[var(--muted)]">上課期間</dt>
+                        <dd className="mt-0.5 font-medium">
+                          {courseSessionModeLabel(course) ?? (
+                            <>
+                              {formatTaipei(course.startsAt)}
+                              <span className="font-normal text-[var(--muted)]"> 至 </span>
+                              {formatTaipei(course.endsAt)}
+                            </>
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--muted)]">地點／方式</dt>
+                        <dd className="mt-0.5 font-medium">{course.delivery === "ONLINE" ? "線上課程" : (course.location || "—")}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--muted)]">認證時數</dt>
+                        <dd className="mt-0.5 font-medium">{Math.round((course.durationMinutes / 60) * 10) / 10} 小時</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--muted)]">報名概況</dt>
+                        <dd className="mt-0.5 font-medium">{courseOccupancyLabel(course)}</dd>
+                        {!unlimited ? (
+                          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--panel)]" aria-hidden>
+                            <div className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300" style={{ width: `${seatPct}%` }} />
+                          </div>
+                        ) : null}
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
       ) : null}
     </div>
   );
+}
+
+type CourseFormState = {
+  title: string;
+  description: string;
+  delivery: "ONLINE" | "OFFLINE";
+  track: TrainingTrack;
+  wizardCardId: string;
+  youtubeUrl: string;
+  location: string;
+  /** 線上：隨到隨學（不綁固定上課時段）。 */
+  selfPaced: boolean;
+  /** true＝須登入才報名；false＝訪客一次報一人。 */
+  requireLoginToEnroll: boolean;
+  startsAt: string;
+  endsAt: string;
+  registrationOpensAt: string;
+  registrationClosesAt: string;
+  /** 線上：是否限制報名名額；false 時 capacity 存 0。 */
+  limitCapacity: boolean;
+  capacity: number;
+  durationMinutes: number;
+  requiredAttendanceMinutes: number;
+  status: CourseStatus;
+};
+
+function courseFormErrorMessage(reason: unknown) {
+  if (!(reason instanceof ClientError)) return reason instanceof Error ? reason.message : "儲存失敗";
+  if (reason.fieldErrors?.length) {
+    return reason.fieldErrors.map((item) => item.message).join("；");
+  }
+  return reason.message;
+}
+
+function localDateTimeToIso(value: string) {
+  const date = new Date(value);
+  if (!value.trim() || Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
 }
 
 export function CourseFormPage() {
   const { courseId } = useParams();
   const services = useServices();
   const navigate = useNavigate();
+  const location = useLocation();
+  const client = useQueryClient();
   const existing = useQuery({ queryKey: ["course", courseId], queryFn: () => services.course(courseId ?? "", "manage"), enabled: Boolean(courseId) });
-  const [error, setError] = useState<string | null>(null);
-  const [pendingVideo, setPendingVideo] = useState<File | null>(null);
+  const [notice, setNotice] = useState<Notice>(() => {
+    const flash = (location.state as { courseSavedNotice?: string } | null)?.courseSavedNotice;
+    return flash ?? null;
+  });
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const flash = (location.state as { courseSavedNotice?: string } | null)?.courseSavedNotice;
+    if (!flash) return;
+    setNotice(flash);
+    navigate(location.pathname, { replace: true, state: {} });
+  }, [location.pathname, location.state, navigate]);
   const course = existing.data;
-  const [form, setForm] = useState<{ title: string; description: string; delivery: "ONLINE" | "OFFLINE"; youtubeUrl: string; location: string; startsAt: string; endsAt: string; registrationOpensAt: string; registrationClosesAt: string; capacity: number; durationMinutes: number; requiredAttendanceMinutes: number; status: CourseStatus }>({ title: "", description: "", delivery: "OFFLINE", youtubeUrl: "", location: "", startsAt: "", endsAt: "", registrationOpensAt: "", registrationClosesAt: "", capacity: 20, durationMinutes: 180, requiredAttendanceMinutes: 120, status: "DRAFT" });
-  const value = course ? { title: course.title, description: course.description, delivery: course.delivery, youtubeUrl: course.youtubeUrl ?? "", location: course.location, startsAt: toLocal(course.startsAt), endsAt: toLocal(course.endsAt), registrationOpensAt: toLocal(course.registrationOpensAt), registrationClosesAt: toLocal(course.registrationClosesAt), capacity: course.capacity, durationMinutes: course.durationMinutes, requiredAttendanceMinutes: course.requiredAttendanceMinutes, status: course.status } : form;
+  const [form, setForm] = useState<CourseFormState>({
+    title: "",
+    description: "",
+    delivery: "OFFLINE",
+    track: "BASIC",
+    wizardCardId: "general",
+    youtubeUrl: "",
+    location: "",
+    selfPaced: true,
+    requireLoginToEnroll: false,
+    startsAt: "",
+    endsAt: "",
+    registrationOpensAt: "",
+    registrationClosesAt: "",
+    limitCapacity: true,
+    capacity: 20,
+    durationMinutes: 180,
+    requiredAttendanceMinutes: 120,
+    status: "DRAFT",
+  });
   useEffect(() => {
     if (!course) return;
-    setForm({ title: course.title, description: course.description, delivery: course.delivery, youtubeUrl: course.youtubeUrl ?? "", location: course.location, startsAt: toLocal(course.startsAt), endsAt: toLocal(course.endsAt), registrationOpensAt: toLocal(course.registrationOpensAt), registrationClosesAt: toLocal(course.registrationClosesAt), capacity: course.capacity, durationMinutes: course.durationMinutes, requiredAttendanceMinutes: course.requiredAttendanceMinutes, status: course.status });
+    const onlineUnlimited = course.delivery === "ONLINE" && course.capacity <= 0;
+    setForm({
+      title: course.title,
+      description: course.description,
+      delivery: course.delivery,
+      track: course.track ?? "BASIC",
+      wizardCardId: course.wizardCardId ?? "general",
+      youtubeUrl: course.youtubeUrl ?? "",
+      location: course.location,
+      selfPaced: course.delivery === "ONLINE" ? Boolean(course.selfPaced) : false,
+      requireLoginToEnroll: Boolean(course.requireLoginToEnroll),
+      startsAt: toLocal(course.startsAt),
+      endsAt: toLocal(course.endsAt),
+      registrationOpensAt: toLocal(course.registrationOpensAt),
+      registrationClosesAt: toLocal(course.registrationClosesAt),
+      limitCapacity: course.delivery === "OFFLINE" ? true : !onlineUnlimited,
+      capacity: onlineUnlimited ? 20 : Math.max(1, course.capacity),
+      durationMinutes: course.durationMinutes,
+      requiredAttendanceMinutes: course.requiredAttendanceMinutes,
+      status: course.status,
+    });
   }, [course]);
-  const delivery = form.delivery || value.delivery;
+  const patchForm = (patch: Partial<CourseFormState>) => setForm((current) => ({ ...current, ...patch }));
+  async function saveCourse() {
+    if (saving) return;
+    const registrationOpensAt = localDateTimeToIso(form.registrationOpensAt);
+    const registrationClosesAt = localDateTimeToIso(form.registrationClosesAt);
+    const selfPaced = form.delivery === "ONLINE" && form.selfPaced;
+    // 隨到隨學：上課起迄沿用報名期間（資料庫欄位仍必填）。
+    const startsAt = selfPaced
+      ? (localDateTimeToIso(form.startsAt) ?? registrationOpensAt)
+      : localDateTimeToIso(form.startsAt);
+    const endsAt = selfPaced
+      ? (localDateTimeToIso(form.endsAt) ?? registrationClosesAt)
+      : localDateTimeToIso(form.endsAt);
+    if (!form.title.trim()) {
+      setNotice(failNotice("請填寫課程名稱"));
+      return;
+    }
+    if (form.delivery === "OFFLINE" && !form.location.trim()) {
+      setNotice(failNotice("線下課程請填寫地點"));
+      return;
+    }
+    if (form.delivery === "ONLINE" && form.status === "PUBLISHED" && !form.youtubeUrl.trim()) {
+      setNotice(failNotice("線上課程公開前請填課程連結（YouTube 或會議連結）"));
+      return;
+    }
+    if (!registrationOpensAt || !registrationClosesAt) {
+      setNotice(failNotice("請填寫報名起迄時間"));
+      return;
+    }
+    if (!selfPaced && (!startsAt || !endsAt)) {
+      setNotice(failNotice("請填寫上課開始與結束時間"));
+      return;
+    }
+    if (!startsAt || !endsAt) {
+      setNotice(failNotice("請填寫報名起迄時間"));
+      return;
+    }
+    if (form.delivery === "ONLINE" && form.limitCapacity && form.capacity < 1) {
+      setNotice(failNotice("若限制人數，名額至少為 1"));
+      return;
+    }
+    const requiredAttendanceMinutes = form.delivery === "ONLINE"
+      ? 0
+      : Math.min(form.requiredAttendanceMinutes, form.durationMinutes);
+    const capacity = form.delivery === "ONLINE" && !form.limitCapacity ? 0 : form.capacity;
+    const payload = {
+      title: form.title,
+      description: form.description,
+      delivery: form.delivery,
+      track: form.track,
+      wizardCardId: form.wizardCardId || "general",
+      youtubeUrl: form.delivery === "ONLINE" ? form.youtubeUrl.trim() : "",
+      location: form.delivery === "ONLINE" ? "" : form.location,
+      selfPaced,
+      requireLoginToEnroll: form.requireLoginToEnroll,
+      startsAt,
+      endsAt,
+      registrationOpensAt,
+      registrationClosesAt,
+      capacity,
+      durationMinutes: form.durationMinutes,
+      requiredAttendanceMinutes,
+      status: form.status,
+      expectedVersion: course?.version,
+    };
+    setSaving(true);
+    setNotice(null);
+    try {
+      const saved = await services.saveCourse(payload, courseId);
+      client.setQueryData(["course", saved.id], saved);
+      await client.invalidateQueries({ queryKey: ["courses"] });
+      const savedNotice = courseId ? "課程已儲存" : "課程已建立並儲存";
+      if (!courseId) {
+        navigate(`/admin/courses/${saved.id}/edit`, { replace: true, state: { courseSavedNotice: savedNotice } });
+      } else {
+        setNotice(savedNotice);
+      }
+    } catch (reason) {
+      setNotice(failNotice(courseFormErrorMessage(reason)));
+    } finally {
+      setSaving(false);
+    }
+  }
   return (
-    <div className="space-y-4">
-      <AdminPageHeader
-        title={courseId ? "編輯課程" : "新增課程"}
-        description="設定上課方式、時間、名額與完課門檻。公開後業者才看得到。"
-        actions={<>
-        <Link className="text-sm text-[var(--link)] underline" to="/admin/courses">回到列表</Link>
-        <Button onClick={async () => {
-          const source = form.title ? form : value;
-          const payload = { ...source, delivery, location: delivery === "ONLINE" ? "" : source.location, startsAt: new Date(source.startsAt).toISOString(), endsAt: new Date(source.endsAt).toISOString(), registrationOpensAt: new Date(source.registrationOpensAt).toISOString(), registrationClosesAt: new Date(source.registrationClosesAt).toISOString(), expectedVersion: course?.version };
-          try {
-            const saved = await services.saveCourse(payload, courseId);
-            if (delivery === "ONLINE" && pendingVideo) {
-              const durationSeconds = await readVideoDuration(pendingVideo);
-              await services.uploadCourseVideo(saved.id, pendingVideo, durationSeconds);
-              setPendingVideo(null);
-            }
-            navigate(`/admin/courses/${saved.id}/edit`);
-          } catch (reason) {
-            setError(reason instanceof ClientError ? reason.message : reason instanceof Error ? reason.message : "儲存失敗");
-          }
-        }}>儲存課程</Button>
-        </>}
-      />
-      <Card className="space-y-3">
-      <Field label="上課方式">
-        <SelectInput value={delivery} onChange={(event) => setForm({ ...value, delivery: event.target.value as "ONLINE" | "OFFLINE", location: event.target.value === "ONLINE" ? "" : value.location })}>
-          <option value="OFFLINE">線下課程</option>
-          <option value="ONLINE">線上課程</option>
-        </SelectInput>
-      </Field>
-      {delivery === "ONLINE" ? (
-        <div className="rounded-lg border border-dashed border-[var(--line)] bg-white p-4">
-          <p className="text-sm">上傳課程影片。請用 MP4 或 WebM。</p>
-          <label className="btn mt-3 inline-block cursor-pointer rounded-md px-3 py-2 text-sm">選擇課程影片
-            <input className="sr-only" type="file" accept="video/mp4,video/webm" onChange={async (event) => {
-              const files = Array.from(event.target.files ?? []);
-              event.target.value = "";
-              const file = files[0];
-              if (!file) return;
-              if (!courseId) {
-                setPendingVideo(file);
-                setError(null);
-                return;
-              }
-              try {
-                const durationSeconds = await readVideoDuration(file);
-                await services.uploadCourseVideo(courseId, file, durationSeconds);
-                await existing.refetch();
-                setPendingVideo(null);
-                setError(null);
-              } catch (reason) {
-                setError(reason instanceof ClientError ? reason.message : reason instanceof Error ? reason.message : "上傳失敗");
-              }
-            }} />
-          </label>
-          {pendingVideo ? <p className="mt-2 text-sm">已選擇 {pendingVideo.name}。按下儲存課程就會上傳。</p> : null}
-          {course?.hasVideo ? <p className="mt-2 text-sm">已上傳影片，長度 {course.videoDurationSeconds} 秒。觀看進度僅供參考；考試與課程報名分開，不在這裡連動。</p> : null}
+    <div className="space-y-5">
+      <header className="overflow-hidden rounded-xl border border-[var(--line)] bg-[linear-gradient(135deg,var(--surface)_0%,var(--panel)_100%)] px-5 py-6 sm:px-7">
+        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div className="space-y-2">
+            <p className="text-xs font-medium tracking-wide text-[var(--muted)]">{form.delivery === "ONLINE" ? "線上課程" : "線下課程"} · {trainingTrackLabels[form.track].label}</p>
+            <h1 className="text-3xl leading-tight">{courseId ? "編輯課程" : "新增課程"}</h1>
+            <p className="max-w-2xl text-sm text-[var(--muted)]">公開後業者才看得到。實體課以學員名單佔位；線上可選擇是否限制報名人數。</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link className="btn rounded-md px-3.5 py-2 text-sm no-underline" to="/admin/courses">回到列表</Link>
+            {courseId ? <Link className="btn rounded-md px-3.5 py-2 text-sm no-underline" to={`/admin/courses/${courseId}/enrollments`}>報名名單</Link> : null}
+            <Button disabled={saving} onClick={() => void saveCourse()}>{saving ? "儲存中…" : "儲存課程"}</Button>
+          </div>
         </div>
-      ) : null}
-      <div className="rounded-lg border border-dashed border-[var(--line)] bg-white p-4">
-        <p className="text-sm">上課資料。這門課自己的教材，業者報名後可在資源下載取得。請用 PDF、JPEG 或 PNG。</p>
-        {courseId ? (
-          <label className="btn mt-3 inline-block cursor-pointer rounded-md px-3 py-2 text-sm">選擇上課資料
-            <input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png" onChange={async (event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (!file) return;
-              try {
-                await services.uploadCourseMaterial(courseId, file);
-                await existing.refetch();
-                setError(null);
-              } catch (reason) {
-                setError(reason instanceof ClientError ? reason.message : "上傳失敗");
-              }
-            }} />
-          </label>
-        ) : <p className="mt-2 text-sm">先儲存課程，再上傳上課資料。</p>}
-        {course?.materialName ? <p className="mt-2 text-sm">目前：{course.materialName}</p> : null}
-      </div>
-      <div className="grid gap-3 md:grid-cols-2">
-      <Field label="名稱"><TextInput value={form.title || value.title} onChange={(event) => setForm({ ...value, title: event.target.value })} /></Field>
-      {delivery === "OFFLINE" ? <Field label="地點"><TextInput value={form.location || value.location} onChange={(event) => setForm({ ...value, location: event.target.value })} /></Field> : null}
-      <Field label="介紹"><TextArea value={course ? value.description : form.description} onChange={(event) => setForm({ ...value, description: event.target.value })} /></Field>
-      <Field label="YouTube 連結" hint="貼上 youtube.com 或 youtu.be 的影片網址。留白表示這一梯次不放影片。"><TextInput value={form.youtubeUrl || value.youtubeUrl} onChange={(event) => setForm({ ...value, youtubeUrl: event.target.value })} placeholder="https://www.youtube.com/watch?v=" /></Field>
-      <Field label="開始"><TextInput type="datetime-local" value={course && !form.startsAt ? value.startsAt : form.startsAt || value.startsAt} onChange={(event) => setForm({ ...value, startsAt: event.target.value })} /></Field>
-      <Field label="結束"><TextInput type="datetime-local" value={form.endsAt || value.endsAt} onChange={(event) => setForm({ ...value, endsAt: event.target.value })} /></Field>
-      <Field label="報名開始"><TextInput type="datetime-local" value={form.registrationOpensAt || value.registrationOpensAt} onChange={(event) => setForm({ ...value, registrationOpensAt: event.target.value })} /></Field>
-      <Field label="報名截止"><TextInput type="datetime-local" value={form.registrationClosesAt || value.registrationClosesAt} onChange={(event) => setForm({ ...value, registrationClosesAt: event.target.value })} /></Field>
-      <Field label="名額"><TextInput type="number" value={form.capacity || value.capacity} onChange={(event) => setForm({ ...value, capacity: Number(event.target.value) })} /></Field>
-      <Field label="認證分鐘" hint="列表上的認證時數由這裡換算成小時。"><TextInput type="number" value={form.durationMinutes || value.durationMinutes} onChange={(event) => setForm({ ...value, durationMinutes: Number(event.target.value) })} /></Field>
-      {delivery === "OFFLINE" ? <Field label="完課分鐘" hint="已有出席紀錄時，初版不允許改門檻。"><TextInput type="number" value={form.requiredAttendanceMinutes || value.requiredAttendanceMinutes} onChange={(event) => setForm({ ...value, requiredAttendanceMinutes: Number(event.target.value) })} /></Field> : null}
-      </div>
-      <Field label="狀態"><SelectInput value={form.status || value.status} onChange={(event) => setForm({ ...value, status: event.target.value as CourseStatus })}>{Object.entries(courseStatusLabels).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</SelectInput></Field>
-      {courseId ? (
-        <div>
-          <label className="btn inline-block cursor-pointer rounded-md px-3 py-2 text-sm">上傳圖片
-            <input className="sr-only" type="file" accept="image/jpeg,image/png" onChange={async (event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (!file || !courseId) return;
-              try {
-                await services.uploadCourseImage(courseId, file);
-                await existing.refetch();
-                setError(null);
-              } catch (reason) {
-                setError(reason instanceof ClientError ? reason.message : "上傳失敗");
-              }
-            }} />
-          </label>
-          {course?.imageUrl ? <img src={course.imageUrl} alt="" className="mt-3 h-48 w-full rounded-md object-cover" /> : <p className="mt-2 text-sm text-[var(--muted)]">還沒有圖片。</p>}
+      </header>
+
+      <NoticeText notice={notice} />
+
+      <Card className="space-y-4">
+        <SectionHeader title="基本設定" hint="課程軌、驗證類別與上課方式。" />
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="課程名稱" required>
+            <TextInput value={form.title} onChange={(event) => patchForm({ title: event.target.value })} />
+          </Field>
+          <Field label="狀態">
+            <SelectInput value={form.status} onChange={(event) => patchForm({ status: event.target.value as CourseStatus })}>
+              {Object.entries(courseStatusLabels).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+            </SelectInput>
+          </Field>
+          <Field label="課程軌">
+            <SelectInput value={form.track} onChange={(event) => patchForm({ track: event.target.value as TrainingTrack })}>
+              <option value="BASIC">{trainingTrackLabels.BASIC.label}</option>
+              <option value="ADVANCED">{trainingTrackLabels.ADVANCED.label}</option>
+            </SelectInput>
+          </Field>
+          <Field label="驗證類別" hint="通識類＝各類別皆適用。">
+            <SelectInput value={form.wizardCardId} onChange={(event) => patchForm({ wizardCardId: event.target.value })}>
+              {TRAINING_CATEGORY_OPTIONS.map((card) => (
+                <option key={card.id} value={card.id}>{card.name}（{card.id}）</option>
+              ))}
+            </SelectInput>
+          </Field>
+          <Field label="上課方式">
+            <SelectInput value={form.delivery} onChange={(event) => {
+              const next = event.target.value as "ONLINE" | "OFFLINE";
+              patchForm({
+                delivery: next,
+                location: next === "ONLINE" ? "" : form.location,
+                selfPaced: next === "ONLINE" ? true : false,
+                limitCapacity: next === "OFFLINE" ? true : false,
+                capacity: next === "ONLINE" ? Math.max(1, form.capacity || 20) : Math.max(1, form.capacity || 20),
+              });
+            }}>
+              <option value="OFFLINE">線下課程</option>
+              <option value="ONLINE">線上課程</option>
+            </SelectInput>
+          </Field>
+          {form.delivery === "OFFLINE" ? (
+            <Field label="地點" required>
+              <TextInput value={form.location} onChange={(event) => patchForm({ location: event.target.value })} />
+            </Field>
+          ) : (
+            <Field label="課程連結" required={form.status === "PUBLISHED"} hint="YouTube 或會議連結；公開前必填。">
+              <TextInput
+                value={form.youtubeUrl}
+                onChange={(event) => patchForm({ youtubeUrl: event.target.value })}
+                placeholder="https://www.youtube.com/watch?v=… 或 https://meet.google.com/…"
+              />
+            </Field>
+          )}
+          {form.delivery === "ONLINE" ? (
+            <Field label="上課時段" hint="隨到隨學＝業者隨時點連結即可；固定時段＝有開始／結束時間。">
+              <SelectInput
+                value={form.selfPaced ? "SELF_PACED" : "SCHEDULED"}
+                onChange={(event) => patchForm({ selfPaced: event.target.value === "SELF_PACED" })}
+              >
+                <option value="SELF_PACED">隨到隨學（點連結即可，不限上課時段）</option>
+                <option value="SCHEDULED">有固定上課時段</option>
+              </SelectInput>
+            </Field>
+          ) : null}
+          <Field label="報名方式" hint="分享頁皆可看課訊。免登入＝訪客一次填一人；需登入＝須業者帳號。">
+            <SelectInput
+              value={form.requireLoginToEnroll ? "LOGIN" : "GUEST"}
+              onChange={(event) => patchForm({ requireLoginToEnroll: event.target.value === "LOGIN" })}
+            >
+              <option value="GUEST">免登入報名（一次一人）</option>
+              <option value="LOGIN">需登入業者帳號才可報名</option>
+            </SelectInput>
+          </Field>
         </div>
-      ) : <p className="text-sm text-[var(--muted)]">先儲存課程，再上傳圖片。</p>}
-      {error ? <ErrorText message={error} /> : null}
+        <Field label="介紹">
+          <TextArea value={form.description} onChange={(event) => patchForm({ description: event.target.value })} />
+        </Field>
       </Card>
+
+      <Card className="space-y-4">
+        <SectionHeader title="時間與名額" hint={form.delivery === "ONLINE" && form.selfPaced ? "隨到隨學只需設定報名期間；上課時間不必填。" : "上課期間、報名期間與學員名額。"} />
+        <div className="grid gap-3 md:grid-cols-2">
+          {form.delivery === "ONLINE" && form.selfPaced ? null : (
+            <>
+              <Field label="上課開始" required><TextInput type="datetime-local" value={form.startsAt} onChange={(event) => patchForm({ startsAt: event.target.value })} /></Field>
+              <Field label="上課結束" required><TextInput type="datetime-local" value={form.endsAt} onChange={(event) => patchForm({ endsAt: event.target.value })} /></Field>
+            </>
+          )}
+          <Field label="報名開始" required><TextInput type="datetime-local" value={form.registrationOpensAt} onChange={(event) => patchForm({ registrationOpensAt: event.target.value })} /></Field>
+          <Field label="報名截止" required><TextInput type="datetime-local" value={form.registrationClosesAt} onChange={(event) => patchForm({ registrationClosesAt: event.target.value })} /></Field>
+          {form.delivery === "ONLINE" ? (
+            <Field label="報名名額" hint="線上預設可不限人數；勾選後才限制報名人數。">
+              <label className="mb-2 flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={form.limitCapacity}
+                  onChange={(event) => patchForm({ limitCapacity: event.target.checked })}
+                />
+                限制報名人數
+              </label>
+              {form.limitCapacity ? (
+                <TextInput type="number" min={1} value={form.capacity} onChange={(event) => patchForm({ capacity: Number(event.target.value) })} />
+              ) : (
+                <p className="text-sm text-[var(--muted)]">不限名額（業者報名不佔名額上限）。</p>
+              )}
+            </Field>
+          ) : (
+            <Field label="名額（學員人數）" hint="以學員名單人數佔位。">
+              <TextInput type="number" min={1} value={form.capacity} onChange={(event) => patchForm({ capacity: Number(event.target.value) })} />
+            </Field>
+          )}
+          <Field label="認證分鐘" hint="列表上的認證時數由此換算。">
+            <TextInput type="number" value={form.durationMinutes} onChange={(event) => patchForm({ durationMinutes: Number(event.target.value) })} />
+          </Field>
+          {form.delivery === "OFFLINE" ? (
+            <Field label="完課分鐘" hint="已有出席紀錄時，初版不允許改門檻。">
+              <TextInput type="number" value={form.requiredAttendanceMinutes} onChange={(event) => patchForm({ requiredAttendanceMinutes: Number(event.target.value) })} />
+            </Field>
+          ) : null}
+        </div>
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="space-y-3">
+          <SectionHeader title="講義" hint="PDF、JPEG 或 PNG。業者報名後可下載。" />
+          {courseId ? (
+            <label className="btn inline-block cursor-pointer rounded-md px-3 py-2 text-sm">選擇講義
+              <input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png" onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                try {
+                  await services.uploadCourseMaterial(courseId, file);
+                  await existing.refetch();
+                  setNotice("講義已上傳");
+                } catch (reason) {
+                  setNotice(failNotice(courseFormErrorMessage(reason)));
+                }
+              }} />
+            </label>
+          ) : <p className="text-sm text-[var(--muted)]">先儲存課程，再上傳講義。</p>}
+          {course?.materialName ? <p className="text-sm">目前：{course.materialName}</p> : null}
+        </Card>
+        <Card className="space-y-3">
+          <SectionHeader title="封面圖片" hint="JPEG 或 PNG。" />
+          {courseId ? (
+            <>
+              <label className="btn inline-block cursor-pointer rounded-md px-3 py-2 text-sm">上傳圖片
+                <input className="sr-only" type="file" accept="image/jpeg,image/png" onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file || !courseId) return;
+                  try {
+                    await services.uploadCourseImage(courseId, file);
+                    await existing.refetch();
+                    setNotice("封面圖片已上傳");
+                  } catch (reason) {
+                    setNotice(failNotice(courseFormErrorMessage(reason)));
+                  }
+                }} />
+              </label>
+              {course?.imageUrl ? <img src={course.imageUrl} alt="" className="h-48 w-full rounded-md object-cover" /> : <p className="text-sm text-[var(--muted)]">還沒有圖片。</p>}
+            </>
+          ) : <p className="text-sm text-[var(--muted)]">先儲存課程，再上傳圖片。</p>}
+        </Card>
+      </div>
     </div>
   );
-}
-
-function readVideoDuration(file: File) {
-  return new Promise<number>((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.onloadedmetadata = () => {
-      const duration = Math.ceil(video.duration);
-      URL.revokeObjectURL(url);
-      if (!Number.isFinite(duration) || duration < 1) reject(new Error("無法讀取影片長度"));
-      else resolve(duration);
-    };
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("無法讀取影片"));
-    };
-    video.src = url;
-  });
 }
 
 function toLocal(iso: string) {
@@ -642,57 +994,273 @@ function toLocal(iso: string) {
   return new Date(date.getTime() - offset * 60000).toISOString().slice(0, 16);
 }
 
+function formatRosterScore(row: { score: number | null; scoreTotal?: number | null }) {
+  if (row.score == null || row.scoreTotal == null) return "—";
+  return `${row.score}/${row.scoreTotal}`;
+}
+
 export function EnrollmentAdminPage() {
   const { courseId = "" } = useParams();
   const services = useServices();
   const client = useQueryClient();
-  const rows = useQuery({ queryKey: ["enrollments", courseId], queryFn: () => services.courseEnrollments(courseId) });
+  const course = useQuery({ queryKey: ["course", courseId, "roster-page"], queryFn: () => services.course(courseId, "manage"), enabled: Boolean(courseId) });
+  const policy = useQuery({ queryKey: ["training-policy"], queryFn: () => services.trainingPolicy() });
+  const enrollments = useQuery({ queryKey: ["course-enrollments", courseId], queryFn: () => services.courseEnrollments(courseId), enabled: Boolean(courseId) });
+  const roster = useQuery({ queryKey: ["course-roster", courseId], queryFn: () => services.courseRosterStats(courseId), enabled: Boolean(courseId) });
+  const enrollmentRows = enrollments.data ?? [];
+  const confirmedEnrollments = enrollmentRows.filter((row) => row.status === "CONFIRMED");
+  const pendingRosterCount = confirmedEnrollments.filter((row) => (row.rosterCount ?? 0) < 1).length;
+  const rosterRows = roster.data ?? [];
+  const vendorCount = new Set(rosterRows.map((row) => row.organizationId).filter(Boolean)).size;
+  const publicCount = rosterRows.filter((row) => row.source === "PUBLIC").length;
+  const [exportOpen, setExportOpen] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<Notice>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const track = course.data?.track ?? "BASIC";
+  const wizardCardId = course.data?.wizardCardId ?? "general";
+  const categoryName = planWizardCardById(wizardCardId)?.name ?? wizardCardId;
+
+  function downloadRosterDataCsv() {
+    const offline = rosterRows[0]?.delivery === "OFFLINE";
+    const header = offline
+      ? "編號,來源,報名廠商,姓名,單位,職稱,課程型式,出席,認可分鐘,分數,電話,E-MAIL"
+      : "編號,來源,報名廠商,姓名,單位,職稱,課程型式,分數,電話,E-MAIL";
+    const csv = [
+      header,
+      ...rosterRows.map((row) => {
+        const sourceLabel = row.source === "PUBLIC" ? "公開報名" : "業者";
+        const cells = offline
+          ? [row.serial, sourceLabel, row.organizationName, row.nameZh, row.organizationUnit, row.jobTitle, "線下", row.attended ? "是" : "否", row.recognizedMinutes, formatRosterScore(row), row.phone, row.email]
+          : [row.serial, sourceLabel, row.organizationName, row.nameZh, row.organizationUnit, row.jobTitle, "線上", formatRosterScore(row), row.phone, row.email];
+        return cells.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",");
+      }),
+    ].join("\n");
+    downloadText("course-roster.csv", `\uFEFF${csv}`);
+  }
+
+  function downloadQuizInviteCsv() {
+    const emails = [...new Set(rosterRows.map((row) => row.email.trim().toLowerCase()).filter(Boolean))];
+    downloadText("quiz-invite-emails.csv", buildQuizInviteEmailCsv(emails));
+  }
+
   return (
     <div className="space-y-4">
       <AdminPageHeader
         title="報名名單"
-        description="線下課程在這裡登錄出席與分鐘數；線上課程顯示觀看秒數（參考）。考試與課程報名分開：請用「線下測驗邀請」或業者「線上測驗」寄信，不要在報名名單寄考。"
+        description="上方是已按報名的業者（含尚未送學員者）；下方是已送出的學員與公開連結報名。線下可勾選出席。可下載資料或測驗邀請用 Email CSV。"
         actions={<>
           <Link className="text-sm text-[var(--link)] underline" to="/admin/courses">回到列表</Link>
-          <Button variant="secondary" onClick={async () => downloadText("enrollments.csv", await services.exportEnrollments(courseId))}>匯出名單</Button>
+          <Button
+            variant="secondary"
+            onClick={async () => {
+              const url = `${window.location.origin}/courses/${courseId}`;
+              try {
+                await navigator.clipboard.writeText(url);
+                window.alert(`已複製報名連結：\n${url}`);
+              } catch {
+                window.prompt("複製報名連結", url);
+              }
+            }}
+          >
+            複製分享連結
+          </Button>
+          <Button variant="secondary" disabled={!rosterRows.length} onClick={() => setExportOpen(true)}>下載 CSV</Button>
+          <label className={`btn inline-flex cursor-pointer items-center rounded-md px-3.5 py-2 text-sm font-medium${uploadBusy ? " opacity-50" : ""}`}>
+            上傳並發測驗邀請
+            <input
+              className="sr-only"
+              type="file"
+              accept=".csv,text/csv,text/plain"
+              disabled={uploadBusy}
+              onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                setUploadBusy(true);
+                setUploadError(null);
+                try {
+                  const text = await file.text();
+                  const parsed = parseQuizInviteEmailCsv(text);
+                  if (parsed.error) {
+                    setUploadError(parsed.error);
+                    return;
+                  }
+                  const drawCount = policy.data?.courseQuizDrawCount ?? 10;
+                  const passCount = policy.data?.courseQuizPassCount ?? Math.max(1, Math.ceil(drawCount * 0.8));
+                  const result = await services.sendQuizMailInvites({
+                    emails: parsed.emails,
+                    drawCount,
+                    passCount,
+                    track,
+                    wizardCardId,
+                  });
+                  setUploadNotice(`已寄出測驗邀請 ${result.sent} 封（${categoryName}／${trainingTrackLabels[track].label}）`);
+                  await client.invalidateQueries({ queryKey: ["course-roster", courseId] });
+                } catch (reason) {
+                  setUploadError(reason instanceof ClientError ? reason.message : "上傳發信失敗");
+                } finally {
+                  setUploadBusy(false);
+                }
+              }}
+            />
+          </label>
         </>}
       />
-      {(rows.data?.length ?? 0) === 0 ? <Empty title="還沒有報名" body="公開課程後，業者可以自行報名。" /> : (
-        <DataTable columns={["報名人", "Email", "完課狀態", "認可時數", "出席／觀看", ""]}>
-          {(rows.data ?? []).map((row) => <AttendanceRow key={row.id} row={row} onSaved={() => client.invalidateQueries({ queryKey: ["enrollments", courseId] })} />)}
+      <NoticeText notice={uploadNotice} />
+      {uploadError ? <ErrorText message={uploadError} /> : null}
+
+      <SectionHeader
+        title="報名業者"
+        hint={`已確認報名 ${confirmedEnrollments.length} 家${pendingRosterCount > 0 ? `，其中 ${pendingRosterCount} 家尚未送學員名單` : ""}。業者按「報名」後就會出現在這裡；學員資料要等對方送出名單才會進下方表格。`}
+      />
+      {enrollments.isLoading ? <p className="text-sm text-[var(--muted)]">載入報名…</p> : null}
+      {!enrollments.isLoading && enrollmentRows.length === 0 ? (
+        <Empty title="還沒有業者報名" body="業者在會員區按「報名此課」後會列在這裡。" />
+      ) : null}
+      {enrollmentRows.length > 0 ? (
+        <DataTable columns={["業者", "帳號", "報名時間", "狀態", "學員名單"]}>
+          {enrollmentRows.map((row) => {
+            const rosterCount = row.rosterCount ?? 0;
+            const pending = row.status === "CONFIRMED" && rosterCount < 1;
+            return (
+              <tr key={row.id} className={tableRowClass}>
+                <td className="p-3 font-medium">{row.organizationName || "—"}</td>
+                <td className="p-3">
+                  <div>{row.userName}</div>
+                  <div className="text-sm text-[var(--muted)]">{row.userEmail}</div>
+                </td>
+                <td className="p-3">{formatTaipei(row.enrolledAt)}</td>
+                <td className="p-3">
+                  <Badge tone={row.status === "CONFIRMED" ? "success" : "neutral"}>
+                    {row.status === "CONFIRMED" ? "已報名" : "已取消"}
+                  </Badge>
+                </td>
+                <td className="p-3">
+                  {pending ? <Badge tone="warning">待送學員</Badge> : row.status === "CONFIRMED" ? `${rosterCount} 人` : "—"}
+                </td>
+              </tr>
+            );
+          })}
         </DataTable>
-      )}
+      ) : null}
+
+      <SectionHeader
+        title="學員資料表"
+        hint={rosterRows[0]?.delivery === "OFFLINE"
+          ? `共 ${rosterRows.length} 人（業者學員 ${rosterRows.length - publicCount}、公開報名 ${publicCount}）、${vendorCount} 家廠商。線下勾選出席後會寫入認可時數；業者學員會寄完課證明／考題（依課程類別 ${categoryName}）。`
+          : `共 ${rosterRows.length} 人（業者學員 ${rosterRows.length - publicCount}、公開報名 ${publicCount}）、${vendorCount} 家廠商。線上完課證明不附考題；測驗請下載邀請 CSV 後上傳發送。`}
+      />
+      {roster.isLoading ? <p>載入學員…</p> : null}
+      {!roster.isLoading && rosterRows.length === 0 ? (
+        <Empty
+          title="還沒有學員資料"
+          body={pendingRosterCount > 0
+            ? `已有 ${pendingRosterCount} 家業者報名，但尚未送出學員名單。也可分享課程連結讓訪客直接報名。`
+            : "業者送出學員名單，或訪客透過分享連結報名後，會出現在這裡。"}
+        />
+      ) : null}
+      {rosterRows.length > 0 ? (
+        <OfflineRosterTable
+          courseId={courseId}
+          rows={rosterRows}
+          onChanged={() => {
+            void client.invalidateQueries({ queryKey: ["course-roster", courseId] });
+            void client.invalidateQueries({ queryKey: ["course-enrollments", courseId] });
+          }}
+        />
+      ) : null}
+      {exportOpen ? (
+        <Modal title="下載 CSV" onClose={() => setExportOpen(false)}>
+          <div className="space-y-3">
+            <p className="text-sm text-[var(--muted)]">請選擇下載用途。測驗邀請格式僅含 Email，可直接再上傳發信。</p>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => { downloadRosterDataCsv(); setExportOpen(false); }}>下載學員資料</Button>
+              <Button variant="secondary" onClick={() => { downloadQuizInviteCsv(); setExportOpen(false); }}>下載測驗邀請格式</Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }
 
-function AttendanceRow({ row, onSaved }: { row: Awaited<ReturnType<ReturnType<typeof useServices>["courseEnrollments"]>>[number]; onSaved: () => void }) {
+function OfflineRosterTable({
+  courseId,
+  rows,
+  onChanged,
+}: {
+  courseId: string;
+  rows: import("@mf/contracts").CourseRosterStatsRow[];
+  onChanged: () => void;
+}) {
   const services = useServices();
-  const [status, setStatus] = useState(row.attendanceStatus);
-  const [minutes, setMinutes] = useState(row.attendedMinutes);
+  const offline = rows[0]?.delivery === "OFFLINE";
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<Notice>(null);
+  const columns = offline
+    ? ["編號", "來源", "報名廠商", "姓名", "單位", "職稱", "課程型式", "勾選出席", "認可時數", "分數", "電話", "E-MAIL"]
+    : ["編號", "來源", "報名廠商", "姓名", "單位", "職稱", "課程型式", "分數", "電話", "E-MAIL"];
   return (
-    <tr className={`${tableRowClass} align-top`}>
-      <td className="p-3 font-medium"><OrgLink name={row.userName} userId={row.userId} /></td>
-      <td className="p-3">{row.userEmail}</td>
-      <td className="p-3"><Badge tone={labels.completion[row.completion].tone}>{labels.completion[row.completion].label}</Badge></td>
-      <td className="p-3 whitespace-nowrap">{row.quizPassed ? `${row.recognizedMinutes} 分鐘` : "—"}</td>
-      <td className="p-3">
-        {row.delivery === "ONLINE" ? <span>已看 {row.watchedSeconds} 秒（參考）</span> : (
-          <div className="flex flex-wrap items-center gap-2">
-            <SelectInput className="w-28" value={status} onChange={(event) => setStatus(event.target.value as typeof status)} aria-label="出席狀態">{Object.entries(labels.attendance).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</SelectInput>
-            <TextInput className="w-24" type="number" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))} aria-label="分鐘數" />
-            <span className="text-[var(--muted)]">分鐘</span>
-          </div>
-        )}
-        <NoticeText notice={message} />
-      </td>
-      <td className="p-3">
-        {row.delivery === "ONLINE" ? null : (
-          <Button variant="secondary" onClick={async () => { try { await services.attendance(row.id, { expectedVersion: row.version, attendanceStatus: status, attendedMinutes: minutes }); setMessage("已登錄出席"); onSaved(); } catch (error) { setMessage(failNotice(error instanceof ClientError ? error.message : "登錄失敗")); } }}>儲存</Button>
-        )}
-      </td>
-    </tr>
+    <div className="space-y-2">
+      <NoticeText notice={message} />
+      <DataTable columns={columns}>
+        {rows.map((row) => (
+          <tr key={`${row.source}-${row.id}`} className={tableRowClass}>
+            <td className="p-3">{row.serial}</td>
+            <td className="p-3">
+              <Badge tone={row.source === "PUBLIC" ? "info" : "neutral"}>
+                {row.source === "PUBLIC" ? "公開報名" : "業者"}
+              </Badge>
+            </td>
+            <td className="p-3">
+              {row.organizationId
+                ? <OrgLink name={row.organizationName} organizationId={row.organizationId} />
+                : row.organizationName}
+            </td>
+            <td className="p-3 font-medium">{row.nameZh}</td>
+            <td className="p-3">{row.organizationUnit || "—"}</td>
+            <td className="p-3">{row.jobTitle || "—"}</td>
+            <td className="p-3">{row.delivery === "ONLINE" ? "線上" : "線下"}</td>
+            {offline ? (
+              <>
+                <td className="p-3">
+                  <label className="inline-flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={row.attended}
+                      disabled={row.attended || busyId === row.id}
+                      onChange={async () => {
+                        if (row.attended) return;
+                        setBusyId(row.id);
+                        try {
+                          await services.markCourseNomineeAttended(courseId, row.id);
+                          setMessage(
+                            row.source === "PUBLIC"
+                              ? `已勾選 ${row.nameZh} 出席（公開報名，已寫入認可時數）`
+                              : `已勾選 ${row.nameZh} 出席，認可時數已寫入並寄信至 ${row.email}`,
+                          );
+                          onChanged();
+                        } catch (reason) {
+                          setMessage(failNotice(reason instanceof ClientError ? reason.message : "勾選出席失敗"));
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                    />
+                    {row.attended ? "已出席" : "出席"}
+                  </label>
+                </td>
+                <td className="p-3 whitespace-nowrap">{row.attended ? `${row.recognizedMinutes} 分鐘` : "—"}</td>
+              </>
+            ) : null}
+            <td className="p-3">{formatRosterScore(row)}</td>
+            <td className="p-3 whitespace-nowrap">{row.phone || "—"}</td>
+            <td className="p-3">{row.email}</td>
+          </tr>
+        ))}
+      </DataTable>
+    </div>
   );
 }
 
@@ -717,7 +1285,7 @@ export function OrganizationsPage() {
         actions={<TextInput className="w-56" placeholder="搜尋名稱或統編" value={q} onChange={(event) => setQ(event.target.value)} aria-label="搜尋業者" />}
       />
       {(rows.data?.length ?? 0) === 0 && !rows.isLoading ? <Empty title="沒有符合的業者" body="換個關鍵字，或確認業者已在前台註冊。" /> : (
-        <DataTable columns={["業者", "統編", "聯絡人", "電話", "信件"]}>
+        <DataTable columns={["業者", "統編", "負責人", "電話", "信件"]}>
           {rows.data?.map((org) => (
             <tr key={org.id} className={tableRowClass}>
               <td className="p-3 font-medium"><OrgLink name={org.organizationName} organizationId={org.id} /></td>

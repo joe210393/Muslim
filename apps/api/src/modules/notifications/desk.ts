@@ -59,7 +59,8 @@ export async function saveMailTemplate(actor: SessionActor, key: string, input: 
       actorId: actor.id,
       action: "MAIL_TEMPLATE_UPDATE",
       entityType: "MailTemplate",
-      entityId: key,
+      // auditLog.entityId 是 UUID；範本 key 為字串，改放 safeChanges。
+      entityId: crypto.randomUUID(),
       requestId: crypto.randomUUID(),
       safeChanges: { key },
     },

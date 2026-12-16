@@ -12,6 +12,7 @@ const INPUT_TYPES: Array<{ value: CategoryField["inputType"]; label: string }> =
   { value: "date", label: "日期" },
   { value: "number", label: "數字" },
   { value: "checkbox", label: "勾選" },
+  { value: "table", label: "表格" },
 ];
 
 function nextFieldKey(fields: { key: string }[]) {
@@ -28,9 +29,25 @@ function nextAttachmentKey(items: { key: string }[]) {
 
 function withInputType(field: CategoryField, inputType: CategoryField["inputType"]): CategoryField {
   if (inputType === "select") {
-    return { ...field, inputType, options: field.options?.length ? field.options : [{ value: "option1", label: "選項一" }] };
+    const { columns: _columns, minRows: _minRows, maxRows: _maxRows, ...rest } = field;
+    return { ...rest, inputType, options: field.options?.length ? field.options : [{ value: "option1", label: "選項一" }] };
   }
-  const { options: _removed, ...rest } = field;
+  if (inputType === "table") {
+    const { options: _options, ...rest } = field;
+    return {
+      ...rest,
+      inputType,
+      columns: field.columns?.length
+        ? field.columns
+        : [
+            { key: "col1", label: "欄位一", inputType: "text", required: true, maxLength: 120 },
+            { key: "col2", label: "欄位二", inputType: "text", required: true, maxLength: 200 },
+          ],
+      minRows: field.minRows ?? 1,
+      maxRows: field.maxRows ?? 40,
+    };
+  }
+  const { options: _removed, columns: _columns, minRows: _minRows, maxRows: _maxRows, ...rest } = field;
   return { ...rest, inputType };
 }
 
@@ -74,8 +91,8 @@ export function CategoryFormsPage() {
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        title="表單欄位"
-        description="每個類別可以自己加欄位、刪欄位、改附件。儲存草稿不會影響已經建立的申請。按正式完成後，之後新建立的申請，以及續約另開的申請，才使用這一版。舊案件維持原本的版本。"
+        title="申請單管理"
+        description="每一張選方案類別卡各有一張申請表（Halal廚房／Halal餐廳／友善餐廳分開）。儲存草稿不會影響已建立的申請；正式完成後，新草稿與續約新案才用這一版。"
         actions={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => void persist("draft")}>儲存草稿</Button>
@@ -84,9 +101,15 @@ export function CategoryFormsPage() {
         }
       />
       <NoticeText notice={notice} />
-      <Field label="申請類別">
-        <SelectInput aria-label="申請類別" value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setNotice(null); }}>
-          {categories.data.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      <Field label="申請表（選方案卡）" hint="名稱與業者選方案卡片一致；內部 CAT 僅供合約／證書對照。">
+        <SelectInput aria-label="申請表（選方案卡）" value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setNotice(null); }}>
+          {categories.data.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+              {item.wizardCardId ? `（${item.wizardCardId}）` : ""}
+              {` · ${item.code}`}
+            </option>
+          ))}
         </SelectInput>
       </Field>
       <p className="text-sm text-[var(--muted)]">
@@ -127,6 +150,12 @@ export function CategoryFormsPage() {
                 ))}
                 <Button variant="secondary" type="button" onClick={() => addOption(index)}>新增選項</Button>
               </div>
+            ) : null}
+            {field.inputType === "table" ? (
+              <p className="mt-3 text-sm text-[var(--muted)]">
+                表格欄：{(field.columns ?? []).map((column) => column.label).join("、") || "尚未設定"}。
+                正式表單欄位請在類別定義原始設定維護；此處暫只顯示結構。
+              </p>
             ) : null}
             <div className="mt-3 flex items-center justify-between gap-3">
               <p className="text-xs text-[var(--muted)]">代碼 {field.key}</p>

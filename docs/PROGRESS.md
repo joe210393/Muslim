@@ -943,9 +943,852 @@ Mock 示範資料改為七類各兩筆已核定、尚未登錄證書的案件（
 3. 五人證書／專案學員／測驗通過後證書與時數另排。
 4. 補 T03 到 T10 的 API 測試；正式 build 掃描展示捷徑。
 
+## 2026-12-02 品牌名稱與首頁 LOGO
+
+- 全站系統名統一為「穆斯林友善驗證數位化系統」（含頁籤 `index.html`、業者／後台頂欄標題、`APP_NAME`）。
+- 內容預設與線上 DB 舊眉題「HALAL 驗證」改為系統名；首頁主視覺維持 `/home/hero.webp`。
+
+## 2026-12-02 Email 測驗抽題／及格
+
+- 寄測驗連結不再鎖死 10／20；改為 1–100，並可指定及格題數。
+- 寄送頁預設帶入一般課門檻（例如 50／40）。已寄出的舊連結仍保留寄送當下快照。
+
+## 2026-12-03 手機選單登入／註冊點不到
+
+- 落地頁頂欄 `z-index` 被壓到 20，低於選單遮罩 35，手機打開選單後「登入／註冊」點不到。已改頂欄 40、遮罩 30，並在選單開啟時暫隱 FAB。
+
+## 2026-12-08 品牌加「化」、待辦灰底、前台拿掉教育訓練
+
+- 全站「穆斯林友善驗證數位系統」改為「穆斯林友善驗證數位化系統」（含 APP_NAME、頁籤、預設內容；啟動時會覆寫 DB 舊眉題）。
+- 工作總覽與側欄：申請驗證項目有待辦數字時加上灰色底，方便辨識。
+- 前台一頁式拿掉「教育訓練」章節與導覽錨點；舊 `/courses` 改導回首頁。
+
+## 2026-12-08 登入改放聯絡我們後面
+
+- 前台「登入／註冊」移出頂欄，改放在綠底章節列「聯絡我們」之後；手機選單同樣跟在聯絡我們後面。
+
+## 2026-12-08 更換品牌 Logo 與頁籤圖示
+
+- 前台／業者／後台頂欄 Logo 改為新 ICD Halal 標誌（`brand-logo.webp`）。
+- 頁籤加上 `/favicon.png` 與 `apple-touch-icon.png`。
+
+## 2026-12-08 業者專區名稱與申請驗證項目
+
+- 「案件查詢」改為「驗證歷程」；「帳戶管理」改為「基本資料」。
+- 申請驗證新增「查核結果」（待核定／已核定／已退件）與「未成立」（作廢付款／退件）。
+
+## 2026-12-08 前台驗證流程對齊示意
+
+- 九步驟與圖示改依介面設計示意；最後一步「核發證書」維持金色強調。前台已拿掉流程圖可抽換備註。
+
+## 2026-12-08 營運管理加入會員管理
+
+- 後台「３．營運管理」側欄與工作總覽補上「會員管理」（`/admin/organizations`，需 `users.manage`）。
+
+## 2026-12-08 範本管理加入方案管理
+
+- 「範本管理」新增「方案管理」：新增／編輯／刪除／隱藏方案，並可發送給指定會員帳號（僅名單可見；未發送＝全體可見）。沿用既有 `/admin/payments/plans` 與 `service_plan_viewers`。
+
+## 2026-12-08 前台配色與類別／流程對齊示意
+
+- 一頁式前台改為示意金／米白／石板灰配色；類別說明驗證內容與驗證流程樣式一併對齊示意。
+
+## 2026-12-08 前台「一模壹樣」改動已恢復
+
+- 已還原上一輪把背景／排版／導覽／教育訓練／頁尾連結整頁對齊示意的改動；維持金／米白配色、類別說明與驗證流程九步。
+
+## 2026-12-08 驗證類別卡片改為申請驗證 APPLY
+
+- 類別說明區拿掉卡片摘要與「了解更多」，改為標章＋中英標題＋「申請驗證 APPLY」。
+
+## 2026-12-08 本站類別說明頁（複製官網內容）
+
+- 新增 `/categories/:key` 八類說明頁；內容與 banner 複製自 icdhalal 對應認證規範頁，不外連。
+- 首頁「申請驗證 APPLY」改連站內說明頁；頁內「開始申請」才進登入。
+
+## 2026-12-08 類別說明頁排版對齊官網
+
+- `/categories/:key` 改採官網 `.ctpage`／金色標題帶／紅點序號白卡清單排版與背景圖，不只複製文字。
+
+## 2026-12-08 類別卡片浮空與 hover
+
+- `#intro` 類別卡改官網浮空陰影；hover 上移、陰影加深、標章微放大、按鈕變深金。
+
+## 2026-12-08 前台字體／字級／顏色對齊官網
+
+- 套用 Noto Sans TC；標題改 `#B08038` 粗體字級；內文 `#333`、英文副標 `#888`；主色／按鈕改 `#DFB23A`／`#B08038`。
+
+## 2026-12-08 部署穩定性與案件證書入口
+
+- Dockerfile 設 `CI=true` 抑制 Prisma Update available 誤標 error；healthcheckTimeout 拉到 300 秒。
+- 業者／管理員案件總覽「證書效期」：已核發可「查看／下載證書」，彈窗預覽 PDF 並下載。
+
+## 2026-12-08 教育訓練：驗證須知／基礎／進階
+
+- 原「基礎課程」改為「驗證須知」：只看影片、不考試；必做影片達標即通過申請門檻。
+- 新增可開合「基礎課程」「進階課程」，各含線上／實體／線上測驗；課程與測驗邀請以 `TrainingTrack` 區分。
+- 看課或實體上課不發證明；僅線上測驗通過後，管理員或業者可按「核發證明／證書」並寄 Email。
+- 測驗名單新增「是否集合」與核發狀態。migration：`20260308120000_training_tracks_and_quiz_cert`。
+- 未完成：正式環境尚未實際寄信驗證；證書目前為 Email 文字通知（非 PDF 附件）。
+
+## 2026-12-09 聯絡專員 QR 可點開 LINE
+
+- 前台「聯絡專員」面板的 QR Code 改為可點連結，導向官方 LINE（`https://lin.ee/nu9d1Pe`）；無手機掃描時也可直接開啟。
+- 本機 mock（`127.0.0.1:5173`）已確認 `a.mf-fab-qr` 的 `href` 正確。
+
+## 2026-12-09 業者隱藏目錄價、管理員填實際報價
+
+- 業者「選方案」不再顯示方案金額；說明文字中的價格行由 API／mock 一併遮罩。已送出（QUOTED）亦不顯示金額。
+- 管理員在「報價與核帳」核准時必填實際報價；覆寫 `PaymentRecord.amount` 後才產生匯款單。目錄價僅作參考預填。
+- 業者在匯款單／已付款才看得到管理員核定的金額。
+- 本機 mock 已測：業者申請「旅館 50 間以上」看不到 16,000；管理員改報 23,000 後匯款單顯示 NT$ 23,000。
+
+## 2026-12-09 方案可複選，各開獨立未核案件
+
+- 業者選方案改為可複選／全選，不設業務數量上限；一次送出 N 個方案就產生 N 筆付款紀錄（管理端「未核案件」），之後分開報價與匯款。
+- 新增 `POST /payments/select-plans`（契約 `selectPlansSchema`）；單筆 `select-plan` 仍可用。
+- 本機 mock 已測：一次勾選 2 個方案後，管理端「未核案件」顯示 2。
+
+## 2026-12-09 本機 Docker／API 測試環境
+
+- 已啟動 `postgres`（54329）與 `mailpit`（8025）；migration 已套用。
+- 本機 `api` + Vite（5173，`VITE_DATA_MODE=api`）已開，可測上傳等真實 API 流程。
+- `pnpm db:seed` 在附件外鍵處失敗；既有示範帳號與方案仍可用。正式站未經用戶指示不部署。
+
+## 2026-12-09 範本管理補上申請單管理
+
+- 側欄「範本管理」子選單加入「申請單管理」（`/admin/application-forms`，既有欄位／附件編輯頁）。
+- 工作總覽「範本管理」預設改連申請單管理；另列申請單管理捷徑。
+
+## 2026-12-09 本機合約上傳 403
+
+- 原因：示範合約已 ISSUED，但業者無 PAID 付款，上傳被付款開通檢查擋住；瀏覽器 `contentscript.js` 警告來自擴充功能，與本站無關。
+- 已改：已發出的合約可直接上傳蓋章 PDF（業者／內部依既有讀取權限）；HTTP 客戶端遇 CSRF 403 會重取 token 再試一次。
+- 本機已為星月廚房補一筆 PAID 開通，教育訓練 API 亦可呼叫。未部署正式站。
+
+## 2026-12-09 本機清空全部申請案件
+
+- 依用戶指示清空本機 Docker DB 全部申請（含附件、送件版本、事件、證書、相關稽核與檔案）；案件編號序號重設。帳號／方案／合約本體未刪。未動正式站。
+
+## 2026-12-09 註冊單位資料擴充與殘留案件清空
+
+- 註冊改必填：單位名稱／地址中英文、單位電話、營業登記名稱／地址，以及公司營業登記、行業許可證檔案；寫入單位資料。
+- 新申請草稿自動帶入單位中英文名稱地址、電話、營業登記欄位，並預填證書英文欄位。
+- 本機已再清空 contracts／payments／notification_jobs 等殘留，管理員後台不應再看到先前測試案件。未部署正式站。
+
+## 2026-12-09 業者視窗公司資訊與類別人員資料
+
+- 後台點業者名稱／編號的視窗補上單位中英文、營業登記、公司規模等公司資訊。
+- 申請驗證選定類別後，需填公司規模、驗證監督主管、驗證業務窗口；廚房／餐廳另填餐廳主管與廚師；旅宿另填客房主管。資料寫入單位 `category_staff`，並帶入申請表單；人員資料頁可依類別檢視與修改。未部署正式站。
+
+## 2026-12-09 業者視窗工商登記／合約／證書
+
+- `organization-profile` 增回傳 `documents`（工商登記／行業許可證等）、`certifications`，合約列加 `hasPdf`。
+- 業者視窗可查看單位文件、點進已發合約頁、開啟驗證證書 PDF。
+- 本機 API 已對「來就補多媒體行銷」驗證：回傳營業登記與行業許可證兩份，檔案可下載；該戶尚無合約／證書。contracts／api／web typecheck 通過。未部署正式站。
+
+## 2026-12-09 本機清來就補案件資料
+
+- 依用戶指示清「來就補多媒體行銷」本機申請／合約／付款與類別人員資料（該戶原本無申請，刪 1 筆 QUOTED 付款）；帳號、單位資料、工商登記檔保留。未動正式站。
+
+## 2026-12-09 選方案時填寫人員資料
+
+- 人員改在「申請已選方案」後依每個方案填寫；寫入 `category_staff`，申請草稿只帶入、不再當首次填寫點。
+- 驗證方案新增 `categoryCode`（對應 CAT_01～07）；官方方案已回填。選方案 API 必帶 `staff`／`staffByPlanId`。
+- 本機已驗證：未帶人員回 400；帶人員成功寫入單位人員。contracts／api／web typecheck 通過。未部署正式站。
+
+## 2026-12-09 未核案件顯示申請資料再核定金額
+
+- 選方案寫入 `PaymentRecord.applicantSnapshot`（單位資料＋該方案人員）；migration `20261209160000_payment_applicant_snapshot`。
+- 管理端「查看申請並報價」視窗先顯示快照，再填實際報價核准；案件總覽「核定」深連到該筆報價。
+- 畫面標籤統一為「員工規模」（欄位仍為 `companyScale`）。
+- 本機 API：`applicant04` 選旅宿方案後 desk 有快照；核准改報 25,000 產生匯款單。來就補既有 QUOTED 已補快照。contracts／api／web typecheck 通過。未部署正式站。
+
+## 2026-12-09 選方案先勾驗證類別；下架印尼／產線方案
+
+- 業者選方案改為先勾驗證類別（餐廳／廚房、旅宿等），再只列出該類方案。
+- 自官方方案種子移除印尼四案與 Halal 食用品／產線七案；新增 `RETIRED_OFFICIAL_SERVICE_PLAN_NAMES`，seed／啟動改停用同名方案、不再重建。
+- 本機已停用上述 11 筆；業者可見驗證方案剩 10。contracts／api／web typecheck 通過。未部署正式站。
+
+## 2026-12-09 選方案／申請勾選合約同款驗證項目
+
+- 選方案改三步：① 勾驗證大類 → ② 選方案 → ③ 勾細項（含／不含早餐、含／不含食用品等）。
+- 細項寫入付款 `applicantSnapshot.verificationChecks`；申請表單同類別亦可勾；核帳發約會帶入業者已勾項目。
+- contracts／api／web typecheck 通過。未部署正式站。
+
+## 2026-12-09 本機清空申請／付款以便重跑
+
+- 依用戶指示清空本機付款、申請、合約、通知信與單位 `category_staff`／員工規模；帳號、方案、工商登記檔保留。未動正式站。
+
+## 2026-12-09 來就補帳號重跑選方案流程
+
+- 本機將 `joe210393@gmail.com` 密碼暫設為 `Demo1234!`（原密碼未知）後走完：旅宿大類 → 旅館 50 間以上 → 含早餐／早餐項目／客房項目 → 人員 → 未核案件 → 管理員核定 NT$ 23,000 → 上傳單據進未核付款。
+- 未部署正式站。
+
+## 2026-12-09 人員資料頁收合類別、移除穆斯林小組
+
+- 業者「人員資料」拿掉穆斯林小組維護區塊（DB／API 欄位仍保留）。
+- 各類別驗證人員改為預設收合，點標題展開編輯。web typecheck 通過。未部署正式站。
+
+## 2026-12-09 申請草稿帶入已付方案類別與驗證勾選
+
+- 建立驗證申請時：類別下拉改依已核帳方案帶入（僅一類時自動選）；草稿 formData 寫入選方案時的 `verificationChecks`，並對應 `applyType`／餐點細項。
+- contracts 單元測試、api／web typecheck 通過。未部署正式站。既有草稿需刪除重開才會帶入。
+
+## 2026-12-09 本機清空全部申請
+
+- 依用戶指示刪除本機全部申請（含來就補草稿 MF-2026-00001）；案件編號序號重設。付款／合約／帳號未動。未部署正式站。
+
+## 2026-12-09 選方案與未付款分頁
+
+- `/portal/payments` 只做選方案；匯款單／上傳單據改到 `/portal/payments/unpaid`。
+- 側欄「未付款」、案件桌「上傳單據」導向新頁；選方案頁有待付款時只顯示導引。web typecheck 通過。未部署正式站。
+
+## 2026-12-09 案件進度總覽試用頁
+
+- 新增 `/portal/case-overview`：依目前主案件進度展開「重要資訊」，列為唯讀＋連回選方案／未付款／簽約／申請／訓練／證書；不改驗證歷程與其他既有流程。
+- 側欄與工作總覽加「進度總覽（試用）」。web typecheck 通過。未部署正式站。
+
+## 2026-12-09 進度總覽支援多案
+
+- 試用頁改為每筆進行中驗證方案／申請各一塊「重要資訊」（兩案顯示兩塊）；第一案預設展開。web typecheck 通過。未部署正式站。
+
+## 2026-12-09 Halal 產品合約與申請 1～7 項
+
+- 新增產品合約範本（`HALAL_PRODUCT_CONTRACT_V1`，依公版合約書）；CAT_02 核帳發約自動選此範本，並可填契約產品中英文品名。
+- 選方案層級：大類「Halal 產品」→ **方案僅「Halal產線／食用品」** → 細項勾「食品／非食品」與「驗證項目 1～7」（各擇一）；不再用多個項數方案或食品／非食品當方案，避免數量選兩次。
+- 舊單項～七項、食品／非食品方案併入或停用。申請草稿帶入類型與項數，商品名稱分開填。
+- 實測：`rules.test.ts` 24 項通過；contracts／web／api typecheck 通過。未部署正式站。
+
+## 2026-12-10 業者隊 20 帳全流程 E2E
+
+- 已執行 `wipe-business-data.ts`（保留 admin／officer），腳本 `apps/api/src/dev/e2e-applicant-team-20.ts` 完成 team20-01～20：註冊→選方案→繳費→簽約→基礎課→送件。
+- 協調檔 `tmp/e2e-two-teams-status.json`；報告 `tmp/e2e-applicant-report.md`。DB：20 PAID、20 SIGNED、20 APPROVED。
+- 卡點：CAT_02 曾缺 `productCount` checkbox 導致定義無法 parse（已補）；基礎課無 YouTube／非必做會自動通過；`updateDraft` 不回 id。
+- 未部署正式站。
+
+## 2026-12-10 兩隊 E2E（20 業者）
+
+- 清空非初始帳號後，業者／管理員兩隊跑完 20 帳：20 PAID、20 SIGNED、20 APPROVED、20 發證。管理員報告：`tmp/e2e-admin-report.md`。
+- 已修：草稿拒收合約勾選鍵；CAT_02 商品欄 `productCount`；初審補件誤套複審 siteChecks；基礎課無必做不可自動通過；示範模組補 YouTube／`isRequired`；舊「產線單～七項」已下架並建立「Halal產線／食用品」。
+- 仍待：補件閉環再測一輪；CAT_05 合約細項勾選待 `OPEN_QUESTIONS`；種子後段示範附件因案件已清可能 FK 失敗（方案／基礎課已先對齊）。未部署正式站。
+
+## 2026-12-10 兩隊 E2E（200 業者）
+
+- 兩隊皆結束：業者完成 171／失敗 29；管理員發約 171、審查 171、發證 159；專班 37 准／9 退；報名 45。
+- 結算：`tmp/e2e-team200-findings-summary.md`；報告 `tmp/e2e-applicant-200-report.md`、`tmp/e2e-admin-200-report.md`。
+- 問題：線上課程須先上傳影片；退件僅管理員；CAT_05 checks 空；第二案 CAT_02 品名驗證；約 29 帳（多為 CAT_02）卡發約至業者逾時。郵件範本 audit UUID 已修。未部署正式站。
+
+## 2026-12-10 旅行社合約公版
+
+- 依《2.穆斯林MFTA友善旅行社合約書_公版0916》新增 `HALAL_TRAVEL_CONTRACT_V1`；`ensureContent` 會建立／覆寫。
+- CAT_05 核帳發約自動選此範本；發約畫面不顯示場域細項勾選（公版項目固定）。未部署正式站。
+
+## 2026-12-10 三隊 E2E（200 業者＋流程檢視）
+
+- 已 wipe 後並行跑業者／管理員／流程檢視隊。業者 200 完成；PAID 200、SIGNED 200、APPROVED 180／REJECTED 20、發證 180。
+- 新增 `apps/api/src/dev/e2e-review-team-200.ts`：逐案核對付款、合約範本、簽約／基礎課順序、類別對應與證書規則。
+- 流程檢視 findings＝0。結算：`tmp/e2e-team200-findings-summary.md`。未部署正式站。
+
+## 2026-12-10 管理員案件總覽篩選
+
+- `/admin/cases` 案件表新增篩選：驗證類別、目前階段、方案；可與關鍵字搜尋併用，並寫入 URL（`category`／`stage`／`plan`）。
+- 一併修正合約列 `pickPayment` 誤用未定義 `contracts` 變數。未部署正式站。
+
+## 2026-12-10 兩隊 E2E（200 業者，重跑）
+
+- 已 `wipe-business-data`（保留 admin／officer）後重跑業者／管理員各 200。業者完成 200／失敗 0；付款 PAID 200、合約 SIGNED 200、案件 APPROVED 180／REJECTED 20、發證 180。
+- 修正：驗證方案金額 0（Halal產線／食用品）不再免費即 PAID，改進報價。管理員隊在仍有審查中案件時不提前結束。
+- 結算：`tmp/e2e-team200-findings-summary.md`。未部署正式站。
+
+## 2026-12-10 新建草稿類別過濾
+
+- 原因：一業者可有多筆已付款（如 E2E 的 CAT_01＋後來選的 CAT_05），「申請驗證」先前列出所有已付款類別，看起來像選旅行社卻還能選餐廳。
+- 修正：建立草稿只列「已付款＋已簽約＋尚未有有效案件」的方案類別；API／mock `createDraft` 同樣擋已佔用方案，並把合約綁到新申請。
+- 本機抽查帳號 84000001（青禾食府）：CAT_01 已有初審中案件，下拉應只剩 CAT_05。未部署正式站。
+
+## 2026-12-10 正式站匯入本機 team200 資料
+
+- 目標站：Railway `https://testhalal.up.railway.app`（舊站資料已由本機 dump 覆蓋）。
+- 匯入結果：users 202、applications 260、organizations 200、payments 270、contracts 200；附件已同步至 Volume `/data`。
+- 已補 seed:boot 一次性 purge 標記，避免重啟清空。本機程式以 `railway up` 部署成功。
+- 業主可用 `admin@example.test`／`team200-001@example.test` 等，密碼同本機示範 `Demo1234!`。未寫入 secret 到文件。
+
+## 2026-12-10 六隊 200（含混沌隊）清庫重跑
+
+- 新增 `e2e-chaos-team-200.ts`：劇本卡測送件後取消、過期 version、退件重建、逾期殘單等。
+- 清庫後六隊並行：業者 **200／0**；PAID 200、APPROVED 180／REJECTED 20、發證 180；續約 60／20、提醒 80；測驗及格 85。
+- 檢視／觀察／管理員／混沌 findings＝0（終輪補等續約落地）。
+- 程式：退件後合約可重綁、deleteDraft 先鬆綁；管理員／檢視／混沌終局條件加嚴。總報告 `tmp/e2e-master-report.md`。未部署。
+
+## 2026-12-10 E2E 總報告整合＋混沌測建議
+
+- 過去各輪報告收斂為 `tmp/e2e-master-report.md`。
+- 建議第六隊「混沌隊」以劇本卡測不按常理操作；送件後取消等規則已列入 `OPEN_QUESTIONS`。未部署正式站。
+
+## 2026-12-10 合約 applicationId 回填
+
+- 配對改為同業者＋同驗證類別（不再跨類 FIFO）。
+- 新增 `persistContractApplicationLinks`：列表／送件／簽約上傳時把仍為 null 的合約寫回申請；`updateMany` 僅碰 null，抗併發。
+- 案件桌前端 `paymentHasActiveApplication` 同步改同類別判斷。未部署正式站。
+
+## 2026-12-10 五隊 E2E（200＋業者視角）
+
+- 已 wipe 後並行跑業者／管理員／流程檢視／劇情／業者視角觀察隊。
+- 新增 `apps/api/src/dev/e2e-observe-team-200.ts`：以業者身分呼叫會員區付款／合約／申請／基礎課 API。
+- 結果：業者 200／0；PAID 200；APPROVED 180／REJECTED 20／發證 180；測驗 83 全過；續約提醒 80、RENEWED 60／NOT_RENEWED 20；檢視／觀察／管理員 findings＝0。
+- 結算：`tmp/e2e-team200-findings-summary.md`。未部署正式站。
+
+## 2026-12-10 三項 E2E 偏差修正
+
+- `createDraft` 綁約失敗改回 409（不可 silent）。
+- 續約 DRAFT 不佔驗證方案 FIFO；管理員可對 `NEED_SUPPLEMENT` 退件結案。
+- 業者／管理員 E2E：第二方案略過「已申請」、舊補件退件結案；劇情隊續約仍等業者 finished。
+- 單元測試：管理員對補件中退件。待下一輪四隊重跑驗證。未部署正式站。
+
+## 2026-12-10 四隊 E2E（200＋劇情／測驗／續約）
+
+- 已 wipe（保留 admin／officer）後並行跑業者／管理員／流程檢視／劇情隊。
+- 新增 `apps/api/src/dev/e2e-story-team-200.ts`：站台劇情、線上測驗作答／發證、續約提醒與續約／未續約。
+- DB：業者 200；完成 175／失敗 25；PAID 204；APPROVED 202／REJECTED 17／發證 202；測驗 278／278／278；續約提醒 200、RENEWED 150／NOT_RENEWED 50。
+- 流程檢視 findings＝46（皆 low：合約未寫 applicationId）。結算：`tmp/e2e-team200-findings-summary.md`。未部署正式站。
+
+## 2026-12-10 業者詳情：補件提示與複審簽名
+
+- 已核定／非 `NEED_SUPPLEMENT` 的案件詳情與編輯頁不再顯示「審查請補這些項目」（舊 `fieldReviews.needsSupplement` 旗標會留作紀錄，但不當待辦）。
+- 業者可讀自己案件的 `siteChecks`；詳情頁新增「複審結果與簽名告知」。後台複審頁文案同步。
+- 本機尚未跑完整 E2E；正式站需另部署才會生效。
+
+## 2026-12-10 驗證歷程退件重複列
+
+- 退件後付款仍算「可再申請」，但付款列誤帶上已退件案號，驗證歷程出現兩列同號都顯示「未成立」，側欄未成立卻只計 1。
+- 付款／合約列改為略過 `REJECTED` 申請；退件只留在申請列。修完後同情境應為 1 筆未成立＋1 筆未申請（案件編號「—」）。正式站需部署。
+
+## 2026-12-10 三組稽核後續修正
+
+- `desk-counts.paymentHasActiveApplication` 改為與 CaseDesk／API 相同的「同類別 FIFO」；CaseDesk 改匯入共用函式。
+- 驗證歷程／側欄計數排除 `TRAINING` 付款；`businessStage` 對 `REJECTED` 優先標「未成立」。
+- Mock：`deleteDraft` 鬆綁合約；`createDraft` 可重綁僅掛在退件案的合約（對齊 API）。
+- Admin `paymentDesk.payments` 改回全部 PAID（本月統計仍用 month）；`recentVoid` 不再截 50；Mock 同步。
+- 狀態總覽補上退件申請卡（與可再申請方案卡並存）。正式站需部署。
+
+## 2026-12-10 案件表一致性測試
+
+- 抽出 `apps/web/src/lib/desk-rows.ts`；CaseDesk 改匯入 `buildDeskRows`。
+- 新增狀態矩陣 vitest：`apps/web/src/lib/desk-consistency.test.ts`（6 項通過）：退件同號、VOID+REJECTED、多類別 FIFO、TRAINING 排除、REJECTED 階段、APPROVED 對齊。
+- 煙測矩陣：`docs/DESK_SMOKE_MATRIX.md`。
+
+## 2026-12-10 Railway 部署
+
+- `railway up -y -c -s web` 成功；站台 `https://testhalal.up.railway.app`。含補件／簽名／案件表 FIFO／側欄一致性等本機修正。
+
+## 2026-12-10 續約效期接續
+
+- 規則：新證／新約起算＝舊約到期隔日；證書到期＝起算往後 N 個月前一天；合約下一期＝起算＋365 日。審查可提早完成；未到起算日顯示「尚未生效」。
+- 共用：`consecutiveValidityFromEnd`、`consecutiveContractTerm`；contracts 領域測試已加案例。
+- 續約申請詳情帶 `consecutiveValidity`；核發證書表單預填（可改）。已續約合約頁顯示接續效期建議。
+- 尚未做三段續約狀態機、未改寫 `signedAt`。見 `OPEN_QUESTIONS`。
+- 已 `wipe-business-data` 後六隊 200 帳重測完成：業者 **200／0**；PAID 200、APPROVED 180／REJECTED 20、發證 180；續約 60／20、草稿 60；測驗 85。
+- 檢視／管理員／混沌 findings＝0；觀察隊曾報 1 筆 `paid-visible`（team200-176），結束後複核為競態誤報。短表：`tmp/e2e-team200-findings-summary.md`。
+
+## 2026-12-10 正式站推送（效期接續＋team200）
+
+- 目標：`https://testhalal.up.railway.app`
+- 本機 dump 還原 Postgres：vendors 200、apps 260、RENEWED 60、certs 180；已帶 seed:boot purge 標記。
+- Volume `/data` 已同步本機 uploads（`UPLOAD_ROOT=/data`）。
+- `railway up -y -c -s web` 部署成功；`/health/ready`、首頁 200。含續約效期接續預填。
+
+## 2026-12-14 會議意見登記
+
+- 來源：115/12/14 資訊工作會議 PDF。
+- 清單：`docs/MEETING_2026-12-14_CHECKLIST.md`（35 項功能＋2 項時程，改完打勾）。
+- **UI-01 已完成**：全站品牌 Logo 換成 ICD 圖（`icd-brand-logo.webp`／favicon／apple）；頂欄 Logo 連公司官網 `https://icdhalal.com/`。
+
+## 2026-12-14 選方案示意對齊（VF-10～12）
+
+- 契約：`packages/contracts/src/domain/plan-selection-wizard.ts`（九卡、細項、身分別、`selectPlanWizardSchema`、對方案名／checks）。
+- API／mock：`POST /payments/select-plan-wizard` → 更新單位＋人員、建立 `QUOTED`；申請端不勾價目表。
+- 前端：`PlanSelectionWizard` 四步（類別＋身分 → 單位＋兩檔 → 人員 → 成功頁）；`plan-wizard.css` 對齊示意主色。
+- 清單 VF-10～12、VF-17 已勾；文案＝團體專案／續約案件／一般案件；團體專案免繳開通見下方。
+
+## 2026-12-14 進度總覽對齊案件表示意
+
+- `PortalCaseOverviewPage` 整頁結構／CSS 對齊廠商 `穆斯林友善驗證歷程.html`：綠 banner、四欄摘要、膠囊狀態、重要資訊列、收合詳情、單位／人員／費用／合約／申請表／查核／教育訓練／證書區塊與按鍵權限。
+- 申請類別顯示具體方案文案（Halal廚房／Halal餐廳分開），不以合併「餐廳／廚房」勾選。
+
+## 2026-12-14 驗證歷程改用進度總覽內容（VF-14）
+
+- `/portal/cases` 無 `focus` 時改渲染 `PortalCaseOverviewPage`（標題「驗證歷程」）；有 `?focus=` 仍進原列表。
+- 側欄／工作總覽拿掉「進度總覽（試用）」；`/portal/case-overview` 導向 `/portal/cases`。
+
+## 2026-12-14 驗證歷程狀態誤判修正
+
+- 根因：付款列用「同類別」硬湊舊申請，剛選方案會顯示「已通過」。
+- 改為只依合約 `applicationId` 關聯；草稿不算已送件；進行中案件排在已通過之前。
+
+## 2026-12-14 合約改為申請通過後與證書同段（VF-21）
+
+- 更正錯誤流程「先簽約才能申請」：核帳後即可建／送申請；合約改在申請通過後與證書一起。
+- API／mock 拿掉建立與送件的已簽約擋關；案件階段先未申請後未簽約；驗證歷程合約區塊移到證書前。
+
+## 2026-12-14 管理員案件總覽 VF-15 實作（先前誤標完成）
+
+- 先前僅對齊業者進度總覽就勾 VF-15，管理員表格仍有方案／付款／合約欄——錯誤，已改正。
+- 管理員案件總覽刪除方案／付款／合約欄與方案篩選；類別不顯示代號；證書效期僅核發後顯示；加合約／證書 PDF 下載；縮減表格寬度。
+- VF-19 依既有「範本全文編輯＋待上傳合約可改」勾選。
+
+## 2026-12-14 後台方案管理對齊選方案
+
+- `ServicePlan` 新增 `wizardCardId`／`sizeMatch`／`wizardConfig`（migration `20261214160000`、`20261214180000`）；廚房／Halal餐廳／友善餐廳分開建價目。
+- 後台「新增／編輯方案」可新增類別、設定細項（座位等）、人員必填區塊；金額僅管理員；已拿掉發送給會員。單位資料由業者帳號自動帶入可改；人員寫入 `category_staff`。
+- 業者送出改 `pickWizardServicePlan`（卡＋細項對方案）；舊名備援仍保留。需套用 migration／seed boot 補 Halal餐廳價目。
+
+## 2026-12-14 身分別：團體專案免繳／續約與一般報價
+
+- 選方案身分＝團體專案／續約案件／一般案件。團體專案送出後付款列直接 `PAID`（金額 0、`paymentMethod=PROJECT`），成功頁導向建立申請。
+- 續約、一般仍進 `QUOTED` 等專員報價再繳費；續約僅到期重辦時勾選。
+
+## 2026-12-14 對齊選方案.html 欄位與新增方案 UI
+
+- 業者精靈欄位對齊示意：團體或專案名稱、單位／人員分步、範例資料鈕、廚房／餐廳主管區塊版面；廚房卡僅 kitchen／rest／frest 加主管廚師。
+- 後台新增／編輯方案改為九卡勾選＋綠框預覽「業者將填寫」細項、單位自動帶入說明、人員區塊清單。
+
+## 2026-12-14 驗證類別／欄位完整 CRUD
+
+- 新表 `plan_wizard_categories`（migration `20261214190000`）：類別名稱／說明／CAT／人員開關＋`fields` JSON。
+- 方案管理分頁：**驗證類別與欄位**（新增／編輯／刪除類別；另開「業者將填寫的資料」可加欄位與選項格子）／**方案價目**（綁定類別）。
+- 業者選方案讀 `wizardCategories`；種子／空表會灌示意九卡。
+
+## 2026-12-14 權限細項／本機切帳／送件自動分派
+
+- 權限管理拔掉「串接」分頁（改全域設定）；新增員工／功能勾選改逐項列＋說明文案；`integrations.edit` 不再出現在員工權限。
+- 業者送件後自動分派給有 `applications.review` 的啟用員工（負載最低優先）；無人則管理員。審查頁不再強制手動指派。
+- 本機切帳列：管理員／承辦／會計／帳號 1–200（mock 即時建立；API 需 `DEMO_MODE`＋`ensure-demo-switch-accounts`）。
+- 腳本：`wipe-applications-keep-accounts.ts` 清空申請／付款／合約等、保留全部帳號。
+
+## 2026-12-14 合約餐點早／午／晚分開勾選
+
+- 選方案餐點（早餐／午餐／晚餐／飲品／點心）寫入個別勾選鍵，不再併成「早/午/晚餐」「飲品/點心」。
+- 確認合約表單與公版合約範本同步拆開；舊快照合併鍵仍可還原。啟動時若範本仍含舊鍵會覆寫為新版。
+
+## 2026-12-14 驗證須知達標／申請閘門／歷程收合
+
+- 驗證須知：片長剛穩定時信任目前播放位置，避免進度卡在開頭；達標補寫 `completedAt`／`passedAt`；側欄數字不再在已達標時假造「1」。
+- 申請頁閘門文案改「驗證須知」，不再寫舊的「基礎課測驗」。
+- 側欄「驗證歷程」改為可展開群組，預設收合，需自行點開。
+
+## 2026-12-14 確認合約內容列表＋帶入選方案
+
+- 確認合約內容改為先列已核帳、尚未確認的廠商；點入後依付款快照帶入類別／方案／勾選／單位資料。
+- `paymentDesk` 允許 `contracts.issue` 讀取（承辦確認合約不必另開報價／核帳權）。
+- 側欄徽章：業者端 `contracts/mine`、`my-payments` 僅申請人呼叫，避免員工開前台時 403。
+
+## 2026-12-14 付款權限拆成報價／核帳／方案設定
+
+- `payments.manage` 改為「方案與收款設定」；新增 `payments.quote`（未核案件報價）、`payments.reconcile`（未核付款核帳）。
+- 承辦預設加 `payments.quote`；示範會計改為 `payments.reconcile`＋報表。既有帳號若已開 `payments.manage`，補鍵時自動開 quote＋reconcile。
+- API／mock：`paymentDesk` 任一即可；`reviewPayment` 依決策分 quote／reconcile；`confirmReconciliation` 需 reconcile；方案／類別／收款設定仍需 manage。
+- 側欄／工作總覽／路由／核帳頁按鈕依三鍵分開顯示。
+
+## 2026-12-14 核帳兩步／確認合約後才申請／核定自動送約
+
+- `ContractStatus.PREPARED`、`PaymentRecord.assignedOfficerId`、`OperationSetting.officerRoundRobinIndex`（migration `20261214210000`）。
+- 會計核帳頁只 `confirmReconciliation`＋分派承辦（1 人全給／≥2 round-robin；無承辦錯誤）；拿掉「核帳並發約」混流。
+- 承辦「確認合約內容」寫入 PREPARED（業者不可見）；`issueContract` 不再夾帶核帳。
+- 申請閘門＝PAID＋PREPARED；`createDraft` 帶入 `venueName`→`siteName` 與分派承辦。
+- 申請決策 `APPROVED` 交易內 PREPARED→ISSUED（`CONTRACT_AUTO_ISSUE`）；無 PREPARED 不擋核定。
+- 案件階段：PAID 無 PREPARED＝「待確認合約」；側欄／總覽拆清未核付款與待確認合約。VF-20／VF-23 已勾（公司印示意／通知信另見 OPEN）。
+
+## 2026-12-14 確認合約帶出全文可微調
+
+- 確認合約內容頁依範本＋黃底欄位即時帶出完整合約，可用 `ContractRichEditor` 微調後直接確認；提交帶 `bodySnapshot`。
+- issue／revise API 與 mock：有 `bodySnapshot` 則寫入本合約快照，否則依範本代換；皆不改範本原檔。
+- 已發出／已確認合約的修改表單同樣可編全文並送 `bodySnapshot`；提供「依欄位重新產生全文」。
+- contracts／web／api typecheck 通過；瀏覽器實點確認尚未做。
+
+## 2026-12-14 驗證須知橫幅／歷程收合／核帳後可申請
+
+- 工作總覽「請先完成驗證須知」改為：已開通且仍有未完成必做影片才顯示；必做都完成即視為可申請（並觸發補寫 passedAt）。
+- 驗證歷程側欄：manualExpand 時不因路徑套 is-open；案件卡預設收合；拿掉說明句。
+- 根因：業者 `myContracts` 不含 PREPARED，未申請永遠出不來。付款列加 `contractPrepared` 旗標；desk／新建申請／驗證歷程「填寫申請」依此判斷。
+- desk-consistency 測試 10 過；typecheck 通過；瀏覽器實點尚未做。
+
+## 2026-12-15 驗證須知永遠過不了（isRequired 全 false）
+
+- 根因：本機兩支影片 `isRequired=false`，`requiredComplete` 要求必做數 > 0，passedAt 永不寫入；建立草稿 403「請先完成驗證須知影片」。
+- 修正：`basicGateModuleIds`——有必做看必做，全都沒勾但有影片則改看全部有影片的；API／mock／徽章／申請閘門對齊。
+- 本機已把現有影片改勾必做；applicant001 再查 status 已 passed。播放結束回報整段時長。請硬重新整理後再按建立草稿。
+
+## 2026-12-15 全部歷程徽章把一案算成兩筆
+
+- 根因：業者看不到 PREPARED 合約，側欄 `counts.all` 把「已核帳付款」與「草稿申請」分開加總；示範業者 1 實際只有 1 案。
+- 付款列加 `linkedApplicationId`；desk／驗證歷程 bundle 依此合併，全部歷程計數改為 1。
+- desk-consistency 11 過；typecheck 通過。
+
+## 2026-12-15 選方案餐點未帶入申請表
+
+- 根因：舊快照 `verificationChecks` 只寫 `checkMealService`，建立草稿用 `contractChecksForCategory` 未展開；`meals: [早餐,午餐,晚餐]` 也沒讀。
+- `formDataFromVerificationChecks` 改先 `contractChecksFromRecord`＋`meals` 陣列；API／mock createDraft、確認合約帶入同步。
+- 示範業者 1 草稿已補勾早／午／晚餐；Halal廚房為選方案類別，屬正確。
+
+## 2026-12-15 稽核 １～４全清（連結／續約／載入／mock 閘門）
+
+- 付款↔申請：`resolveApplicationForPayment` 共用給驗證歷程 bundle 與 desk 佔用（明確連結優先，否則 FIFO）。
+- 續約 DRAFT：列表 DTO 加 `sourceSystem`；FIFO 排除與 API `NOT renewal+DRAFT` 對齊；明確 linked 仍算有案。
+- `basicPassed`：CaseDesk／workspace-badges 載入中維持 `null`，不當 `false`（避免學習／草稿徽章誤跳）。
+- mock `assertCanApply`：PREPARED 必須 `paymentId === pay.id`；門檻模組空陣列時 `requiredComplete=true`（API／mock），不永久卡住。
+- desk-consistency 13 過、rules 27 過；contracts／web／api typecheck 通過。瀏覽器實點尚未做。
+
+## 2026-12-15 註冊／單位資料「負責人姓名」
+
+- 沿用既有 `Organization.contactName`（不另開同義欄位）；字典／畫面標籤改為「負責人」。
+- 註冊契約加必填 `contactName`；API／mock 寫入單位資料（不再用帳號姓名頂替）。
+- 註冊表單補齊：負責人、單位電話、中英文地址、營業登記名稱／地址、帳號姓名；單位資料／申請表／後台業者列同步標籤。
+- 新建申請草稿原本就會帶入負責人、單位電話、營業登記名稱／地址；申請步驟加說明提示。
+- contracts／web／api typecheck、rules 27 過。瀏覽器實點註冊→申請帶入尚未做。
+
+## 2026-12-15 申請內容證書欄未帶入（certificatePhone／ownerName）
+
+- 根因：畫面「單位電話／負責人姓名／營業登記」是類別 formData（`certificatePhone`、`ownerName`、`registeredName`、`registeredAddress`），與快照 `contactName` 不同；`formDataFromOrganization` 以前只帶英文名址。
+- 共用 helper 補齊上述四欄；API／mock 新建草稿使用；編輯草稿時若欄位空會自單位資料補洞。
+- 本機已修示範業者 1 草稿 `MF-2026-00001` formData。rules 28 過；typecheck 通過。請硬重新整理申請頁。
+
+## 2026-12-15 Halal 原物料明細改表格
+
+- 類別欄位新增 `inputType: table`（columns／minRows／maxRows）；`formData` 可存列陣列。
+- CAT_01 早午晚／飲品點心、CAT_03 含早餐原物料明細改表格（餐別、餐點名稱、原物料／調味料、備註）。
+- 申請編輯、預覽、審查顯示支援表格；mock／seed 會升版表單。不做舊字串相容（測試資料可清）。
+- rules 29 過；contracts／web／api typecheck 通過。請硬重新整理；既有草稿需綁新表單版才會看到表格。
+
+## 2026-12-15 附件上傳 409／單位檔案自動帶入
+
+- 根因：單位資料 seed 後草稿標 dirty，儲存升版後本機 `version` 未跟上，再上傳先 PATCH 會 409；附件步驟也未把單位「公司營業登記／行業許可證」掛到申請附件。
+- 前端：儲存後先寫回 version；伺服器較新時同步 version／attachments；409 時重載並提示再試；等單位資料載入再 seed。
+- API／mock：可編輯草稿讀取或新建時，把單位 `BUSINESS_REGISTRATION`→`registration_copy`／`business_registration`、`INDUSTRY_LICENSE`→`operating_license`／`lodging_license`（表單有該鍵才掛，共用 fileId）。
+- contracts／web／api typecheck 通過。請硬重新整理申請頁附件步驟確認已帶入；其餘附件再上傳。
+
+## 2026-12-15 上傳照片 blob ERR_FILE_NOT_FOUND
+
+- 根因：`ImageAdjustDialog`／`AttachmentImages` 在 effect cleanup 立刻 `revokeObjectURL`，Strict Mode 換張或上傳後重抓列表時 `<img>` 仍指向已釋放 blob。
+- 改為延後 revoke、調整中不重抓附件列表（關閉對話框再 invalidate）；選檔先 snapshot 成獨立 File。
+- web typecheck 通過。請硬重新整理後再傳照片。
+
+## 2026-12-15 承辦看不到未核申請
+
+- 根因：送件自動分派後 `assignedToId` 常落在管理員；承辦舊規則只能看「派給自己或未派案」，故佇列空白（管理員仍看得到）。
+- 承辦可列／開所有非草稿；自動分派優先有 `applications.review` 的承辦，沒有才含管理員；承辦可對已送件案「接手並開始初審」。
+- contracts／web／api typecheck 通過。請承辦帳硬重新整理後開未核申請。
+
+## 2026-12-15 管理員身分與派案池分離
+
+- 權限管理列表顯示「管理員／承辦人」；新增可勾「管理員」；編輯可「設為管理員／改為承辦人」。身分不再靠功能鍵自動升降。
+- 自動派案只派有「審查申請」的承辦人；管理員永不進池。無承辦可派則案件維持未派案，管理員可手動分派或覆寫。
+- 升為管理員時開通全部員工功能。rules 29 過；typecheck 通過。
+
+## 2026-12-15 複審人員名單排除管理員／會計
+
+- `staff-options`／初審指定複審：只列啟用中、角色＝承辦、且有 `applications.review` 的帳號；API 存檔同樣驗證。
+- typecheck 通過。請硬重新整理後再開初審通過畫面。
+
+## 2026-12-15 派案權責對齊：管理員覆寫／承辦僅受派
+
+- 規則：管理員不必被派案、隨時可改；除管理員外，只有受派承辦可動（複審階段另含指定複審人員）。拿掉承辦「接手」與全佇列可見。
+- 自動派案仍只派承辦、不派管理員。rules 29 過；typecheck 通過。
+
+## 2026-12-15 初審／複審權限拆分與自動分派
+
+- 新權限：`applications.initial_review`（初審）、`applications.site_review`（複審）；舊 `applications.review` 隱藏並啟動時補齊兩項。
+- 送件自動派給有「初審」的承辦；初審通過自動派給有「複審」的承辦（可改選）；管理員不進池、可覆寫任何案。
+- 選單／API 閘門依初審／複審分開。typecheck 通過；請到權限管理分別勾選。
+
+## 2026-12-15 本機切帳：初審承辦／複審承辦／切換業者
+
+- 切帳列為「管理員」「初審承辦」「複審承辦」「會計」「切換業者」（業者 1–200）。（曾誤拿掉會計按鈕，已加回。）
+- 示範帳：`admin@example.test`、`officer.initial@example.test`（僅初審）、`officer.site@example.test`（僅複審）。API 模式請跑 `ensure-demo-switch-accounts`。
+
+## 2026-12-15 初審通過改自動分派複審
+
+- 初審通過畫面拿掉「複審人員」下拉；只填複審日期／時段，系統依「複審」權限自動分派負載較低者。
+- 既有帳號補新功能鍵時，已有權限列者不再套承辦預設（避免會計誤開初審／複審）。
+- 示範專職：林＝初審、陳＝複審、會計＝核帳；啟動時校正。請硬重新整理後再開初審通過畫面。
+
+## 2026-12-15 DEMO 切帳自動補齊初審／複審帳
+
+- 原因：DB 只有舊的林／陳，沒有 `officer.initial`／`officer.site`，切「複審承辦」登入回帳密錯誤。
+- DEMO_MODE 下登入示範密碼時會自動建立／重設切帳員工；API 啟動也會補齊。密碼仍為 `Demo1234!`。
+
+## 2026-12-15 切帳對齊示範派案：林／陳
+
+- 「初審承辦」改切 `officer.lin@example.test`（林示範），「複審承辦」改切 `officer.chen@example.test`（陳示範），與自動派案／示範案件同一人，才看得到已分派的案。
+
+## 2026-12-15 複審退回補件後業者驗證歷程顯示
+
+- 後端已正確寫 `NEED_SUPPLEMENT`（例：MF-2026-00001）；問題在業者「驗證歷程」把補件仍顯示成已送件／現場查核無變化。
+- 列表補 `resumeStatus`、業者可見複審預約時間；歷程狀態改標「未補件」，申請表／現場查核顯示需補件與前往補件。
+
+## 2026-12-15 複審補件送回後突顯重看項目
+
+- 現場複審頁：業者補件送回後，頂部列出需重看附件（含補件說明），項目排最前並標「本次補件重看」。
+- 重新標通過後清掉該項 `needsSupplement`，清單會收斂。請複審帳打開已補件送回的案件確認。
+
+## 2026-12-15 複審通過只驗可見附件
+
+- 原因：PASS_SECOND 對條件隱藏項（如飲品／點心菜單）也要求通過＋簽名，畫面卻不顯示，導致可見項都簽了仍被擋。
+- API／mock 改與畫面一致，只驗 `attachmentIsVisible` 的送件附件。`MF-2026-00001` 可再試複審通過。
+
+## 2026-12-15 核定／發證改由承辦執行
+
+- 流程：有「核定與發證」的承辦做核定／退件／核發；管理員只做支援覆寫，不再是流程必要角色。
+- 示範複審承辦（陳／officer.site）加開 `applications.decide`。請切複審承辦硬重新整理後再試核定／核發。
+
+## 2026-12-15 續約旅程對齊示意（VF-26／VF-27）
+
+- 業者：`/portal/renewals` 決策（要／暫緩／不要）→ 成效問卷（可草稿）→ 選方案 `?renewalCaseId=` 鎖定續約、帶入上期、差異面板、單位／人員確認。
+- 契約／DB：`RenewalCase`＋migration `20261215120000_renewal_cases`；付款快照加 `renewalDiscountEligible`／異動摘要。
+- 後台：未核案件報價可看問卷、無異動可套「續約折扣基準」（目前＝目錄價）；折扣％與是否免現場複審見 OPEN_QUESTIONS。
+- 提醒：暫不決定寫 60／30／14／7 下次提醒日；不續約停催（mock 掃描會略過 DECLINED）。
+- 未驗證：本機尚未跑 `pnpm db:migrate`／瀏覽器全流程。（OPS-35 追蹤成效頁已補，見同日「追蹤成效與數據下載」。）
+
+## 2026-12-15 選方案人員步驟改帶既有資料
+
+- 拿掉「填入範例資料」；改「帶入既有人員資料」，來源為組織 `categoryStaff`（續約另併上期 `priorDetails.staff`）。
+- 選類別／進入單位與人員步驟時自動帶入；續約與一般申請相同。請硬重新整理後再走選方案。
+
+## 2026-12-15 續約可再選同一方案
+
+- 原因：進行中含 `PAID`，上期已付款方案被擋「已經申請過」。
+- API／mock 的選方案精靈：身分為續約時略過重複申請檢查；同一續約案仍不可重複送出。
+
+## 2026-12-15 續約折扣％進全域設定
+
+- `OperationSetting.renewalDiscountPercent`（0–100，預設 0）＋ migration `20261215130000_renewal_discount_percent`。
+- 管理員「全域設定」可改；報價「套用續約折扣」依％算折後目錄價。需 `payments.manage`。
+
+## 2026-12-15 本機切帳加回會計
+
+- 切帳列固定：管理員／初審承辦／複審承辦／會計／業者 1–200；勿再拿掉會計。
+
+## 2026-12-15 DEMO 切帳略過登入 429
+
+- 正式環境仍限 15 分鐘 10 次；`DEMO_MODE` 切帳登入不套用，並清掉既有 login 計數。請重啟 API 後再切。
+
+## 2026-12-15 確認合約：誰做／為何消失
+
+- **業務**：會計只核帳（`payments.reconcile`）；**承辦**用 `contracts.issue` 做「確認合約內容」（PREPARED）。管理員也可。
+- **根因**：示範林／陳切帳規格漏了 `contracts.issue`，每次 DEMO 登入又覆寫權限，手動開通會被蓋掉；核帳 round-robin 還可能分到純會計。
+- **修正**：林／陳（及 initial／site）固定含 `contracts.issue`；分派只挑有確認合約或初審的承辦。示範業者 1 續約付款已 PAID、尚無 PREPARED，承辦／管理員進「確認合約內容」應看得到。
+
+## 2026-12-15 已開始續約不再掛「續約提醒」
+
+- 根因：總覽／側欄只依證書效期窗計數，已選「要續約」仍紅點。
+- 改依 `RenewalCase`：`contractNeedsRenewalReminder`（效期窗＋尚未開始／結束旅程）。業者／管理員／初審／複審同一套；案件表 focus、合約可續約分頁、徽章共用。`GET /admin/renewals` 供後台讀取。
+
+## 2026-12-15 問卷後台（營運）
+
+- 接回 Undo 殘檔：`SurveysAdminPages`、API `surveys`、contracts／mocks。
+- DB：`survey_questions`／`survey_definitions`／`renewal_survey_responses`＋migration `20261215140000_renewal_survey_ops`；種子題組＝VF-27。
+- 後台側欄「問卷調查」（`reports.export`）：問題管理／問卷管理／數據下載（預覽＋CSV）；追蹤成效獨立於營運管理。
+- 業者送出成效問卷時 upsert 答卷快照；既有 SUBMITTED 可 backfill。
+- 業者頁表單仍為契約硬編；定義變更尚未驅動動態表單。請 `pnpm db:migrate` 後硬重新整理。
+
+## 2026-12-15 確認合約：403 與日期規則
+
+- 初審進確認合約內容打 `GET /admin/organizations`（需 users.manage）→ 403；改只吃付款快照，不再查會員列表。
+- 確認內容階段「發出日期」留空；`PASS_SECOND` 隔日寫入起算日並回填合約 HTML。
+- 合約到期日仍跟證書效期（核發證書可選日期）。TipTap StarterKit 關閉內建 underline，去掉重複擴充警告。
+
+## 2026-12-15 工作總覽補問卷調查
+
+- 側欄已有「問卷調查」，管理員工作總覽「３．營運管理」漏列；已加（`reports.export`，連 `/admin/surveys`）。
+
+## 2026-12-15 業者驗證歷程誤打後台證書 API
+
+- `/portal/cases` 驗證歷程呼叫 `trainingCertificates()`→`GET /admin/training/certificates`（需 training.manage）→業者 403。
+- 改 `myTrainingCertificates`→`GET /training/certificates`（本單位）；mock 同步。請硬重新整理。
+
+## 2026-12-15 新增申請列表改分頁拉全量
+
+- 業者「申請驗證」曾一次要 `pageSize=100`（契約單頁最多 50）→ 400。
+- 改 `loadAllApplications` 每頁 50 拉完；單頁上限維持 50。超過 50／100 筆也不會漏判「是否已建案」。請硬重新整理。
+
+## 2026-12-15 後台案件總覽表格不超出螢幕
+
+- VF-15 欄位（刪方案／付款／合約、類別無代號、效期僅核發後、檔案下載）先前已齊。
+- 修正後台案件表仍因固定 rem 欄寬橫向溢出：改 `case-desk-table--admin` 百分比欄寬＋斷行，寬度對齊可視區。
+
+## 2026-12-15 Halal廚房顯示成友善餐廳
+
+- 資料沒錯：選 Halal廚房時快照／`applyType=halal_kitchen` 正確；官方類別 CAT_01 名稱是「穆斯林友善餐廳」，畫面拿官方名顯示才像被改成友善餐廳。
+- 新增 `verificationSubtypeLabel`；申請驗證下拉、申請預覽、案件表改依選方案卡／申請項目顯示 Halal廚房／Halal餐廳／友善餐廳。
+
+## 2026-12-15 切帳誤打業者 API（404／403）
+
+- 根因：本機切到管理員／承辦時若還停在 `/portal`，Shell／徽章仍打 `organizations/me`、`payments`、`contracts/mine` → 404／403。
+- 修復：業者專用查詢加 `role === APPLICANT`；切帳先 cancel／清相關 cache；Guard 身分不符改導回該角色工作區。
+
+## 2026-12-15 旅宿選方案缺客房主管欄位
+
+- 驗證要客房主管，但 hotel 卡 `requireLodgingStaff` 種子誤為 false，畫面不出欄位。
+- 已改種子／備援（hotel／CAT_03）、本機 DB 已翻 true；人員步驟會顯示「客房主管資料」。
+
+## 2026-12-15 合約立約民國日空白＋清空申請流程資料
+
+- 複審通過會寫「發出日期＝通過隔日」，但立約頁「中華民國　年　月　日」常因確認時用全形空白蓋掉槽位而沒再填。`refillContractBodyFields` 改一併寫入民國年月日；無發出日時保留黃底槽。
+- 已清本機申請／合約／付款／續約（案件編號序重設）；帳號與單位保留（管理員／林／陳／會計＋業者）。
+
+## 2026-12-15 示範員工只留管理員／林／陳／會計
+
+- 「未核複審不見」：複審案件綁 `siteReviewerId`；曾誤建 `officer.site`／`officer.initial`，案件派給 site 帳，用「複審承辦＝陳」登入就看不到。
+- 已刪除 `officer.initial`／`officer.site`，該案改派陳；切帳／ensure 不再重建這兩帳。保留：管理員、林（初審）、陳（複審）、會計。
+
+## 2026-12-15 選方案對齊：申請表＝類別卡
+
+- 申請表一卡一列：`CAT_01K` Halal廚房、`CAT_01R` Halal餐廳、`CAT_01F` 友善餐廳（另 CAT_02～07）；`ApplicationCategory.wizardCardId` 對選方案卡。
+- migration `20261215160000_application_category_wizard_cards`；種子／mock 補卡並把舊 CAT_01 案依 applyType／checks 遷到三卡。
+- 建立草稿、eligible 類別、付款佔用改以 `wizardCardId`／`resolveApplicationCategoryCode` 對卡；人員資料仍可讀基礎 CAT_01。
+- 方案管理「卡下價目」依卡分組；申請單管理下拉顯示卡名（含廚房／餐廳）。合約／證書仍用 `baseVerificationCategoryCode`。
+
+## 2026-12-15 複審「未通過」簽名後變回通過
+
+- 原因：簽名視窗先關再開刷新時，平板 touch 殘留 click 易誤觸底下「通過」；另 `parseSiteChecks` 整包失敗會清空結果。
+- 已修：存檔後先刷新再關視窗＋短冷卻；簽名輸出縮小；讀取逐筆容錯；寫入保留其他項原始 JSON。
+
+## 2026-12-15 複審誤顯示「業者已補件送回」
+
+- 原因：剛標「沒通過」也被算進 focusKeys，橫幅文案卻寫成業者已補件送回；初審留下的 needsSupplement 也可能帶進複審。
+- 已修：橫幅只看 fieldReviews.needsSupplement；初審通過時清掉補件旗標。
+
+## 2026-12-15 未核證書選到期日後報錯
+
+- `String must contain at least 1 character(s)`：發證未填證書編號就送出，Zod 英文訊息。
+- `/admin/users` 403：核定頁改派誤打需 users.manage 的 API；改用 staff-options。
+- 已修：前端必填檢查＋中文錯誤；旅宿／廚房卡缺 applyType 時仍能對到證書範本。
+
+## 2026-12-15 續約報價核准顯示折扣區塊
+
+- 未核案件「報價核准」對續約案顯示「續約折扣」：目錄價、全域折扣％、折後參考價；無異動預填折後價並可一鍵套用。
+- ％仍只在「設定 → 續約折扣」調整，核准畫面不另存％。
+
+## 2026-12-15 未付款可手動展延繳費期限
+
+- `POST /admin/payments/extend-due`：未付款單可改 `dueAt`（台北日截止 23:59:59）；不可早於今天。
+- 後台「報價與核帳 → 未付款」有「展延期限」；需核帳／報價／方案設定權限之一。
+
+## 2026-12-15 查核結果／核發證書分開
+
+- 「查核結果」＝複審完且尚未發證；「核發證書」＝已有證號可下載；兩清單互不重疊。
+- 「未申請」含已付款尚無申請案（含等承辦確認合約），避免付完款在查核／證書裡找不到。
+  
+## 2026-12-15 歷程證書預覽＋教育訓練類別／五人上限
+
+- 全部歷程「證書資訊」預覽／下載改開電子證書 PDF（不再進申請審查）。
+- 業者教育訓練選單：驗證須知／基礎課程／進階課程／線上測驗（基礎＋進階）分開。
+- 課程與測驗加九大類別（`wizardCardId`）；線上完課可提最多 5 人完課證明；業者測驗每類最多邀請 5 人，通過自動寄證明／證書。
+- Migration：`20261215210000_training_category_roster`。請 `pnpm db:migrate` 後硬重新整理。
+- 未驗證：瀏覽器實點完課名單／測驗自動發證；題庫依類別大量建題尚未做。
+
+## 2026-12-15 追蹤成效與數據下載
+
+- 「數據查看」改名「數據下載」（側欄／頁首）；CSV 預覽＋匯出保留。
+- 營運管理獨立「追蹤成效」`/admin/tracking`（舊 `/admin/surveys/tracking` 會轉址）：數據盤一次攤開所有啟用題目；頂部 KPI＋年度篩選；每格可自選圓餅／長條／表格與份數／人數／加總／金額／平均；30 秒刷新。
+- 未驗證：瀏覽器實點；金額為估算僅供參考。
+
+## 2026-12-16 寄信失敗修復
+
+- 根因：`packages/db/.env` 的 `MAIL_DRIVER=console`／空 SMTP 先寫入後，根目錄 `.env` 蓋不掉 → 證明信 `SMTP_PASSWORD_MISSING`。
+- 修正：`getEnv` 以 `override: true` 載入根 `.env`；已核發但寄信失敗可再按一次重寄。失敗的 `david.chou@…` 證明信已重送成功（SENT）。
+
+## 2026-12-15 報名名單改以學員＋報名廠商
+
+- 管理端「報名名單」拿掉業者報名表；學員資料表前方加「報名廠商」欄（契約加 `organizationId`／`organizationName`）。
+
+## 2026-12-15 學員分數 答對/抽題 與證明 PDF
+
+- 學員資料表分數改顯示 `答對/抽題`（如 `5/5`），契約加 `scoreTotal`。
+- 完課證明與測驗證書／證明信改附簡易 PDF；`deliverNotification` 支援附件。
+
+## 2026-12-15 課程名額改以學員人數佔位
+
+- `confirmedCount`／剩餘名額改算「有效報名底下的學員人數」，不再算業者報名筆數。
+- 送出學員名單時檢查總人數不超 `capacity`；取消報名會清掉未發證名單以釋出名額。
+- contracts／web typecheck 通過；`canOccupyNomineeSeats` 單元測試通過。API 既有 `src/dev` typecheck 雜訊與此無關。未驗證：瀏覽器實點送 20 人後顯示 20/20。
+
+## 2026-12-15 線下學員勾選出席
+
+- 線下「學員資料表」可勾選出席：寫入認可時數（＝課程 `durationMinutes`），並寄完課證明＋考題到學員 Email；已勾不可取消。
+- Migration：`20261215240000_course_nominee_attendance`（本機已套用）。contracts／web typecheck 通過。未驗證：瀏覽器實點勾選與實際寄信。
+
+## 2026-12-15 報名學員必填與學員資料表
+
+- 學員欄位：姓名／單位／職稱／電話／E-MAIL（CSV 同欄序）。點「報名」後立刻填名單並「送出學員名單」才算完成；未送顯示「已報名・待送學員」。
+- 管理端課程「報名名單」頁新增「學員資料表」：編號、姓名、單位、職稱、課程型式、分數、電話、E-MAIL；可匯出 CSV。分數取課後測驗答對題數。
+- Migration：`20261215230000_course_roster_profile_fields`（本機已套用）。contracts／web typecheck 通過。未驗證：瀏覽器實點整段報名。
+
+## 2026-12-15 儲存課程「資料尚未通過驗證」
+
+- 原因：課程表單用 `setForm({ ...value })` 常把剛改的欄位蓋掉；失敗時只顯示泛用「資料尚未通過驗證」，看不到真正欄位錯誤（常見：線下沒地點、線上公開沒連結、時間未填）。
+- 已修：表單改功能式更新；儲存前本地檢查；API／畫面改顯示具體錯誤訊息。
+
+## 2026-12-15 課程講義／線上改填連結
+
+- 線上／線下開班皆可上傳「講義」（原上課資料；PDF／JPEG／PNG）。
+- 線上課程不再上傳 MP4／WebM；改填「課程連結」（YouTube 或會議連結）。公開前必填。欄位仍用 `youtube_url`，加長至 1000。
+- Migration：`20261215220000_course_session_url_length`。請 `pnpm db:migrate`。
+- 業者報名後可見課程連結；講義仍走資源下載。舊已上傳影片檔保留相容。
+
+## 2026-12-15 行業許可證未帶入附件二
+
+- 原因：單位 `INDUSTRY_LICENSE` 只對到 `operating_license`／`lodging_license`；商店／旅行社／環境／體驗附件二鍵是 `trade_license`，故附件一（營業登記）有帶、附件二沒帶。
+- 已修：API／mock 對照表加上 `trade_license`。開啟可編輯草稿／補件時會自動補掛。食用品「附件二：工廠登記證」仍不自動帶（與行業許可證不同文件）。
+- 請硬重新整理申請附件步驟確認；舊草稿再開一次即可帶入。
+
+## 2026-12-15 訓練類別／學員名單／專班與管理分拆
+
+- 課程與題庫類別加入「通識類」（`general`）；`TRAINING_CATEGORY_OPTIONS`＝通識＋九大類。題庫表單／CSV 匯入、開班表單、抽題皆認通識題。
+- 業者線上／線下報名後可填學員名單（>5 人建議 CSV：中文姓名,英文姓名,Email）；課前只儲存，課後送出寄完課證明並附該科考題連結，通過後核發該科證明／證書。名單上限 200，不受線上測驗每類 5 人上限。
+- 「課程安排」獨立：業主自行決定是否開課。「專班申請」僅申請審核／方案／核帳（業者提需求 → 業主決定開班與收費）。「管理」＝學員＋題庫。
+- 題庫匯入說明列出完整類別代碼表；列表顯示「名稱（代碼）」。
+- contracts／web `tsc --noEmit` 通過。未驗證：瀏覽器實點課後寄信與考題連結；正式環境寄信仍為主控台／模擬。
+
+## 2026-12-16 證明管理改為學員管理
+
+- 原「證明管理」列出 Email 測驗通過者，常無資料；測驗核發證明仍在「測驗邀請」。
+- 改為「學員管理」：`GET /admin/training/students` 匯總線上／線下 `CourseCompletionNominee`；可篩選型式、線下勾選出席、連到課程名單。舊網址 `/admin/training/certificates` 轉址。
+- contracts／web typecheck 通過；api 既有 `src/dev/*` 錯誤未動。
+
+## 2026-12-16 業者教育訓練規則調整
+
+- 驗證歷程「教育訓練」改列可上課／已報名課程，拿掉錯誤的結業證書連結與「通過測驗人員」。
+- 驗證須知僅標通過與否，說明無證書／時數／測驗。
+- 線上領證明最多 5 人、每課只寄一次、完課證明不附考題；之後可觀看不發證。實體可 CSV 匯入至 200。
+- 業者「線上測驗」恢復自行邀請（每類最多 5 人）。課程圖改固定正方形；名單「已填」改計有內容列。
+- 線上課程可選是否限制報名名額（capacity=0＝不限）；報名名單可下載資料／測驗邀請 CSV，並可上傳發測驗。
+- 課程表單儲存後顯示「已儲存」提示，並更新本地 version，避免連按第二次出現「課程已被更新」。
+- 後台「報名名單」新增「報名業者」表（含待送學員）；學員資料表仍只列已送名單。業者端待送學員文案改為「報名已成立」。
+- 課程名額顯示改為「幾家廠商 · 幾位學員」（`enrollmentCount`／`nomineeCount`）；不再只用「已報名 N」混淆。
+- 線上領證明 5 人改為**每個報名帳號**上限（不再整課共用）；已發證檢查改依該筆報名。
+- 線上課程新增 `selfPaced`（隨到隨學／固定時段）；管理端可選；隨到隨學畫面顯示「隨時可上課」，送名單即寄證明。migration `20261216090000_course_self_paced`。
+- 寄證時機：隨到隨學＝送名單寄；有時段＝下課後寄；實體＝勾出席寄。線上可分次加人至 5，已發證保留、只寄新學員，滿五不可再增。
+
+## 2026-12-16 課程公開分享報名（方案 A）
+
+- 新增 `CoursePublicRegistration` 與 migration `20261216120000_course_public_registration`；公開 `POST /courses/:id/public-registrations`（免登入）。
+- `/courses/:id` 訪客可填姓名／單位／職稱／電話／Email 完成報名；不需業者帳號；與每帳號 5 人領證明分開。
+- 實體名額＝業者學員＋公開報名合計；線上公開報名不佔廠商名額。
+- 後台課程列表／報名名單可「複製分享連結」；學員表標示來源（業者／公開報名）；線下公開列可勾出席寫認可時數（初版不寄證明）。
+- migration 已套用；`prisma generate` 後 contracts／web `tsc --noEmit` 通過；api 僅既有 `src/dev/*` 錯誤，`modules/training` 無新增錯誤。未驗證：瀏覽器實點公開報名與複製連結。
+
+## 2026-12-16 報名方式選項＋授權資源上傳
+
+- 課程新增 `requireLoginToEnroll`：分享頁皆可看；false＝訪客一次報一人；true＝須登入報名。
+- 授權資源改為可上傳／發布／下載／刪除（`AuthorizedResource`）；業者端「授權資源下載」改讀真實清單。
+- migration `20261216140000_course_login_enroll_and_authorized_resources`。未驗證：瀏覽器實點上傳與訪客／登入報名切換。
+
 ## 如實標示
 
 - 新草稿使用七個資料夾各自固定的申請內容與附件；不可跨類勾選。舊案件維持原表單。教育時數仍待確認，見 `docs/OPEN_QUESTIONS.md`。
 - 業者不再上傳檢查表照片；複審對送件附件核對並可選現場存證。
 - 展示帳號密碼只存在 mock 與種子，正式環境禁止 `DEMO_MODE`。
 - 介面元件是專案內的按鈕與表單，不是 shadcn CLI 產生的元件庫。
+- 核帳後通知承辦信、核定自動送約通知信文案若未接好仍標未完成；公司印示意圖未做。
+- 續約折扣％已可於全域設定；正式預設％與無異動是否免現場複審未定。

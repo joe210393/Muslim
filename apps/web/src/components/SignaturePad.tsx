@@ -103,7 +103,23 @@ export function SignaturePad({
         onChangeRef.current(null);
         return;
       }
-      const dataUrl = canvas.toDataURL("image/png");
+      // 顯示用高 DPI；存檔縮成固定寬，避免 data URL 超過契約上限後讀回失敗。
+      const cssWidth = Math.max(canvas.clientWidth || 320, 160);
+      const exportWidth = Math.min(640, Math.round(cssWidth));
+      const exportHeight = Math.max(1, Math.round((height * exportWidth) / cssWidth));
+      let dataUrl = canvas.toDataURL("image/png");
+      if (canvas.width > exportWidth || canvas.height > exportHeight) {
+        const exportCanvas = document.createElement("canvas");
+        exportCanvas.width = exportWidth;
+        exportCanvas.height = exportHeight;
+        const exportCtx = exportCanvas.getContext("2d");
+        if (exportCtx) {
+          exportCtx.fillStyle = "#ffffff";
+          exportCtx.fillRect(0, 0, exportWidth, exportHeight);
+          exportCtx.drawImage(canvas, 0, 0, exportWidth, exportHeight);
+          dataUrl = exportCanvas.toDataURL("image/png");
+        }
+      }
       snapshotRef.current = dataUrl;
       onChangeRef.current(dataUrl);
     }

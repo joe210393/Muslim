@@ -1,13 +1,48 @@
-import { ORGANIZATION_DOCUMENT_LABEL_OPTIONS, applicationStatusLabels, attachmentIsRequired, attachmentIsVisible, emptyMuslimTeam, fieldIsRequired, fieldIsVisible, layoutCertificateRowsHtml, minutesToHourLabel, muslimTeamSchema, normalizeMuslimTeam, reviewTargets, splitCertificateFields, validateSubmit, VERIFICATION_EXCLUSIVE, VERIFICATION_PICK_KEYS, type ApplicationDetail, type CategoryField } from "@mf/contracts";
+import {
+  ORGANIZATION_DOCUMENT_LABEL_OPTIONS,
+  applicationStatusLabels,
+  attachmentIsRequired,
+  attachmentIsVisible,
+  categoryRequiresLodgingContacts,
+  categoryRequiresRestaurantContacts,
+  categoryStaffLookupKeys,
+  emptyCategoryStaffProfile,
+  fieldIsRequired,
+  fieldIsVisible,
+  formDataFromOrganization,
+  formatTableFieldValue,
+  layoutCertificateRowsHtml,
+  minutesToHourLabel,
+  normalizeCategoryStaffMap,
+  resolveApplicationCategoryCode,
+  reviewTargets,
+  splitCertificateFields,
+  validateCategoryStaffForCode,
+  validateSubmit,
+  VERIFICATION_EXCLUSIVE,
+  VERIFICATION_PICK_KEYS,
+  contractChecksFromRecord,
+  contractCheckboxGroupsForCategory,
+  siteCheckAcknowledged,
+  verificationSubtypeLabel,
+  type ApplicationDetail,
+  type CategoryField,
+  type CategoryStaffProfile,
+  type FormDataTableRow,
+} from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useServices } from "../../app/session";
 import { AttachmentImages } from "../../components/AttachmentImages";
+import { FormDataTableField } from "../../components/FormDataTableField";
 import { ImageAdjustDialog } from "../../components/ImageAdjustDialog";
+import { VerificationCategoryChecks } from "../../components/VerificationCategoryChecks";
 import { Badge, Button, Card, Empty, ErrorText, Field, Modal, confirmDelete, scrollToPageTop, SectionHeader, SelectInput, TextArea, TextInput } from "../../components/ui";
 import { describeSubmitIssue, issueAnchorId, pathForReviewKey, stepForIssuePath, validateApplicationStep } from "../../lib/application-steps";
+import { eligibleCategoryCodesForNewApplication } from "../../lib/desk-counts";
 import { formatBytes, formatTaipei, labels } from "../../lib/format";
+import { loadAllApplications } from "../../lib/load-applications";
 import { invalidateWorkspaceDesk, useWorkspaceBadges } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 
@@ -17,16 +52,33 @@ function ModBadge({ count, tone }: { count?: number; tone?: "r" | "a" | "g" }) {
   return <span className={`mod-badge ${toneClass}`}>{count}</span>;
 }
 
-function ModTile({ label, to, count, tone }: { label: string; to: string; count?: number; tone?: "r" | "a" | "g" }) {
+function ModTile({
+  label,
+  to,
+  count,
+  tone,
+  remind = true,
+  done = false,
+}: {
+  label: string;
+  to: string;
+  count?: number;
+  tone?: "r" | "a" | "g";
+  remind?: boolean;
+  done?: boolean;
+}) {
+  const inProgress = Boolean(count && count > 0 && remind);
+  const completed = done || Boolean(count && count > 0 && !remind && tone === "g");
+  const stateClass = inProgress ? " is-active" : completed ? " is-done" : "";
   return (
-    <Link to={to} className="mod-tile">
+    <Link to={to} className={`mod-tile${stateClass}`}>
       <span>{label}</span>
       <ModBadge count={count} tone={tone} />
     </Link>
   );
 }
 
-function ModCard({ title, items }: { title: string; items: Array<{ label: string; to: string; count?: number; tone?: "r" | "a" | "g" }> }) {
+function ModCard({ title, items }: { title: string; items: Array<{ label: string; to: string; count?: number; tone?: "r" | "a" | "g"; remind?: boolean; done?: boolean }> }) {
   return (
     <div className="mod-card">
       <div className="mod-card-head">{title}</div>
@@ -40,26 +92,41 @@ function ModCard({ title, items }: { title: string; items: Array<{ label: string
 export function PortalHome() {
   const services = useServices();
   const badges = useWorkspaceBadges("portal");
-  const basic = useQuery({ queryKey: ["basic-training"], queryFn: () => services.basicTrainingStatus() });
+  const payments = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
+  const unlocked = payments.data?.serviceUnlocked === true;
+  const basic = useQuery({
+    queryKey: ["basic-training"],
+    queryFn: () => services.basicTrainingStatus(),
+    enabled: unlocked,
+  });
   const badge = (to: string) => badges[to];
   const cases = [
-    { label: "案件查詢", to: "/portal/cases", count: badge("/portal/cases")?.count, tone: "g" as const },
+    { label: "驗證歷程", to: "/portal/cases", count: badge("/portal/cases")?.count, tone: "g" as const, remind: false },
     { label: "選方案", to: "/portal/payments" },
-    { label: "未付款", to: "/portal/cases?focus=unpaid", count: badge("/portal/cases?focus=unpaid")?.count, tone: "r" as const },
-    { label: "未簽約", to: "/portal/cases?focus=unsigned", count: badge("/portal/cases?focus=unsigned")?.count, tone: "a" as const },
+    { label: "未付款", to: "/portal/payments/unpaid", count: badge("/portal/payments/unpaid")?.count, tone: "r" as const },
     { label: "未申請", to: "/portal/cases?focus=draft", count: badge("/portal/cases?focus=draft")?.count, tone: "a" as const },
     { label: "未補件", to: "/portal/cases?focus=supplement", count: badge("/portal/cases?focus=supplement")?.count, tone: "r" as const },
     { label: "未複審", to: "/portal/cases?focus=second-review", count: badge("/portal/cases?focus=second-review")?.count },
+    { label: "查核結果", to: "/portal/cases?focus=review-result", count: badge("/portal/cases?focus=review-result")?.count, tone: "g" as const, remind: false },
+    { label: "未簽約", to: "/portal/cases?focus=unsigned", count: badge("/portal/cases?focus=unsigned")?.count, tone: "a" as const },
     { label: "未學習", to: "/portal/cases?focus=learning", count: badge("/portal/cases?focus=learning")?.count, tone: "a" as const },
-    { label: "核發證書", to: "/portal/cases?focus=certified", count: badge("/portal/cases?focus=certified")?.count, tone: "g" as const },
-    { label: "續約提醒", to: "/portal/cases?focus=renewal", count: badge("/portal/cases?focus=renewal")?.count, tone: "r" as const },
+    { label: "核發證書", to: "/portal/cases?focus=certified", count: badge("/portal/cases?focus=certified")?.count, tone: "g" as const, remind: false },
+    { label: "續約提醒", to: "/portal/renewals", count: badge("/portal/cases?focus=renewal")?.count, tone: "r" as const },
+    { label: "未成立", to: "/portal/cases?focus=void", count: badge("/portal/cases?focus=void")?.count, remind: false },
   ];
+  const noticeDone = Boolean(basic.data?.passed || basic.data?.requiredComplete);
+  // 未通過且尚未達標才掛橫幅（影片都看完會寫 passed／requiredComplete）。
+  const noticeBlocking = Boolean(
+    unlocked
+    && basic.data?.policy.requireBasicBeforeApply
+    && !noticeDone,
+  );
   const training = [
-    { label: "基礎課程", to: "/portal/training/basic", count: badge("/portal/training/basic")?.count, tone: "a" as const },
-    { label: "線上課程", to: "/portal/training/online", count: badge("/portal/training/online")?.count },
-    { label: "實體課程", to: "/portal/training/offline", count: badge("/portal/training/offline")?.count },
-    { label: "線上測驗", to: "/portal/training/quiz", count: badge("/portal/training/quiz")?.count },
-    { label: "時數證明", to: "/portal/training/hours", count: badge("/portal/training/hours")?.count, tone: "g" as const },
+    { label: "驗證須知", to: "/portal/training/notice", count: badge("/portal/training/notice")?.count, tone: "a" as const, done: noticeDone },
+    { label: "基礎課程", to: "/portal/training/foundation-online" },
+    { label: "進階課程", to: "/portal/training/advanced-online" },
+    { label: "邀請考試", to: "/portal/training/quiz" },
+    { label: "測驗證書", to: "/portal/training/certificates", count: badge("/portal/training/certificates")?.count, tone: "g" as const, remind: false },
     { label: "資源下載", to: "/portal/training/materials" },
   ];
   const account = [
@@ -70,17 +137,16 @@ export function PortalHome() {
   ];
   return (
     <div className="space-y-4">
-      {basic.data && basic.data.policy.requireBasicBeforeApply && !basic.data.passed ? (
+      {noticeBlocking ? (
         <div className="app-panel space-y-2">
-          <p className="font-medium">請先完成基礎教育訓練</p>
-          <p className="text-sm text-[var(--muted)]">通過內容與測驗後，才能建立驗證申請。</p>
-          <Link className="btn btn-primary inline-flex rounded-[10px] px-3 py-2 text-sm no-underline" to="/portal/training/basic">前往基礎課程</Link>
+          <p className="font-medium">請先完成驗證須知</p>
+          <Link className="btn btn-primary inline-flex rounded-[10px] px-3 py-2 text-sm no-underline" to="/portal/training/notice">前往驗證須知</Link>
         </div>
       ) : null}
       <div className="mod-grid">
         <ModCard title="１．申請驗證" items={cases} />
         <ModCard title="２．教育訓練" items={training} />
-        <ModCard title="３．帳戶管理" items={account} />
+        <ModCard title="３．基本資料" items={account} />
       </div>
     </div>
   );
@@ -115,15 +181,15 @@ function OrganizationDocumentsPanel({ mode }: { mode: "manage" | "download" }) {
   return (
     <Card className="space-y-3">
       <div>
-        <h2 className="text-lg font-semibold">{mode === "manage" ? "單位檔案（選填）" : "單位資料檔案"}</h2>
+        <h2 className="text-lg font-semibold">{mode === "manage" ? "單位檔案" : "單位資料檔案"}</h2>
         <p className="mt-1 text-sm text-[var(--muted)]">
           {mode === "manage"
-            ? "可自行決定是否上傳營業登記等檔案。之後申請時若找不到紙本，可在這裡下載。"
-            : "從單位資料預存的檔案下載後，再上傳到下方申請附件。沒有預存也不影響送件。"}
+            ? "公司營業登記與行業許可證於註冊時必填，之後可在此更新或補傳其他單位文件。申請時可下載。"
+            : "從單位資料預存的檔案下載後，再上傳到下方申請附件。"}
         </p>
       </div>
       {docs.isLoading ? <p>載入中…</p> : null}
-      {!docs.isLoading && !(docs.data?.length) ? <Empty title="還沒有單位檔案" body={mode === "manage" ? "需要時再上傳即可，不是必填。" : "可到帳戶管理 → 單位資料預存檔案。"} /> : null}
+      {!docs.isLoading && !(docs.data?.length) ? <Empty title="還沒有單位檔案" body={mode === "manage" ? "請上傳公司營業登記與行業許可證。" : "可到基本資料 → 單位資料預存檔案。"} /> : null}
       {(docs.data ?? []).map((item) => (
         <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] py-3">
           <div>
@@ -201,25 +267,65 @@ export function ProfilePage() {
   const services = useServices();
   const query = useQuery({ queryKey: ["organization"], queryFn: () => services.organization() });
   const [message, setMessage] = useState<string | null>(null);
-  const [form, setForm] = useState({ organizationName: "", contactName: "", contactPhone: "", contactEmail: "", address: "" });
+  const [form, setForm] = useState({
+    organizationName: "",
+    organizationNameEn: "",
+    contactName: "",
+    contactPhone: "",
+    contactEmail: "",
+    address: "",
+    addressEn: "",
+    businessRegistrationName: "",
+    businessRegistrationAddress: "",
+  });
   useEffect(() => {
-    if (query.data) setForm({ organizationName: query.data.organizationName, contactName: query.data.contactName ?? "", contactPhone: query.data.contactPhone ?? "", contactEmail: query.data.contactEmail ?? "", address: query.data.address ?? "" });
+    if (query.data) {
+      setForm({
+        organizationName: query.data.organizationName,
+        organizationNameEn: query.data.organizationNameEn ?? "",
+        contactName: query.data.contactName ?? "",
+        contactPhone: query.data.contactPhone ?? "",
+        contactEmail: query.data.contactEmail ?? "",
+        address: query.data.address ?? "",
+        addressEn: query.data.addressEn ?? "",
+        businessRegistrationName: query.data.businessRegistrationName ?? "",
+        businessRegistrationAddress: query.data.businessRegistrationAddress ?? "",
+      });
+    }
   }, [query.data]);
   if (query.isLoading) return <p>載入中…</p>;
   return (
     <div className="space-y-4">
       <Card className="space-y-3">
         <h1 className="text-xl font-semibold">單位資料</h1>
-        <p className="text-sm text-[var(--muted)]">統一編號 {query.data?.taxId ?? "—"}。修改這裡不會回寫已送出的申請快照。</p>
-        <Field label="業者名稱"><TextInput value={form.organizationName} onChange={(event) => setForm({ ...form, organizationName: event.target.value })} /></Field>
-        <Field label="聯絡人"><TextInput value={form.contactName} onChange={(event) => setForm({ ...form, contactName: event.target.value })} /></Field>
-        <Field label="電話"><TextInput value={form.contactPhone} onChange={(event) => setForm({ ...form, contactPhone: event.target.value })} /></Field>
-        <Field label="Email"><TextInput value={form.contactEmail} onChange={(event) => setForm({ ...form, contactEmail: event.target.value })} /></Field>
-        <Field label="地址"><TextInput value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} /></Field>
+        <p className="text-sm text-[var(--muted)]">統一編號 {query.data?.taxId ?? "—"}。修改這裡不會回寫已送出的申請快照；新申請會自動帶入單位電話、負責人、營業登記名稱／地址等最新單位資料。</p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="單位名稱（中文）"><TextInput value={form.organizationName} onChange={(event) => setForm({ ...form, organizationName: event.target.value })} /></Field>
+          <Field label="單位名稱（英文）"><TextInput value={form.organizationNameEn} onChange={(event) => setForm({ ...form, organizationNameEn: event.target.value })} /></Field>
+          <Field label="單位地址（中文）"><TextInput value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} /></Field>
+          <Field label="單位地址（英文）"><TextInput value={form.addressEn} onChange={(event) => setForm({ ...form, addressEn: event.target.value })} /></Field>
+          <Field label="單位電話"><TextInput value={form.contactPhone} onChange={(event) => setForm({ ...form, contactPhone: event.target.value })} /></Field>
+          <Field label="負責人姓名"><TextInput value={form.contactName} onChange={(event) => setForm({ ...form, contactName: event.target.value })} /></Field>
+          <Field label="Email"><TextInput value={form.contactEmail} onChange={(event) => setForm({ ...form, contactEmail: event.target.value })} /></Field>
+          <Field label="營業登記名稱"><TextInput value={form.businessRegistrationName} onChange={(event) => setForm({ ...form, businessRegistrationName: event.target.value })} /></Field>
+          <div className="md:col-span-2">
+            <Field label="營業登記地址"><TextInput value={form.businessRegistrationAddress} onChange={(event) => setForm({ ...form, businessRegistrationAddress: event.target.value })} /></Field>
+          </div>
+        </div>
         <Button onClick={async () => {
-          const saved = await services.updateOrganization({ ...form, contactName: form.contactName || null, contactPhone: form.contactPhone || null, contactEmail: form.contactEmail || null, address: form.address || null });
+          const saved = await services.updateOrganization({
+            organizationName: form.organizationName,
+            organizationNameEn: form.organizationNameEn || null,
+            contactName: form.contactName || null,
+            contactPhone: form.contactPhone || null,
+            contactEmail: form.contactEmail || null,
+            address: form.address || null,
+            addressEn: form.addressEn || null,
+            businessRegistrationName: form.businessRegistrationName || null,
+            businessRegistrationAddress: form.businessRegistrationAddress || null,
+          });
           setMessage(`已儲存，更新時間 ${formatTaipei(saved.updatedAt)}`);
-        }}>儲存業者資料</Button>
+        }}>儲存單位資料</Button>
         {message ? <p className="text-sm text-emerald-800">{message}</p> : null}
       </Card>
       <OrganizationDocumentsPanel mode="manage" />
@@ -231,64 +337,118 @@ export function AccountPage() {
   const services = useServices();
   const client = useQueryClient();
   const org = useQuery({ queryKey: ["organization"], queryFn: () => services.organization() });
-  const [team, setTeam] = useState(() => emptyMuslimTeam());
-  const [teamMessage, setTeamMessage] = useState<string | null>(null);
-  const [teamBusy, setTeamBusy] = useState(false);
+  const categories = useQuery({ queryKey: ["categories"], queryFn: () => services.categories() });
+  const [categoryStaff, setCategoryStaff] = useState<Record<string, CategoryStaffProfile>>({});
+  const [openCodes, setOpenCodes] = useState<Record<string, boolean>>({});
+  const [staffMessage, setStaffMessage] = useState<string | null>(null);
+  const [staffBusy, setStaffBusy] = useState(false);
 
   useEffect(() => {
-    if (org.data?.muslimTeam) setTeam(normalizeMuslimTeam(org.data.muslimTeam));
+    if (org.data?.categoryStaff) setCategoryStaff(normalizeCategoryStaffMap(org.data.categoryStaff));
   }, [org.data]);
 
-  function updateMember(index: number, patch: Partial<(typeof team)[number]>) {
-    setTeam((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)));
+  function updateCategoryStaff(code: string, patch: Partial<CategoryStaffProfile>) {
+    setCategoryStaff((current) => ({
+      ...current,
+      [code]: { ...(current[code] ?? emptyCategoryStaffProfile()), ...patch },
+    }));
   }
+
+  function toggleCode(code: string) {
+    setOpenCodes((current) => ({ ...current, [code]: !current[code] }));
+  }
+
+  const staffEntries = Object.entries(categoryStaff);
+  const categoryName = (code: string) => categories.data?.find((item) => item.code === code)?.name ?? code;
 
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">人員資料</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">維護穆斯林小組五位員工基本資料。</p>
+        <p className="mt-1 text-sm text-[var(--muted)]">維護各驗證類別申請時填寫的窗口人員；之後申請同類別會自動帶入。</p>
       </div>
 
       <Card className="space-y-4">
         <div>
-          <h2 className="text-lg font-semibold">穆斯林小組清單</h2>
-          <p className="mt-1 text-sm text-[var(--muted)]">必須填入五位員工的基本資料（姓名、職稱、電話、Email）。欄位為示範設定，正式欄名待確認。</p>
+          <h2 className="text-lg font-semibold">各類別驗證人員</h2>
+          <p className="mt-1 text-sm text-[var(--muted)]">在「選方案」送出時依方案寫入。點類別展開後可修改，申請草稿會帶入。</p>
         </div>
         {org.isLoading ? <p>載入中…</p> : null}
-        {team.map((member, index) => (
-          <div key={index} className="space-y-3 rounded-[12px] border border-[var(--line)] p-3">
-            <p className="font-medium">第 {index + 1} 位員工</p>
-            <div className="grid gap-3 md:grid-cols-2">
-              <Field label="姓名" required><TextInput value={member.name} onChange={(event) => updateMember(index, { name: event.target.value })} aria-label={`第${index + 1}位姓名`} /></Field>
-              <Field label="職稱" required><TextInput value={member.title} onChange={(event) => updateMember(index, { title: event.target.value })} aria-label={`第${index + 1}位職稱`} /></Field>
-              <Field label="電話" required><TextInput value={member.phone} onChange={(event) => updateMember(index, { phone: event.target.value })} aria-label={`第${index + 1}位電話`} /></Field>
-              <Field label="Email" required><TextInput value={member.email} onChange={(event) => updateMember(index, { email: event.target.value })} aria-label={`第${index + 1}位Email`} /></Field>
+        {staffEntries.length === 0 && !org.isLoading ? <Empty title="還沒有類別人員資料" body="選方案送出時會依每個方案填寫，寫入後可在這裡修改；申請草稿會自動帶入。" /> : null}
+        {staffEntries.map(([code, profile]) => {
+          const open = Boolean(openCodes[code]);
+          return (
+            <div key={code} className="rounded-[12px] border border-[var(--line)]">
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 px-3 py-3 text-left"
+                aria-expanded={open}
+                onClick={() => toggleCode(code)}
+              >
+                <span className="font-medium">{code} {categoryName(code)}</span>
+                <span className="text-sm text-[var(--muted)]">{open ? "收合" : "展開"}</span>
+              </button>
+              {open ? (
+                <div className="space-y-3 border-t border-[var(--line)] p-3">
+                  <Field label="員工規模"><TextInput value={profile.companyScale} onChange={(event) => updateCategoryStaff(code, { companyScale: event.target.value })} /></Field>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <Field label="驗證監督主管姓名"><TextInput value={profile.supervisorName} onChange={(event) => updateCategoryStaff(code, { supervisorName: event.target.value })} /></Field>
+                    <Field label="驗證監督主管職稱"><TextInput value={profile.supervisorTitle} onChange={(event) => updateCategoryStaff(code, { supervisorTitle: event.target.value })} /></Field>
+                    <Field label="驗證監督主管電話"><TextInput value={profile.supervisorPhone} onChange={(event) => updateCategoryStaff(code, { supervisorPhone: event.target.value })} /></Field>
+                    <Field label="驗證監督主管信箱"><TextInput value={profile.supervisorEmail} onChange={(event) => updateCategoryStaff(code, { supervisorEmail: event.target.value })} /></Field>
+                    <Field label="驗證業務窗口姓名"><TextInput value={profile.liaisonName} onChange={(event) => updateCategoryStaff(code, { liaisonName: event.target.value })} /></Field>
+                    <Field label="驗證業務窗口職稱"><TextInput value={profile.liaisonTitle} onChange={(event) => updateCategoryStaff(code, { liaisonTitle: event.target.value })} /></Field>
+                    <Field label="驗證業務電話"><TextInput value={profile.liaisonPhone} onChange={(event) => updateCategoryStaff(code, { liaisonPhone: event.target.value })} /></Field>
+                    <Field label="驗證業務信箱"><TextInput value={profile.liaisonEmail} onChange={(event) => updateCategoryStaff(code, { liaisonEmail: event.target.value })} /></Field>
+                  </div>
+                  {categoryRequiresRestaurantContacts(code) ? (
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <Field label="餐廳主管姓名"><TextInput value={profile.managerName ?? ""} onChange={(event) => updateCategoryStaff(code, { managerName: event.target.value })} /></Field>
+                      <Field label="餐廳主管電話"><TextInput value={profile.managerPhone ?? ""} onChange={(event) => updateCategoryStaff(code, { managerPhone: event.target.value })} /></Field>
+                      <Field label="餐廳主管信箱"><TextInput value={profile.managerEmail ?? ""} onChange={(event) => updateCategoryStaff(code, { managerEmail: event.target.value })} /></Field>
+                      <Field label="餐廳廚師姓名"><TextInput value={profile.chefName ?? ""} onChange={(event) => updateCategoryStaff(code, { chefName: event.target.value })} /></Field>
+                      <Field label="餐廳廚師電話"><TextInput value={profile.chefPhone ?? ""} onChange={(event) => updateCategoryStaff(code, { chefPhone: event.target.value })} /></Field>
+                      <Field label="餐廳廚師信箱"><TextInput value={profile.chefEmail ?? ""} onChange={(event) => updateCategoryStaff(code, { chefEmail: event.target.value })} /></Field>
+                    </div>
+                  ) : null}
+                  {categoryRequiresLodgingContacts(code) ? (
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <Field label="客房主管姓名"><TextInput value={profile.roomManagerName ?? ""} onChange={(event) => updateCategoryStaff(code, { roomManagerName: event.target.value })} /></Field>
+                      <Field label="客房主管電話"><TextInput value={profile.roomManagerPhone ?? ""} onChange={(event) => updateCategoryStaff(code, { roomManagerPhone: event.target.value })} /></Field>
+                      <Field label="客房主管信箱"><TextInput value={profile.roomManagerEmail ?? ""} onChange={(event) => updateCategoryStaff(code, { roomManagerEmail: event.target.value })} /></Field>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
-          </div>
-        ))}
-        <Button
-          disabled={teamBusy || org.isLoading}
-          onClick={async () => {
-            setTeamBusy(true);
-            setTeamMessage(null);
-            try {
-              const parsed = muslimTeamSchema.parse(team);
-              await services.updateOrganization({ muslimTeam: parsed });
-              await client.invalidateQueries({ queryKey: ["organization"] });
-              setTeamMessage("已儲存穆斯林小組清單");
-            } catch (error) {
-              if (error instanceof ClientError) setTeamMessage(error.message);
-              else if (error && typeof error === "object" && "issues" in error) setTeamMessage("請把五位員工的姓名、職稱、電話、Email 都填完整，且 Email 格式正確。");
-              else setTeamMessage("儲存失敗");
-            } finally {
-              setTeamBusy(false);
-            }
-          }}
-        >
-          儲存小組清單
-        </Button>
-        {teamMessage ? <p className="text-sm">{teamMessage}</p> : null}
+          );
+        })}
+        {staffEntries.length ? (
+          <Button
+            disabled={staffBusy || org.isLoading}
+            onClick={async () => {
+              setStaffBusy(true);
+              setStaffMessage(null);
+              try {
+                for (const [code, profile] of staffEntries) {
+                  const issues = validateCategoryStaffForCode(code, profile);
+                  if (issues.length) throw new ClientError(`${code}：${issues.map((item) => item.message).join("、")}`);
+                }
+                const firstScale = staffEntries[0]?.[1]?.companyScale ?? null;
+                await services.updateOrganization({ categoryStaff, companyScale: firstScale });
+                await client.invalidateQueries({ queryKey: ["organization"] });
+                setStaffMessage("已儲存各類別驗證人員");
+              } catch (error) {
+                setStaffMessage(error instanceof ClientError ? error.message : "儲存失敗");
+              } finally {
+                setStaffBusy(false);
+              }
+            }}
+          >
+            儲存類別人員
+          </Button>
+        ) : null}
+        {staffMessage ? <p className="text-sm">{staffMessage}</p> : null}
       </Card>
     </div>
   );
@@ -402,26 +562,82 @@ export function ApplicationListPage() {
 export function NewApplicationPage() {
   const services = useServices();
   const navigate = useNavigate();
+  const client = useQueryClient();
   const categories = useQuery({ queryKey: ["categories"], queryFn: () => services.categories() });
+  const organization = useQuery({ queryKey: ["organization"], queryFn: () => services.organization() });
   const basic = useQuery({ queryKey: ["basic-training"], queryFn: () => services.basicTrainingStatus() });
   const payments = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
   const contracts = useQuery({ queryKey: ["contracts", "mine"], queryFn: () => services.myContracts() });
+  const applications = useQuery({
+    queryKey: ["applications", "new-draft-eligible"],
+    queryFn: () => loadAllApplications((page, pageSize) => services.applications({ page, pageSize })),
+  });
   const [categoryId, setCategoryId] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const paid = (payments.data?.payments ?? []).some((item) => item.status === "PAID");
-  const signed = (contracts.data ?? []).some((item) => item.status === "SIGNED" || item.status === "RENEWED");
-  const basicBlocked = Boolean(basic.data?.policy.requireBasicBeforeApply && !basic.data.passed);
+  const [busy, setBusy] = useState(false);
+  const allPayments = payments.data?.payments ?? [];
+  const paidPayments = allPayments.filter((item) => item.status === "PAID" && item.kind === "VERIFICATION");
+  const eligibleCategoryCodes = eligibleCategoryCodesForNewApplication({
+    payments: allPayments,
+    contracts: contracts.data ?? [],
+    apps: applications.data ?? [],
+    plans: payments.data?.plans ?? [],
+  });
+  const paidCategoryKey = eligibleCategoryCodes.slice().sort().join(",");
+  const selectableCategories = (categories.data ?? []).filter((category) =>
+    eligibleCategoryCodes.length === 0 ? false : eligibleCategoryCodes.includes(category.code),
+  );
+  useEffect(() => {
+    if (categoryId || !categories.data?.length || !paidCategoryKey) return;
+    const codes = paidCategoryKey.split(",");
+    if (codes.length !== 1) return;
+    const match = categories.data.find((item) => item.code === codes[0]);
+    if (match) setCategoryId(match.id);
+  }, [categoryId, categories.data, paidCategoryKey]);
+  useEffect(() => {
+    if (!categoryId || !categories.data?.length) return;
+    const selectedCode = categories.data.find((item) => item.id === categoryId)?.code;
+    if (selectedCode && !eligibleCategoryCodes.includes(selectedCode)) setCategoryId("");
+  }, [categoryId, categories.data, eligibleCategoryCodes]);
+  const selected = categories.data?.find((item) => item.id === categoryId);
+  const staffMap = normalizeCategoryStaffMap(organization.data?.categoryStaff);
+  const savedStaff = selected
+    ? categoryStaffLookupKeys(selected.code).map((key) => staffMap[key]).find(Boolean)
+    : undefined;
+  const matchingPaidForCategory = selected
+    ? paidPayments.find((item) => {
+        const plan = (payments.data?.plans ?? []).find((row) => row.id === item.planId);
+        const resolved = resolveApplicationCategoryCode({
+          categoryCode: item.applicantSnapshot?.categoryCode ?? plan?.categoryCode,
+          wizardCardId: item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId,
+          verificationChecks: item.applicantSnapshot?.verificationChecks,
+        });
+        return resolved === selected.code
+          || (selected.wizardCardId
+            && (item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId) === selected.wizardCardId);
+      })
+    : undefined;
+  const previewVenueName = matchingPaidForCategory?.applicantSnapshot?.venueName?.trim()
+    || organization.data?.organizationName
+    || "";
+  const paid = paidPayments.length > 0;
+  const basicBlocked = Boolean(
+    basic.data?.policy.requireBasicBeforeApply
+    && !basic.data.passed
+    && !basic.data.requiredComplete,
+  );
   const gate = !paid
-    ? { message: "請先完成方案付款與核帳。", to: "/portal/payments", label: "前往選方案／付款" }
-    : !signed
-      ? { message: "請先完成合約簽署。", to: "/portal/cases?focus=unsigned", label: "前往未簽約" }
-      : basicBlocked
-        ? { message: "請先完成基礎教育訓練（內容與測驗）。", to: "/portal/training/basic", label: "前往基礎課程" }
+    ? { message: "請先完成方案付款與核帳。", to: "/portal/payments/unpaid", label: "前往未付款" }
+    : basicBlocked
+      ? { message: "請先完成驗證須知影片。", to: "/portal/training/notice", label: "前往驗證須知" }
+      : eligibleCategoryCodes.length === 0
+        ? { message: "目前沒有可新建的申請（需承辦已確認合約內容，且方案尚未建案）。請從驗證歷程查看進度。", to: "/portal/cases", label: "前往驗證歷程" }
         : null;
+
   return (
     <Card className="space-y-3">
       <h1 className="text-xl font-semibold">申請驗證</h1>
-      <p className="text-sm text-[var(--muted)]">需已選方案、付完款、簽完約，並完成基礎課後，才可建立申請草稿。</p>
+      <p className="text-sm text-[var(--muted)]">需已選方案、付完款、會計核帳，並經承辦確認合約內容、完成驗證須知後，才可建立申請草稿。類別、驗證勾選與場域名稱會依選方案資料自動帶入。</p>
       {gate ? (
         <div className="space-y-2 text-sm">
           <p>{gate.message}</p>
@@ -429,21 +645,79 @@ export function NewApplicationPage() {
         </div>
       ) : (
         <>
-          <Field label="申請類別" hint="建立後會取得案件編號。未確認的類別在正式環境不能送件。">
+          <Field
+            label="申請類別"
+            hint={
+              eligibleCategoryCodes.length
+                ? "只列出已付款且尚未建立案件的方案類別。建立草稿後會預勾選方案時的驗證項目。"
+                : "建立後會取得案件編號。未確認的類別在正式環境不能送件。"
+            }
+          >
             <SelectInput value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
               <option value="">請選擇</option>
-              {categories.data?.map((category) => <option key={category.id} value={category.id}>{category.code} {category.name}</option>)}
+              {selectableCategories.map((category) => {
+                const paid = paidPayments.find((item) => {
+                  const plan = (payments.data?.plans ?? []).find((row) => row.id === item.planId);
+                  const resolved = resolveApplicationCategoryCode({
+                    categoryCode: item.applicantSnapshot?.categoryCode ?? plan?.categoryCode,
+                    wizardCardId: item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId,
+                    verificationChecks: item.applicantSnapshot?.verificationChecks,
+                  });
+                  return resolved === category.code
+                    || (category.wizardCardId
+                      && (item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId) === category.wizardCardId);
+                });
+                const label = category.name || verificationSubtypeLabel({
+                  categoryCode: category.code,
+                  categoryName: category.name,
+                  wizardCardId: category.wizardCardId ?? paid?.applicantSnapshot?.wizardCardId,
+                  planSummaryLabel: paid?.applicantSnapshot?.planSummaryLabel,
+                  planName: paid?.planName,
+                  verificationChecks: paid?.applicantSnapshot?.verificationChecks,
+                });
+                return <option key={category.id} value={category.id}>{label}</option>;
+              })}
             </SelectInput>
           </Field>
+          {selected ? (
+            savedStaff ? (
+              <div className="space-y-2 rounded-[12px] border border-[var(--line)] p-4 text-sm">
+                <h2 className="font-semibold">將帶入的資料</h2>
+                <p className="text-[var(--muted)]">{selected.code} {selected.name}（選方案快照；草稿建立後仍可改）</p>
+                <dl className="grid gap-2 sm:grid-cols-2">
+                  <div><dt className="text-[var(--muted)]">驗證場域／單位名稱</dt><dd>{previewVenueName || "—"}</dd></div>
+                  <div><dt className="text-[var(--muted)]">員工規模</dt><dd>{savedStaff.companyScale || "—"}</dd></div>
+                  <div><dt className="text-[var(--muted)]">驗證監督主管</dt><dd>{savedStaff.supervisorName || "—"} · {savedStaff.supervisorTitle || "—"}</dd></div>
+                  <div><dt className="text-[var(--muted)]">驗證業務窗口</dt><dd>{savedStaff.liaisonName || "—"} · {savedStaff.liaisonTitle || "—"}</dd></div>
+                </dl>
+              </div>
+            ) : (
+              <div className="space-y-2 rounded-[12px] border border-[var(--line)] p-4 text-sm">
+                <p>此類別還沒有人員資料。請先到選方案送出對應方案並填寫人員，或至人員資料頁補齊。</p>
+                <Link className="text-[var(--link)]" to="/portal/payments">前往選方案</Link>
+              </div>
+            )
+          ) : null}
           {error ? <ErrorText message={error} /> : null}
-          <Button disabled={!categoryId} onClick={async () => {
-            try {
-              const created = await services.createApplication(categoryId);
-              navigate(`/portal/applications/${created.id}/edit`);
-            } catch (reason) {
-              setError(reason instanceof ClientError ? reason.message : "建立失敗");
-            }
-          }}>建立草稿</Button>
+          <Button
+            disabled={!categoryId || busy || !savedStaff}
+            onClick={async () => {
+              if (!selected || !savedStaff) return;
+              setBusy(true);
+              setError(null);
+              try {
+                const created = await services.createApplication(categoryId);
+                await client.invalidateQueries({ queryKey: ["organization"] });
+                navigate(`/portal/applications/${created.id}/edit`);
+              } catch (reason) {
+                setError(reason instanceof ClientError ? reason.message : "建立失敗");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "建立中…" : "建立草稿"}
+          </Button>
         </>
       )}
     </Card>
@@ -496,6 +770,7 @@ export function ApplicationEditPage() {
   const services = useServices();
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["application", applicationId], queryFn: () => services.application(applicationId) });
+  const organization = useQuery({ queryKey: ["organization"], queryFn: () => services.organization() });
   const [step, setStep] = useState(0);
   const [draft, setDraft] = useState<ApplicationDetail | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -508,10 +783,81 @@ export function ApplicationEditPage() {
   const [adjust, setAdjust] = useState<{ key: string; files: File[] } | null>(null);
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const focusHandled = useRef<string | null>(null);
+  const orgSeededFor = useRef<string | null>(null);
   const categories = useQuery({ queryKey: ["categories"], queryFn: () => services.categories() });
   const uploadLimit = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const maxFileLabel = `${uploadLimit.data?.attachmentMaxMb ?? 10} MB`;
-  useEffect(() => { if (query.data) setDraft(query.data); }, [query.data]);
+  useEffect(() => {
+    orgSeededFor.current = null;
+  }, [applicationId]);
+  useEffect(() => {
+    if (!query.data) return;
+    const app = query.data;
+    const org = organization.data;
+    // 等單位資料回來再 seed，避免先標成已 seed 而錯過帶入。
+    if (organization.isLoading) {
+      setDraft((current) => (current?.id === app.id ? current : app));
+      return;
+    }
+    const firstSeed = orgSeededFor.current !== app.id;
+
+    if (firstSeed) {
+      orgSeededFor.current = app.id;
+      const canSeed = Boolean(org) && (app.status === "DRAFT" || app.status === "NEED_SUPPLEMENT");
+      if (canSeed && org) {
+        const mergedForm = formDataFromOrganization(app.definition, org, app.formData);
+        const next: ApplicationDetail = {
+          ...app,
+          contactName: app.contactName?.trim() || org.contactName,
+          contactPhone: app.contactPhone?.trim() || org.contactPhone,
+          businessRegistrationName: app.businessRegistrationName?.trim() || org.businessRegistrationName,
+          businessRegistrationAddress: app.businessRegistrationAddress?.trim() || org.businessRegistrationAddress,
+          formData: mergedForm,
+        };
+        const changed = JSON.stringify(mergedForm) !== JSON.stringify(app.formData)
+          || next.contactName !== app.contactName
+          || next.contactPhone !== app.contactPhone
+          || next.businessRegistrationName !== app.businessRegistrationName
+          || next.businessRegistrationAddress !== app.businessRegistrationAddress;
+        setDraft(next);
+        if (changed) setDirty(true);
+        return;
+      }
+      setDraft(app);
+      return;
+    }
+
+    // 已 seed：伺服器較新時必須更新 version／attachments，否則下一筆儲存會 409。
+    // 同 version 也同步 attachments（單位檔案自動帶入不會升版）。
+    setDraft((current) => {
+      const serverNewer = !current || current.id !== app.id || current.version < app.version;
+      if (!serverNewer) {
+        if (!current) return app;
+        const sameAttachments = current.attachments.length === app.attachments.length
+          && current.attachments.every((item, index) => item.id === app.attachments[index]?.id && item.fileId === app.attachments[index]?.fileId);
+        if (sameAttachments) return current;
+        return { ...current, attachments: app.attachments };
+      }
+      if (!dirty || !current) return app;
+      return {
+        ...app,
+        organizationName: current.organizationName,
+        taxId: current.taxId,
+        contactName: current.contactName,
+        contactPhone: current.contactPhone,
+        contactEmail: current.contactEmail,
+        organizationAddress: current.organizationAddress,
+        businessRegistrationName: current.businessRegistrationName,
+        businessRegistrationAddress: current.businessRegistrationAddress,
+        siteName: current.siteName,
+        siteAddress: current.siteAddress,
+        applicationDescription: current.applicationDescription,
+        declarationAccepted: current.declarationAccepted,
+        categoryId: current.categoryId,
+        formData: current.formData,
+      };
+    });
+  }, [query.data, organization.data, organization.isLoading, dirty]);
   useEffect(() => {
     if (!focusPath) return;
     const node = document.getElementById(issueAnchorId(focusPath));
@@ -558,16 +904,25 @@ export function ApplicationEditPage() {
         contactPhone: draft.contactPhone,
         contactEmail: draft.contactEmail,
         organizationAddress: draft.organizationAddress,
+        businessRegistrationName: draft.businessRegistrationName,
+        businessRegistrationAddress: draft.businessRegistrationAddress,
         siteName: draft.siteName,
         siteAddress: draft.siteAddress,
         applicationDescription: draft.applicationDescription,
         declarationAccepted: draft.declarationAccepted,
         formData: draft.formData,
       });
+      // 先更新本機 version，避免 invalidate 前又按上傳／儲存造成 409。
+      setDraft((current) => (current ? { ...current, version: saved.version, updatedAt: saved.updatedAt } : current));
       setDirty(false);
       setMessage(`已儲存草稿。版本 ${saved.version}，時間 ${formatTaipei(saved.updatedAt)}`);
       await client.invalidateQueries({ queryKey: ["application", applicationId] });
     } catch (reason) {
+      if (reason instanceof ClientError && reason.status === 409) {
+        await client.invalidateQueries({ queryKey: ["application", applicationId] });
+        setError("資料已被更新，已重新載入最新版本。請再按一次儲存或上傳。");
+        return false;
+      }
       setError(reason instanceof ClientError ? `${reason.message}${reason.fieldErrors ? "：" + reason.fieldErrors.map((item) => item.message).join("、") : ""}` : "儲存失敗");
       return false;
     }
@@ -602,7 +957,14 @@ export function ApplicationEditPage() {
     setStep(stepForIssuePath(path));
     setFocusPath(path);
   }
-  const categoryName = categories.data?.find((category) => category.id === draft.categoryId)?.name ?? draft.categoryName;
+  const categoryName = verificationSubtypeLabel({
+    categoryCode: draft.categoryCode,
+    categoryName: categories.data?.find((category) => category.id === draft.categoryId)?.name ?? draft.categoryName,
+    applyType: typeof draft.formData?.applyType === "string" ? draft.formData.applyType : null,
+    verificationChecks: Object.fromEntries(
+      Object.entries(draft.formData ?? {}).map(([key, value]) => [key, value === true]),
+    ),
+  });
   const submitIssues = validateSubmit({
     organizationName: draft.organizationName,
     taxId: draft.taxId,
@@ -610,6 +972,8 @@ export function ApplicationEditPage() {
     contactPhone: draft.contactPhone,
     contactEmail: draft.contactEmail,
     organizationAddress: draft.organizationAddress,
+    businessRegistrationName: draft.businessRegistrationName,
+    businessRegistrationAddress: draft.businessRegistrationAddress,
     siteName: draft.siteName,
     siteAddress: draft.siteAddress,
     applicationDescription: draft.applicationDescription,
@@ -620,21 +984,33 @@ export function ApplicationEditPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">{steps.map((label, index) => <button key={label} className={`btn rounded-full px-3 py-1 text-sm ${index === step ? "is-selected" : ""}`} type="button" aria-pressed={index === step} disabled={index === confirmStep && !previewed} onClick={() => void openStep(index)}>{index + 1}. {label}</button>)}</div>
       <p className="text-sm text-[var(--muted)]">案件 {draft.applicationNo} · 版本 {draft.version} · {draft.configurationStatus === "DEMO" ? "此類別為示範設定" : "類別已確認"}</p>
-      <SupplementJumpList reviews={draft.fieldReviews ?? []} definition={draft.definition} onJump={goToIssue} />
+      {draft.status === "NEED_SUPPLEMENT" ? (
+        <SupplementJumpList reviews={draft.fieldReviews ?? []} definition={draft.definition} onJump={goToIssue} />
+      ) : null}
       {step === 0 ? (
-        <Field id={issueAnchorId("categoryId")} label="類別" hint="只有未送件草稿可以改類別，不相容的額外欄位會被清掉。">
-          <CategorySelect value={draft.categoryId} disabled={draft.status !== "DRAFT"} onChange={(categoryId) => { setDraft({ ...draft, categoryId }); setDirty(true); }} />
-          {supplementFor("category") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("category")?.publicComment}</p> : null}
-        </Field>
+        <div className="space-y-3">
+          <Field id={issueAnchorId("categoryId")} label="驗證類別" hint="依選方案帶入。Halal廚房／Halal餐廳／友善餐廳同屬一張申請表，細項請到「申請內容」的申請項目確認。">
+            <p className="text-base font-semibold">{categoryName}</p>
+            {supplementFor("category") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("category")?.publicComment}</p> : null}
+          </Field>
+          {draft.status === "DRAFT" ? (
+            <Field label="申請表分類" hint="只有未送件草稿可改；改到不相容的表會清掉額外欄位。一般請維持選方案對應的分類。">
+              <CategorySelect value={draft.categoryId} onChange={(categoryId) => { setDraft({ ...draft, categoryId }); setDirty(true); }} />
+            </Field>
+          ) : null}
+        </div>
       ) : null}
       {step === 1 ? (
         <div className="grid gap-3 md:grid-cols-2">
-          <Field id={issueAnchorId("organizationName")} required label="業者名稱">{supplementFor("organizationName") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("organizationName")?.publicComment}</p> : null}<TextInput value={draft.organizationName ?? ""} onChange={(event) => { setDraft({ ...draft, organizationName: event.target.value }); setDirty(true); }} /></Field>
+          <p className="md:col-span-2 text-sm text-[var(--muted)]">單位電話、負責人、營業登記名稱／地址已自單位資料帶入，可再修改（只影響本申請）。</p>
+          <Field id={issueAnchorId("organizationName")} required label="單位名稱（中文）">{supplementFor("organizationName") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("organizationName")?.publicComment}</p> : null}<TextInput value={draft.organizationName ?? ""} onChange={(event) => { setDraft({ ...draft, organizationName: event.target.value }); setDirty(true); }} /></Field>
           <Field id={issueAnchorId("taxId")} label="統一編號" hint="沒有統編可以留空。有填的話暫定 8 位數字。">{supplementFor("taxId") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("taxId")?.publicComment}</p> : null}<TextInput value={draft.taxId ?? ""} onChange={(event) => { setDraft({ ...draft, taxId: event.target.value }); setDirty(true); }} /></Field>
-          <Field id={issueAnchorId("contactName")} required label="聯絡人">{supplementFor("contactName") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("contactName")?.publicComment}</p> : null}<TextInput value={draft.contactName ?? ""} onChange={(event) => { setDraft({ ...draft, contactName: event.target.value }); setDirty(true); }} /></Field>
-          <Field id={issueAnchorId("contactPhone")} required label="電話">{supplementFor("contactPhone") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("contactPhone")?.publicComment}</p> : null}<TextInput value={draft.contactPhone ?? ""} onChange={(event) => { setDraft({ ...draft, contactPhone: event.target.value }); setDirty(true); }} /></Field>
+          <Field id={issueAnchorId("contactName")} required label="負責人">{supplementFor("contactName") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("contactName")?.publicComment}</p> : null}<TextInput value={draft.contactName ?? ""} onChange={(event) => { setDraft({ ...draft, contactName: event.target.value }); setDirty(true); }} /></Field>
+          <Field id={issueAnchorId("contactPhone")} required label="單位電話">{supplementFor("contactPhone") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("contactPhone")?.publicComment}</p> : null}<TextInput value={draft.contactPhone ?? ""} onChange={(event) => { setDraft({ ...draft, contactPhone: event.target.value }); setDirty(true); }} /></Field>
           <Field id={issueAnchorId("contactEmail")} required label="Email">{supplementFor("contactEmail") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("contactEmail")?.publicComment}</p> : null}<TextInput value={draft.contactEmail ?? ""} onChange={(event) => { setDraft({ ...draft, contactEmail: event.target.value }); setDirty(true); }} /></Field>
-          <Field id={issueAnchorId("organizationAddress")} required label="地址">{supplementFor("organizationAddress") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("organizationAddress")?.publicComment}</p> : null}<TextInput value={draft.organizationAddress ?? ""} onChange={(event) => { setDraft({ ...draft, organizationAddress: event.target.value }); setDirty(true); }} /></Field>
+          <Field id={issueAnchorId("organizationAddress")} required label="單位地址（中文）">{supplementFor("organizationAddress") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("organizationAddress")?.publicComment}</p> : null}<TextInput value={draft.organizationAddress ?? ""} onChange={(event) => { setDraft({ ...draft, organizationAddress: event.target.value }); setDirty(true); }} /></Field>
+          <Field id={issueAnchorId("businessRegistrationName")} required label="營業登記名稱">{supplementFor("businessRegistrationName") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("businessRegistrationName")?.publicComment}</p> : null}<TextInput value={draft.businessRegistrationName ?? ""} onChange={(event) => { setDraft({ ...draft, businessRegistrationName: event.target.value }); setDirty(true); }} /></Field>
+          <Field id={issueAnchorId("businessRegistrationAddress")} required label="營業登記地址">{supplementFor("businessRegistrationAddress") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("businessRegistrationAddress")?.publicComment}</p> : null}<TextInput value={draft.businessRegistrationAddress ?? ""} onChange={(event) => { setDraft({ ...draft, businessRegistrationAddress: event.target.value }); setDirty(true); }} /></Field>
         </div>
       ) : null}
       {step === 2 ? (
@@ -643,6 +1019,7 @@ export function ApplicationEditPage() {
       {step === 3 ? (
         <div className="space-y-3">
           <OrganizationDocumentsPanel mode="download" />
+          <p className="text-sm text-[var(--muted)]">單位資料裡的「公司營業登記」「行業許可證」會自動帶入對應附件；沒有的項目再另外上傳。</p>
           {draft.definition.fields.some((field) => field.key === "mealBreakfast") && draft.definition.attachmentRequirements.filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, draft.formData)).length === 0 ? <p className="text-sm text-[var(--muted)]">請先回到申請內容，勾選這次要驗證的項目。勾了以後，這裡才出現要上傳的檔案。</p> : null}
           {draft.definition.attachmentRequirements.filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, draft.formData)).map((requirement) => {
             const files = draft.attachments.filter((item) => item.requirementKey === requirement.key && !item.capturedOnSite);
@@ -668,10 +1045,15 @@ export function ApplicationEditPage() {
                   ariaLabel={requirement.label}
                   onFiles={async (selected) => {
                     try {
+                      // 先把選取內容做成獨立 File，避免後續 await／清空 input 後 blob 失效。
+                      const snapshots = await Promise.all(selected.map(async (file) => {
+                        const bytes = await file.arrayBuffer();
+                        return new File([bytes], file.name || "upload", { type: file.type || "application/octet-stream", lastModified: file.lastModified });
+                      }));
                       const saved = await save();
                       if (!saved) return;
-                      const photos = selected.filter((file) => file.type.startsWith("image/"));
-                      const docs = selected.filter((file) => !file.type.startsWith("image/"));
+                      const photos = snapshots.filter((file) => file.type.startsWith("image/"));
+                      const docs = snapshots.filter((file) => !file.type.startsWith("image/"));
                       for (const file of docs) await services.upload(draft.id, requirement.key, file);
                       if (photos.length > 0) {
                         setAdjust({ key: requirement.key, files: photos });
@@ -747,7 +1129,7 @@ export function ApplicationEditPage() {
           onUse={async (file) => {
             await services.upload(draft.id, adjust.key, file);
             setMessage("照片已上傳，可以在下方查看。");
-            await client.invalidateQueries({ queryKey: ["application", applicationId] });
+            // 對話框還沒關完前不重抓列表，避免附件預覽 blob 邊換邊 revoke。
           }}
         />
       ) : null}
@@ -891,6 +1273,7 @@ function fieldText(item: ApplicationDetail, key: string) {
   const field = item.definition.fields.find((entry) => entry.key === key);
   const raw = item.formData[key];
   if (!field || raw === undefined || raw === null || raw === "") return "";
+  if (field.inputType === "table") return formatTableFieldValue(raw, field.columns);
   if (field.inputType === "select") return field.options?.find((option) => option.value === String(raw))?.label ?? String(raw);
   if (field.inputType === "checkbox") return raw === true ? "已勾選" : "未勾選";
   return String(raw);
@@ -908,17 +1291,18 @@ function setChecked(formData: ApplicationDetail["formData"], key: string, checke
 }
 
 function DefinitionField({ field, draft, setDraft, setDirty, supplementFor }: { field: CategoryField; draft: ApplicationDetail; setDraft: (value: ApplicationDetail) => void; setDirty: (value: boolean) => void; supplementFor: (key: string) => { publicComment: string } | undefined }) {
-  const write = (value: string | number | boolean) => {
+  const write = (value: string | number | boolean | FormDataTableRow[]) => {
     setDraft({ ...draft, formData: { ...draft.formData, [field.key]: value } });
     setDirty(true);
   };
   return (
     <Field id={issueAnchorId(`formData.${field.key}`)} required={fieldIsRequired(field, draft.formData)} label={field.label} hint={field.helpText}>
       {supplementFor(field.key) ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor(field.key)?.publicComment}</p> : null}
+      {field.inputType === "table" ? <FormDataTableField field={field} value={draft.formData[field.key]} onChange={(rows) => write(rows)} /> : null}
       {field.inputType === "textarea" ? <TextArea value={String(draft.formData[field.key] ?? "")} onChange={(event) => write(event.target.value)} /> : null}
       {field.inputType === "select" ? <SelectInput value={String(draft.formData[field.key] ?? "")} onChange={(event) => write(event.target.value)}><option value="">請選擇</option>{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</SelectInput> : null}
       {field.inputType === "checkbox" ? <input type="checkbox" checked={draft.formData[field.key] === true} onChange={(event) => { setDraft({ ...draft, formData: setChecked(draft.formData, field.key, event.target.checked) }); setDirty(true); }} /> : null}
-      {field.inputType !== "textarea" && field.inputType !== "select" && field.inputType !== "checkbox" ? <TextInput type={field.inputType === "number" ? "number" : field.inputType === "date" ? "date" : "text"} value={String(draft.formData[field.key] ?? "")} onChange={(event) => write(field.inputType === "number" ? Number(event.target.value) : event.target.value)} /> : null}
+      {field.inputType !== "table" && field.inputType !== "textarea" && field.inputType !== "select" && field.inputType !== "checkbox" ? <TextInput type={field.inputType === "number" ? "number" : field.inputType === "date" ? "date" : "text"} value={String(draft.formData[field.key] ?? "")} onChange={(event) => write(field.inputType === "number" ? Number(event.target.value) : event.target.value)} /> : null}
     </Field>
   );
 }
@@ -928,6 +1312,8 @@ function ApplicationContentStep({ draft, setDraft, setDirty, supplementFor }: { 
   const picks = new Set<string>(VERIFICATION_PICK_KEYS);
   const rest = certificate.rest.filter((field) => fieldIsVisible(field, draft.formData) && !picks.has(field.key));
   const pickFields = certificate.rest.filter((field) => picks.has(field.key));
+  const contractGroups = contractCheckboxGroupsForCategory(draft.categoryCode);
+  const contractChecks = contractChecksFromRecord(draft.formData);
   return (
     <div className="space-y-3">
       <Field id={issueAnchorId("siteName")} required label="單位名稱（中文）" hint="印在證書上的名稱。">{supplementFor("siteName") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("siteName")?.publicComment}</p> : null}<TextInput value={draft.siteName ?? ""} onChange={(event) => { setDraft({ ...draft, siteName: event.target.value }); setDirty(true); }} /></Field>
@@ -935,10 +1321,28 @@ function ApplicationContentStep({ draft, setDraft, setDirty, supplementFor }: { 
       <Field id={issueAnchorId("siteAddress")} required label="單位地址（中文）" hint="印在證書上的地址。">{supplementFor("siteAddress") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("siteAddress")?.publicComment}</p> : null}<TextInput value={draft.siteAddress ?? ""} onChange={(event) => { setDraft({ ...draft, siteAddress: event.target.value }); setDirty(true); }} /></Field>
       {certificate.addressEn ? <DefinitionField field={certificate.addressEn} draft={draft} setDraft={setDraft} setDirty={setDirty} supplementFor={supplementFor} /> : null}
       <Field id={issueAnchorId("applicationDescription")} required label="申請說明" hint="申請表沒有獨立的說明欄。這裡留給審查閱讀，送件仍要填。">{supplementFor("applicationDescription") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("applicationDescription")?.publicComment}</p> : null}<TextArea value={draft.applicationDescription ?? ""} onChange={(event) => { setDraft({ ...draft, applicationDescription: event.target.value }); setDirty(true); }} /></Field>
+      {contractGroups.length ? (
+        <Card className="space-y-2">
+          <VerificationCategoryChecks
+            categoryCode={draft.categoryCode}
+            value={contractChecks}
+            title="驗證類別／項目勾選"
+            hint="與選方案／合約項目相同；若已付款會自動帶入，仍可再調整。Halal產線／食用品請勾食品／非食品與驗證項目 1～7，再分開填商品名稱。"
+            onChange={(next) => {
+              const formData = { ...draft.formData };
+              for (const group of contractGroups) {
+                for (const item of group.items) formData[item.key] = Boolean(next[item.key]);
+              }
+              setDraft({ ...draft, formData });
+              setDirty(true);
+            }}
+          />
+        </Card>
+      ) : null}
       {pickFields.length ? (
         <Card className="space-y-2">
-          <p className="font-medium">驗證項目</p>
-          <p className="text-sm text-[var(--muted)]">可複選。早餐、午餐、晚餐、飲品、點心各自勾。旅宿含早餐與不含早餐只能擇一。體驗活動含食用品與不含食用品只能擇一。沒勾的附件不會出現。</p>
+          <p className="font-medium">餐點細項</p>
+          <p className="text-sm text-[var(--muted)]">可複選。早餐、午餐、晚餐、飲品、點心各自勾。沒勾的附件不會出現。</p>
           {pickFields.map((field) => (
             <label key={field.key} id={issueAnchorId(`formData.${field.key}`)} className="flex scroll-mt-24 items-center gap-2 text-sm">
               <input type="checkbox" checked={draft.formData[field.key] === true} onChange={(event) => { setDraft({ ...draft, formData: setChecked(draft.formData, field.key, event.target.checked) }); setDirty(true); }} />
@@ -954,32 +1358,50 @@ function ApplicationContentStep({ draft, setDraft, setDirty, supplementFor }: { 
 
 export function ApplicationPreview({ item, categoryName }: { item: ApplicationDetail; categoryName: string }) {
   const certificate = splitCertificateFields(item.definition.fields);
-  const rows: Array<[string, string]> = [
-    ["申請類別", categoryName],
-    ["業者名稱", item.organizationName ?? ""],
-    ["統一編號", item.taxId ?? ""],
-    ["聯絡人", item.contactName ?? ""],
-    ["電話", item.contactPhone ?? ""],
-    ["Email", item.contactEmail ?? ""],
-    ["地址", item.organizationAddress ?? ""],
-    ["單位名稱（中文）", item.siteName ?? ""],
-    ...(certificate.nameEn ? [[certificate.nameEn.label, fieldText(item, certificate.nameEn.key)] as [string, string]] : []),
-    ["單位地址（中文）", item.siteAddress ?? ""],
-    ...(certificate.addressEn ? [[certificate.addressEn.label, fieldText(item, certificate.addressEn.key)] as [string, string]] : []),
-    ["申請說明", item.applicationDescription ?? ""],
-    ...certificate.rest.filter((field) => fieldIsVisible(field, item.formData)).map((field) => [field.label, fieldText(item, field.key)] as [string, string]),
+  const picks = new Set<string>(VERIFICATION_PICK_KEYS);
+  const contentFields = certificate.rest.filter((field) => fieldIsVisible(field, item.formData) && !picks.has(field.key));
+  const pickFields = certificate.rest.filter((field) => picks.has(field.key) && fieldIsVisible(field, item.formData));
+  const contactRows: Array<{ key: string; label: string; value: string }> = [
+    { key: "category", label: "申請類別", value: categoryName },
+    { key: "organizationName", label: "單位名稱（中文）", value: item.organizationName ?? "" },
+    { key: "taxId", label: "統一編號", value: item.taxId ?? "" },
+    { key: "contactName", label: "負責人", value: item.contactName ?? "" },
+    { key: "contactPhone", label: "單位電話", value: item.contactPhone ?? "" },
+    { key: "contactEmail", label: "Email", value: item.contactEmail ?? "" },
+    { key: "organizationAddress", label: "單位地址（中文）", value: item.organizationAddress ?? "" },
+    { key: "businessRegistrationName", label: "營業登記名稱", value: item.businessRegistrationName ?? "" },
+    { key: "businessRegistrationAddress", label: "營業登記地址", value: item.businessRegistrationAddress ?? "" },
   ];
+  const contentRows: Array<{ key: string; label: string; value: string }> = [
+    { key: "siteName", label: "單位名稱（中文）", value: item.siteName ?? "" },
+    ...(certificate.nameEn ? [{ key: certificate.nameEn.key, label: certificate.nameEn.label, value: fieldText(item, certificate.nameEn.key) }] : []),
+    { key: "siteAddress", label: "單位地址（中文）", value: item.siteAddress ?? "" },
+    ...(certificate.addressEn ? [{ key: certificate.addressEn.key, label: certificate.addressEn.label, value: fieldText(item, certificate.addressEn.key) }] : []),
+    { key: "applicationDescription", label: "申請說明", value: item.applicationDescription ?? "" },
+    ...contentFields.map((field) => ({ key: field.key, label: field.label, value: fieldText(item, field.key) })),
+    ...pickFields.map((field) => ({ key: field.key, label: field.label, value: fieldText(item, field.key) })),
+  ];
+  function renderRows(rows: Array<{ key: string; label: string; value: string }>) {
+    return (
+      <div className="grid gap-3 sm:grid-cols-2">
+        {rows.map((row) => (
+          <div key={row.key} className={row.label === "申請說明" || (row.value ?? "").length > 40 ? "sm:col-span-2" : ""}>
+            <p className="text-xs text-[var(--muted)]">{row.label}</p>
+            <p className="whitespace-pre-wrap text-sm">{row.value || "未填"}</p>
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="space-y-4">
-      <Card>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {rows.map(([label, value]) => (
-            <div key={label} className={label === "申請說明" || (value ?? "").length > 40 ? "sm:col-span-2" : ""}>
-              <p className="text-xs text-[var(--muted)]">{label}</p>
-              <p className="whitespace-pre-wrap text-sm">{value || "未填"}</p>
-            </div>
-          ))}
-        </div>
+      <Card className="space-y-3">
+        <h2 className="font-medium">業者與聯絡資料</h2>
+        {renderRows(contactRows)}
+      </Card>
+      <Card className="space-y-3">
+        <h2 className="font-medium">申請內容</h2>
+        {renderRows(contentRows)}
       </Card>
       {(() => {
         const requirements = item.definition.attachmentRequirements.filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, item.formData));
@@ -1036,6 +1458,12 @@ export function ApplicationDetailPage() {
   const services = useServices();
   const application = useQuery({ queryKey: ["application", applicationId], queryFn: () => services.application(applicationId) });
   const events = useQuery({ queryKey: ["events", applicationId], queryFn: () => services.events(applicationId) });
+  useEffect(() => {
+    if (!application.data) return;
+    if (window.location.hash !== "#site-review-record") return;
+    const node = document.getElementById("site-review-record");
+    if (node) node.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [application.data, applicationId]);
   if (application.isLoading) return <p>載入中…</p>;
   if (!application.data) return <ErrorText message="找不到案件" />;
   const item = application.data;
@@ -1046,8 +1474,18 @@ export function ApplicationDetailPage() {
         <Button className="no-print" variant="secondary" onClick={() => window.print()}>列印</Button>
       </div>
       <Badge tone={applicationStatusLabels[item.status].tone}>{applicationStatusLabels[item.status].label}</Badge>
-      <ApplicationPreview item={item} categoryName={item.categoryName} />
-      {(item.fieldReviews ?? []).some((review) => review.needsSupplement) ? (
+      <ApplicationPreview
+        item={item}
+        categoryName={verificationSubtypeLabel({
+          categoryCode: item.categoryCode,
+          categoryName: item.categoryName,
+          applyType: typeof item.formData?.applyType === "string" ? item.formData.applyType : null,
+          verificationChecks: Object.fromEntries(
+            Object.entries(item.formData ?? {}).map(([key, value]) => [key, value === true]),
+          ),
+        })}
+      />
+      {item.status === "NEED_SUPPLEMENT" && (item.fieldReviews ?? []).some((review) => review.needsSupplement) ? (
         <SupplementJumpList
           reviews={item.fieldReviews ?? []}
           definition={item.definition}
@@ -1056,11 +1494,48 @@ export function ApplicationDetailPage() {
           }}
         />
       ) : null}
+      <PortalSiteCheckRecord item={item} />
       <Card>
         <h2 className="font-medium">歷程與公開意見</h2>
         {(events.data ?? []).length === 0 ? <p className="text-sm text-[var(--muted)]">尚無送審紀錄。</p> : events.data?.map((event) => <p key={event.id} className="mt-2 text-sm">{formatTaipei(event.createdAt)} {event.actorName} {event.action} {event.publicComment ?? ""}</p>)}
       </Card>
     </div>
+  );
+}
+
+function PortalSiteCheckRecord({ item }: { item: ApplicationDetail }) {
+  const checks = item.siteChecks ?? [];
+  const showEmpty = checks.length === 0
+    && (item.status === "FINAL_REVIEW" || item.status === "APPROVED" || item.status === "REJECTED");
+  if (checks.length === 0 && !showEmpty) return null;
+  const labelsByKey = new Map(
+    item.definition.attachmentRequirements.map((requirement) => [requirement.key, requirement.label] as const),
+  );
+  return (
+    <Card id="site-review-record" className="scroll-mt-4 space-y-3">
+      <h2 className="font-medium">複審結果與簽名告知</h2>
+      <p className="text-sm text-[var(--muted)]">現場複審時每項通過／未通過的結果，以及業者簽名表示已被告知。</p>
+      {checks.length === 0 ? (
+        <p className="text-sm text-[var(--muted)]">此案尚無逐項簽名紀錄（可能為舊案或複審未逐項登錄）。案件狀態仍可作為查核結果參考。</p>
+      ) : null}
+      {checks.map((check) => {
+        const label = labelsByKey.get(check.key) ?? check.key;
+        const signer = check.acknowledgerName?.trim() ?? "";
+        return (
+          <div key={check.key} className="space-y-2 border-t border-[var(--line)] pt-3">
+            <p className="text-sm font-medium">{label}</p>
+            <p className="text-sm">
+              結果：{check.result === "pass" ? "通過" : "沒通過"}
+              {siteCheckAcknowledged(check) ? ` · 簽名人 ${signer}` : " · 尚未簽名告知"}
+              {check.acknowledgedAt ? ` · ${formatTaipei(check.acknowledgedAt)}` : ""}
+            </p>
+            {check.signatureDataUrl ? (
+              <img src={check.signatureDataUrl} alt={`${label}業者簽名`} className="max-h-28 rounded border border-[var(--line)] bg-white" />
+            ) : null}
+          </div>
+        );
+      })}
+    </Card>
   );
 }
 

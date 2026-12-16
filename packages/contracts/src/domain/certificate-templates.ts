@@ -1,3 +1,4 @@
+import { baseVerificationCategoryCode } from "./application-category-cards";
 import { sanitizeContractHtml } from "./official-contract";
 
 /**
@@ -237,8 +238,15 @@ function hasDrinkSnack(input: CertificateMatchInput) {
 }
 
 export function matchCertificateTemplates(input: CertificateMatchInput): CertificateTemplateDef[] {
-  const code = input.categoryCode;
-  const applyType = (input.applyType ?? "").trim();
+  const rawCode = (input.categoryCode ?? "").trim();
+  const code = baseVerificationCategoryCode(rawCode);
+  // 卡別 code 可直接推 applyType，避免 formData 缺 applyType 時找不到範本。
+  let applyType = (input.applyType ?? "").trim();
+  if (!applyType) {
+    if (rawCode === "CAT_01K") applyType = "halal_kitchen";
+    else if (rawCode === "CAT_01R") applyType = "halal_restaurant";
+    else if (rawCode === "CAT_01F") applyType = "friendly_restaurant";
+  }
 
   if (code === "CAT_01") {
     if (applyType === "halal_kitchen") return pick("HALAL_KITCHEN");
@@ -256,7 +264,9 @@ export function matchCertificateTemplates(input: CertificateMatchInput): Certifi
   if (code === "CAT_03") {
     if (applyType === "with_breakfast") return pick("MFA_WITH_BREAKFAST");
     if (applyType === "without_breakfast") return pick("MFA_WITHOUT_BREAKFAST");
-    return [];
+    // 旅宿未填含早／不含早時仍給預設範本，避免未核證書頁無法發證。
+    if (hasMainMeal(input) || input.mealBreakfast) return pick("MFA_WITH_BREAKFAST");
+    return pick("MFA_WITHOUT_BREAKFAST");
   }
   if (code === "CAT_04") return pick("MFS_STORE");
   if (code === "CAT_05") return pick("MFTA_TRAVEL");

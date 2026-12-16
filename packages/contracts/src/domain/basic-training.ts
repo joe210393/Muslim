@@ -74,7 +74,7 @@ export function canStartVerificationApplication(input: {
 }): { ok: true } | { ok: false; message: string } {
   if (!input.requireBasicBeforeApply) return { ok: true };
   if (input.basicPassed) return { ok: true };
-  return { ok: false, message: "請先完成基礎教育訓練（內容與測驗）後再申請驗證" };
+  return { ok: false, message: "請先完成驗證須知影片後再申請驗證" };
 }
 
 export function requiredModulesComplete(input: {
@@ -83,6 +83,19 @@ export function requiredModulesComplete(input: {
 }): boolean {
   const done = new Set(input.completedModuleIds);
   return input.requiredModuleIds.every((id) => done.has(id));
+}
+
+/**
+ * 驗證須知通過要看的模組：
+ * - 有勾「必做」→ 只看必做；
+ * - 全都沒勾必做但有影片 → 改看全部有影片的（避免管理者漏勾必做時永遠過不了）。
+ */
+export function basicGateModuleIds(modules: Array<{ id: string; isRequired: boolean; youtubeUrl?: string | null }>): string[] {
+  const required = modules.filter((item) => item.isRequired).map((item) => item.id);
+  if (required.length > 0) return required;
+  return modules
+    .filter((item) => Boolean(item.youtubeUrl?.trim()))
+    .map((item) => item.id);
 }
 
 export function validateCompanyTrainingRequest(input: {
@@ -150,7 +163,16 @@ export type QuestionBankRow = {
   prompt: string;
   options: string[];
   correctIndex: number;
+  wizardCardId?: string;
+  track?: "BASIC" | "ADVANCED";
 };
+
+function normalizeTrack(value: unknown): "BASIC" | "ADVANCED" | undefined {
+  const raw = String(value ?? "").trim().toUpperCase();
+  if (raw === "ADVANCED" || raw === "進階") return "ADVANCED";
+  if (raw === "BASIC" || raw === "基礎" || raw === "") return raw ? "BASIC" : undefined;
+  return undefined;
+}
 
 export function parseQuestionBankUpload(raw: string): { rows: QuestionBankRow[]; error?: string } {
   const text = raw.replace(/^\uFEFF/, "").trim();
@@ -162,7 +184,7 @@ export function parseQuestionBankUpload(raw: string): { rows: QuestionBankRow[];
       if (!Array.isArray(list) || list.length === 0) return { rows: [], error: "JSON 須為題目陣列" };
       const rows: QuestionBankRow[] = [];
       for (const [index, item] of list.entries()) {
-        const row = item as Partial<QuestionBankRow>;
+        const row = item as Partial<QuestionBankRow> & { category?: string; wizardCardId?: string; track?: string };
         if (!row.prompt?.trim() || !Array.isArray(row.options) || row.options.length < 2) {
           return { rows: [], error: `第 ${index + 1} 題格式不完整` };
         }
@@ -173,6 +195,8 @@ export function parseQuestionBankUpload(raw: string): { rows: QuestionBankRow[];
           prompt: String(row.prompt).trim(),
           options: row.options.map((option) => String(option).trim()).filter(Boolean),
           correctIndex: row.correctIndex as number,
+          wizardCardId: String(row.wizardCardId ?? row.category ?? "general").trim() || "general",
+          track: normalizeTrack(row.track) ?? "BASIC",
         });
       }
       return { rows };
@@ -186,15 +210,17 @@ export function parseQuestionBankUpload(raw: string): { rows: QuestionBankRow[];
   for (const [index, line] of lines.entries()) {
     if (index === 0 && /prompt|題目/i.test(line)) continue;
     const parts = line.includes("\t") ? line.split("\t") : line.split(",");
-    if (parts.length < 3) return { rows: [], error: `第 ${index + 1} 行欄位不足（題目,選項以|分隔,正解索引）` };
+    if (parts.length < 3) return { rows: [], error: `第 ${index + 1} 行欄位不足（題目,選項以|分隔,正解索引[,類別代碼,課程軌]）` };
     const prompt = parts[0]!.trim();
     const options = parts[1]!.split("|").map((item) => item.trim()).filter(Boolean);
     const correctIndex = Number(parts[2]!.trim());
+    const wizardCardId = (parts[3]?.trim() || "general") || "general";
+    const track = normalizeTrack(parts[4]) ?? "BASIC";
     if (!prompt || options.length < 2) return { rows: [], error: `第 ${index + 1} 行題目或選項不足` };
     if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= options.length) {
       return { rows: [], error: `第 ${index + 1} 行正解索引無效` };
     }
-    rows.push({ prompt, options, correctIndex });
+    rows.push({ prompt, options, correctIndex, wizardCardId, track });
   }
   if (rows.length === 0) return { rows: [], error: "沒有讀到任何題目" };
   return { rows };

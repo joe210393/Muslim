@@ -27,6 +27,8 @@ const FIXED_REVIEW_PATHS = new Set([
   "contactPhone",
   "contactEmail",
   "organizationAddress",
+  "businessRegistrationName",
+  "businessRegistrationAddress",
   "siteName",
   "siteAddress",
   "applicationDescription",
@@ -51,6 +53,8 @@ export function stepForIssuePath(path: string): number {
     || path === "contactPhone"
     || path === "contactEmail"
     || path === "organizationAddress"
+    || path === "businessRegistrationName"
+    || path === "businessRegistrationAddress"
   ) return 1;
   if (path.startsWith("formData.") || path === "siteName" || path === "siteAddress" || path === "applicationDescription") return 2;
   if (path.startsWith("attachments.") || path.startsWith("attachment:")) return 3;
@@ -68,12 +72,14 @@ export function describeSubmitIssue(path: string, message: string, definition: C
   } else if (path.startsWith("attachments.")) {
     const key = path.slice("attachments.".length);
     fieldLabel = definition.attachmentRequirements.find((item) => item.key === key)?.label ?? fieldLabel;
-  } else if (path === "organizationName") fieldLabel = "業者名稱";
+  }   else if (path === "organizationName") fieldLabel = "單位名稱（中文）";
   else if (path === "taxId") fieldLabel = "統一編號";
-  else if (path === "contactName") fieldLabel = "聯絡人";
-  else if (path === "contactPhone") fieldLabel = "電話";
+  else if (path === "contactName") fieldLabel = "負責人";
+  else if (path === "contactPhone") fieldLabel = "單位電話";
   else if (path === "contactEmail") fieldLabel = "Email";
-  else if (path === "organizationAddress") fieldLabel = "地址";
+  else if (path === "organizationAddress") fieldLabel = "單位地址（中文）";
+  else if (path === "businessRegistrationName") fieldLabel = "營業登記名稱";
+  else if (path === "businessRegistrationAddress") fieldLabel = "營業登記地址";
   else if (path === "siteName") fieldLabel = "單位名稱（中文）";
   else if (path === "siteAddress") fieldLabel = "單位地址（中文）";
   else if (path === "applicationDescription") fieldLabel = "申請說明";
@@ -100,6 +106,8 @@ export function validateApplicationStep(
     | "contactPhone"
     | "contactEmail"
     | "organizationAddress"
+    | "businessRegistrationName"
+    | "businessRegistrationAddress"
     | "siteName"
     | "siteAddress"
     | "applicationDescription"
@@ -115,11 +123,13 @@ export function validateApplicationStep(
     return issues;
   }
   if (step === 1) {
-    pushRequired(draft.organizationName, "organizationName", "業者名稱", issues);
+    pushRequired(draft.organizationName, "organizationName", "單位名稱（中文）", issues);
     pushRequired(draft.contactName, "contactName", "聯絡人", issues);
-    pushRequired(draft.contactPhone, "contactPhone", "電話", issues);
+    pushRequired(draft.contactPhone, "contactPhone", "單位電話", issues);
     pushRequired(draft.contactEmail, "contactEmail", "Email", issues);
-    pushRequired(draft.organizationAddress, "organizationAddress", "地址", issues);
+    pushRequired(draft.organizationAddress, "organizationAddress", "單位地址（中文）", issues);
+    pushRequired(draft.businessRegistrationName, "businessRegistrationName", "營業登記名稱", issues);
+    pushRequired(draft.businessRegistrationAddress, "businessRegistrationAddress", "營業登記地址", issues);
     if (draft.taxId?.trim() && !/^\d{8}$/.test(draft.taxId.trim())) {
       issues.push({ path: "taxId", message: "統一編號暫定為 8 位數字" });
     }

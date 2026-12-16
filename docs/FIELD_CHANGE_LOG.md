@@ -4,6 +4,9 @@
 
 | 日期 | 變更 | 處理 |
 |---|---|---|
+| 2026-12-15 | 未付款可手動展延 `dueAt` | 無新欄位。`POST /admin/payments/extend-due`；後台未付款「展延期限」；退回單據仍不自動延長 |
+| 2026-12-15 | 問卷營運：題庫／定義／答卷快照 | migration `20261215140000_renewal_survey_ops`。`survey_questions`、`survey_definitions`、`renewal_survey_responses`；權限 `reports.export`；後台 `/admin/surveys*` |
+| 2026-12-15 | 續約折扣％進營運設定 | migration `20261215130000_renewal_discount_percent`。`operation_settings.renewal_discount_percent`（0–100）；全域設定可改；報價一鍵套用折後目錄價 |
 | 2026-12-01 | 測驗邀請用途＋業者可寄 | migration `20261201220000_quiz_mail_purpose`。`quiz_mail_purpose`（OFFLINE／ONLINE）、`organization_id`。管理員＝線下課；業者＝公司線上課 |
 | 2026-12-01 | 免註冊 Email 線上測驗＋訓練方案 | migration `20261201210000_quiz_mail_and_training_plan`。`quiz_mail_invites`；`plan_kind`（VERIFICATION／TRAINING）掛在 `service_plans`／`payment_records`。公開 `/quiz/:token`；訓練核帳在教育訓練 |
 | 2026-12-01 | 一般課 Email 測驗邀請 | migration `20261201200000_course_quiz_invite`。`course_quiz_invites`；`notification_type` 增 `QUIZ_INVITE`。寄送可選 10／20 題 |

@@ -5,6 +5,7 @@ import {
   ConfigurationStatus,
   CourseStatus,
   CourseDelivery,
+  TrainingTrack,
   EnrollmentStatus,
   CompanyTrainingRequestStatus,
   ImportBatchStatus,
@@ -42,6 +43,7 @@ export const applicationActionSchema = enumSchema(ApplicationAction);
 export const configurationStatusSchema = enumSchema(ConfigurationStatus);
 export const courseStatusSchema = enumSchema(CourseStatus);
 export const courseDeliverySchema = enumSchema(CourseDelivery);
+export const trainingTrackSchema = enumSchema(TrainingTrack);
 export const enrollmentStatusSchema = enumSchema(EnrollmentStatus);
 export const attendanceStatusSchema = enumSchema(AttendanceStatus);
 export const companyTrainingRequestStatusSchema = enumSchema(CompanyTrainingRequestStatus);

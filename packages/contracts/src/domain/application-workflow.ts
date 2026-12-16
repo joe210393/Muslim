@@ -58,16 +58,17 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
       if (input.status !== ApplicationStatus.SUBMITTED) {
         return { ok: false, message: "只有已送件案件可以開始初審" };
       }
-      if (!input.hasAssignee) return { ok: false, message: "需先指派承辦人" };
       if (input.role === UserRole.APPLICANT) return { ok: false, message: "業者不能開始審查" };
-      if (input.role === UserRole.CASE_OFFICER && !input.isAssignee) {
-        return { ok: false, message: "只有指派承辦人或管理員可以開始初審" };
+      // 管理員不必被派案即可動；承辦僅限受派者。
+      if (input.role === UserRole.ADMIN) {
+        return { ok: true, toStatus: ApplicationStatus.INITIAL_REVIEW, nextResumeStatus: null };
       }
-      return {
-        ok: true,
-        toStatus: ApplicationStatus.INITIAL_REVIEW,
-        nextResumeStatus: null,
-      };
+      if (input.role === UserRole.CASE_OFFICER) {
+        if (!input.hasAssignee) return { ok: false, message: "需先指派承辦人" };
+        if (!input.isAssignee) return { ok: false, message: "只有指派承辦人或管理員可以開始初審" };
+        return { ok: true, toStatus: ApplicationStatus.INITIAL_REVIEW, nextResumeStatus: null };
+      }
+      return { ok: false, message: "只有承辦人或管理員可以開始初審" };
     case ApplicationAction.PASS_INITIAL:
       if (input.status !== ApplicationStatus.INITIAL_REVIEW) {
         return { ok: false, message: "目前不是初審階段" };
@@ -89,7 +90,10 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
         nextResumeStatus: null,
       };
     case ApplicationAction.APPROVE:
-      if (input.role !== UserRole.ADMIN) return { ok: false, message: "只有管理員可以核定" };
+      // 流程由有「核定與發證」的承辦執行；管理員可覆寫支援，不是流程必要角色。
+      if (input.role !== UserRole.ADMIN && input.role !== UserRole.CASE_OFFICER) {
+        return { ok: false, message: "只有承辦或管理員可以核定" };
+      }
       if (input.status !== ApplicationStatus.FINAL_REVIEW) {
         return { ok: false, message: "只有待核定案件可以核定" };
       }
@@ -103,7 +107,9 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
         return { ok: false, message: "只有審查中的案件可以要求補件" };
       }
       if (input.status === ApplicationStatus.FINAL_REVIEW) {
-        if (input.role !== UserRole.ADMIN) return { ok: false, message: "待核定階段僅管理員可要求補件" };
+        if (input.role !== UserRole.ADMIN && input.role !== UserRole.CASE_OFFICER) {
+          return { ok: false, message: "待核定階段僅承辦或管理員可要求補件" };
+        }
       } else if (!canProcessStage(input)) {
         return { ok: false, message: "沒有要求補件的權限" };
       }
@@ -126,7 +132,18 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
         nextResumeStatus: null,
       };
     case ApplicationAction.REJECT:
-      if (input.role !== UserRole.ADMIN) return { ok: false, message: "只有管理員可以退件" };
+      // 補件中舊案結案仍限管理員支援；審查中退件由有核定權的承辦執行，管理員可覆寫。
+      if (input.status === ApplicationStatus.NEED_SUPPLEMENT) {
+        if (input.role !== UserRole.ADMIN) return { ok: false, message: "補件中結案僅管理員可退件" };
+        return {
+          ok: true,
+          toStatus: ApplicationStatus.REJECTED,
+          nextResumeStatus: null,
+        };
+      }
+      if (input.role !== UserRole.ADMIN && input.role !== UserRole.CASE_OFFICER) {
+        return { ok: false, message: "只有承辦或管理員可以退件" };
+      }
       if (!isReviewResumeStatus(input.status)) {
         return { ok: false, message: "只有審查中的案件可以退件" };
       }

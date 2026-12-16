@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { passwordSchema, userRoleSchema } from "./common";
 
+const phoneSchema = z
+  .string()
+  .trim()
+  .min(1, "請填寫單位電話")
+  .max(30)
+  .regex(/^[0-9+\-()\s]{8,30}$/, "電話格式不正確");
+
 export const registerRequestSchema = z
   .object({
     displayName: z.string().trim().min(1).max(100),
@@ -8,7 +15,15 @@ export const registerRequestSchema = z
     password: passwordSchema,
     confirmPassword: z.string(),
     organizationName: z.string().trim().min(1).max(200),
+    organizationNameEn: z.string().trim().min(1).max(200),
     taxId: z.string().trim().regex(/^\d{8}$/, "統一編號暫定為 8 位數字（海外規則待確認）"),
+    /** 單位負責人；寫入 Organization.contactName，申請草稿會帶入。 */
+    contactName: z.string().trim().min(1, "請填寫負責人姓名").max(100),
+    contactPhone: phoneSchema,
+    address: z.string().trim().min(1).max(300),
+    addressEn: z.string().trim().min(1).max(300),
+    businessRegistrationName: z.string().trim().min(1).max(200),
+    businessRegistrationAddress: z.string().trim().min(1).max(300),
   })
   .refine((value) => value.password === value.confirmPassword, {
     path: ["confirmPassword"],

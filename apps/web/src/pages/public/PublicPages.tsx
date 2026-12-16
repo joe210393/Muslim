@@ -1,11 +1,11 @@
-import { loginRequestSchema, registerRequestSchema, courseStatusLabels } from "@mf/contracts";
+import { loginRequestSchema, registerRequestSchema, courseDeliveryLabels, courseDisplayStatus, courseOccupancyLabel, courseSessionModeLabel, trainingTrackLabels } from "@mf/contracts";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { useServices, useSession } from "../../app/session";
 import { CourseCalendar } from "../../components/CourseCalendar";
-import { Badge, Button, Card, ErrorText, Field, PageHeader, PageMedia, PasswordInput, TextInput } from "../../components/ui";
+import { Badge, Button, Card, ErrorText, Field, NoticeText, PageMedia, PasswordInput, TextInput, failNotice, type Notice } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { ClientError } from "../../services/types";
 import { useState } from "react";
@@ -35,10 +35,14 @@ export function CourseCatalog() {
                 <div className="space-y-2 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-2xl">{course.title}</h2>
-                    <Badge tone={courseStatusLabels[course.status].tone}>{courseStatusLabels[course.status].label}</Badge>
+                    <Badge tone={courseDisplayStatus(course).tone}>{courseDisplayStatus(course).label}</Badge>
                   </div>
                   <p className="line-clamp-3 text-sm leading-6 text-[var(--muted)]">{course.description}</p>
-                  <p className="text-sm text-[var(--muted)]">{formatTaipei(course.startsAt)} · {course.delivery === "ONLINE" ? "線上課程" : course.location}</p>
+                  <p className="text-sm text-[var(--muted)]">
+                    {courseSessionModeLabel(course) ?? formatTaipei(course.startsAt)}
+                    {" · "}
+                    {course.delivery === "ONLINE" ? "線上課程" : course.location}
+                  </p>
                 </div>
               </Link>
             </article>
@@ -54,43 +58,185 @@ export function CourseDetailPage() {
   const services = useServices();
   const session = useSession();
   const course = useQuery({ queryKey: ["course", courseId], queryFn: () => services.course(courseId) });
-  const [message, setMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [guestForm, setGuestForm] = useState({
+    nameZh: "",
+    organizationUnit: "",
+    jobTitle: "",
+    phone: "",
+    email: "",
+  });
+  const [guestBusy, setGuestBusy] = useState(false);
   if (course.isLoading) return <p>載入中…</p>;
   if (course.isError || !course.data) return <ErrorText message="找不到課程" />;
   const item = course.data;
+  const display = courseDisplayStatus(item);
+  const full = item.remainingSeats === 0;
+  const now = Date.now();
+  const inRegistrationWindow = now >= Date.parse(item.registrationOpensAt) && now <= Date.parse(item.registrationClosesAt);
+  const guestAllowed = !item.requireLoginToEnroll;
+  const canGuestRegister = guestAllowed && item.status === "PUBLISHED" && !full && inRegistrationWindow;
+
+  async function submitGuest() {
+    if (guestBusy) return;
+    if (!guestForm.nameZh.trim() || !guestForm.organizationUnit.trim() || !guestForm.jobTitle.trim() || !guestForm.phone.trim() || !guestForm.email.trim()) {
+      setNotice(failNotice("請完整填寫姓名、單位、職稱、電話與 Email"));
+      return;
+    }
+    setGuestBusy(true);
+    setNotice(null);
+    try {
+      await services.registerPublicCourse(item.id, guestForm);
+      setNotice("報名成功！我們已收到您的資料。");
+      setGuestForm({ nameZh: "", organizationUnit: "", jobTitle: "", phone: "", email: "" });
+      await course.refetch();
+    } catch (error) {
+      setNotice(failNotice(error instanceof ClientError ? error.message : "報名失敗"));
+    } finally {
+      setGuestBusy(false);
+    }
+  }
+
   return (
-    <div className="space-y-4">
-      <PageHeader eyebrow="教育訓練" title={item.title} lede={item.description} />
-      <PageMedia imageUrl={item.imageUrl} youtubeUrl={item.youtubeUrl} />
-      {item.isDemo ? <Badge tone="warning">示範課程</Badge> : null}
-      <Card>
-        <p>時間：{formatTaipei(item.startsAt)} 至 {formatTaipei(item.endsAt)}</p>
-        <p>{item.delivery === "ONLINE" ? "線上課程。報名後在教育訓練觀看影片，看完時間的三分之二才算通過。" : `地點：${item.location}`}</p>
-        <p>課程 {item.durationMinutes} 分鐘{item.delivery === "OFFLINE" ? `，完課門檻 ${item.requiredAttendanceMinutes} 分鐘（示範規則，不作為申請資格的硬性阻擋）` : ""}</p>
-        <p>名額 {item.capacity}，剩餘 {item.remainingSeats}。額滿時不提供候補。</p>
-        <p>報名期間：{formatTaipei(item.registrationOpensAt)} 至 {formatTaipei(item.registrationClosesAt)}</p>
+    <div className="space-y-6">
+      <header className="overflow-hidden rounded-xl border border-[var(--line)] bg-[linear-gradient(135deg,var(--surface)_0%,var(--panel)_100%)]">
+        <div className={`grid ${item.imageUrl ? "lg:grid-cols-[280px_1fr]" : ""}`}>
+          {item.imageUrl ? (
+            <div className="relative min-h-48 bg-[var(--panel)] lg:min-h-full">
+              <img src={item.imageUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
+            </div>
+          ) : null}
+          <div className="space-y-4 px-5 py-6 sm:px-7">
+            <div className="flex flex-wrap gap-2">
+              {item.isDemo ? <Badge tone="warning">示範課程</Badge> : null}
+              <Badge tone={display.tone}>{display.label}</Badge>
+              <Badge tone="neutral">{trainingTrackLabels[item.track ?? "BASIC"].label}</Badge>
+              <Badge tone="neutral">{courseDeliveryLabels[item.delivery].label}</Badge>
+            </div>
+            <h1 className="text-3xl leading-tight sm:text-4xl">{item.title}</h1>
+            {item.description ? <p className="max-w-2xl whitespace-pre-wrap text-sm leading-6 text-[var(--muted)]">{item.description}</p> : null}
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-[var(--muted)]">上課期間</dt>
+                <dd className="mt-0.5 font-medium">{courseSessionModeLabel(item) ?? `${formatTaipei(item.startsAt)} 至 ${formatTaipei(item.endsAt)}`}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">{item.delivery === "ONLINE" ? "上課方式" : "地點"}</dt>
+                <dd className="mt-0.5 font-medium">{item.delivery === "ONLINE" ? (item.selfPaced ? "線上隨到隨學" : "線上課程") : (item.location || "—")}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">認證時數</dt>
+                <dd className="mt-0.5 font-medium">{Math.round((item.durationMinutes / 60) * 10) / 10} 小時</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted)]">報名概況</dt>
+                <dd className="mt-0.5 font-medium">{courseOccupancyLabel(item)}</dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-[var(--muted)]">報名期間</dt>
+                <dd className="mt-0.5 font-medium">{formatTaipei(item.registrationOpensAt)} 至 {formatTaipei(item.registrationClosesAt)}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </header>
+
+      {item.youtubeUrl && item.delivery === "ONLINE" ? (
+        <Card className="space-y-2">
+          <p className="font-medium">課程連結預覽</p>
+          <PageMedia imageUrl={null} youtubeUrl={item.youtubeUrl} />
+          <p className="text-sm text-[var(--muted)]">報名後可取得完整上課資訊；隨到隨學課程可直接開啟連結。</p>
+        </Card>
+      ) : null}
+
+      <Card className="space-y-4">
+        <div>
+          <h2 className="text-xl font-medium">報名此課程</h2>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            {guestAllowed
+              ? "不必先有帳號。一次報名一人；送出後管理員會在名單看到您。"
+              : "本課程須登入業者帳號後才能報名。課訊可自由分享。"}
+          </p>
+        </div>
+        <NoticeText notice={notice} />
+        {full ? (
+          <p className="text-sm text-[var(--muted)]">已額滿，初版不提供候補。</p>
+        ) : !inRegistrationWindow ? (
+          <p className="text-sm text-[var(--muted)]">目前不在報名期間。</p>
+        ) : canGuestRegister ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="姓名" required>
+                <TextInput value={guestForm.nameZh} onChange={(event) => setGuestForm((current) => ({ ...current, nameZh: event.target.value }))} />
+              </Field>
+              <Field label="單位" required>
+                <TextInput value={guestForm.organizationUnit} onChange={(event) => setGuestForm((current) => ({ ...current, organizationUnit: event.target.value }))} />
+              </Field>
+              <Field label="職稱" required>
+                <TextInput value={guestForm.jobTitle} onChange={(event) => setGuestForm((current) => ({ ...current, jobTitle: event.target.value }))} />
+              </Field>
+              <Field label="電話" required>
+                <TextInput value={guestForm.phone} onChange={(event) => setGuestForm((current) => ({ ...current, phone: event.target.value }))} />
+              </Field>
+              <Field label="E-MAIL" required>
+                <TextInput type="email" value={guestForm.email} onChange={(event) => setGuestForm((current) => ({ ...current, email: event.target.value }))} />
+              </Field>
+            </div>
+            <Button disabled={guestBusy} onClick={() => void submitGuest()}>{guestBusy ? "送出中…" : "送出報名"}</Button>
+          </div>
+        ) : !guestAllowed && item.status === "PUBLISHED" && inRegistrationWindow && !full ? (
+          <div className="space-y-3">
+            {session.user?.role === "APPLICANT" ? (
+              <Button
+                onClick={async () => {
+                  try {
+                    await services.enroll(item.id);
+                    setNotice("已用業者帳號報名，請到會員區教育訓練填寫學員名單。");
+                    await course.refetch();
+                  } catch (error) {
+                    setNotice(failNotice(error instanceof ClientError ? error.message : "報名失敗"));
+                  }
+                }}
+              >
+                登入帳號報名
+              </Button>
+            ) : (
+              <Link className="btn btn-primary inline-flex rounded-md px-3.5 py-2 text-sm no-underline" to={`/login?next=${encodeURIComponent(`/courses/${item.id}`)}`}>
+                登入後報名
+              </Link>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm text-[var(--muted)]">目前無法報名。</p>
+        )}
+        {guestAllowed && session.user?.role === "APPLICANT" ? (
+          <div className="border-t border-[var(--line)] pt-4">
+            <p className="mb-2 text-sm text-[var(--muted)]">已是業者會員？也可在會員區報名後填領證明名單。</p>
+            <Button
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  await services.enroll(item.id);
+                  setNotice("已用業者帳號報名，請到會員區教育訓練填寫學員名單。");
+                  await course.refetch();
+                } catch (error) {
+                  setNotice(failNotice(error instanceof ClientError ? error.message : "報名失敗"));
+                }
+              }}
+            >
+              以業者帳號報名
+            </Button>
+          </div>
+        ) : guestAllowed && !session.user ? (
+          <p className="text-sm text-[var(--muted)]">
+            驗證業者若要領完課證明，請先 <Link className="underline" to={`/login?next=${encodeURIComponent(`/courses/${item.id}`)}`}>登入</Link> 後以業者帳號報名。
+          </p>
+        ) : null}
       </Card>
-      {message ? <ErrorText message={message} /> : null}
-      {session.user?.role === "APPLICANT" ? (
-        <Button onClick={async () => {
-          try {
-            await services.enroll(item.id);
-            setMessage(null);
-            await course.refetch();
-            alertCompleted("已完成報名，可在課程報名頁查看。");
-          } catch (error) {
-            setMessage(error instanceof ClientError ? error.message : "報名失敗");
-          }
-        }}>報名此梯次</Button>
-      ) : <Link to="/login" className="text-sm text-[var(--link)]">登入後報名</Link>}
     </div>
   );
 }
 
-function alertCompleted(message: string) {
-  const node = document.getElementById("flash");
-  if (node) node.textContent = message;
-}
 
 function AuthSwitchLink({ to, label }: { to: string; label: string }) {
   return (

@@ -1,23 +1,60 @@
-import { formatTwd, paymentDecisionLabels, paymentDeskTabLabels, paymentStatusLabels, type PaymentDecision, type PaymentDesk, type PaymentItem, type ServicePlanItem } from "@mf/contracts";
+import {
+  applyRenewalDiscountAmount,
+  formatTwd,
+  paymentDecisionLabels,
+  paymentDeskTabLabels,
+  paymentDueOnLabel,
+  paymentStatusLabels,
+  planWizardCardById,
+  sizeOptionsFromEditableFields,
+  suggestedPlanNameForWizard,
+  taipeiDateString,
+  type PaymentDecision,
+  type PaymentDesk,
+  type PaymentItem,
+  type PlanWizardCardId,
+  type ServicePlanItem,
+  type VerificationCategoryCode,
+} from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
-import { useServices } from "../../app/session";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useLocation, useSearchParams } from "react-router";
+import { useServices, useSession } from "../../app/session";
 import { OrgLink } from "../../components/OrgLink";
+import { PaymentApplicantSnapshotView } from "../../components/PaymentApplicantSnapshot";
 import { ReceiptPreview } from "../../components/ReceiptPreview";
 import { AdminPageHeader, Button, Card, ContentImage, DataTable, Empty, Field, Modal, SelectInput, StatCard, TextArea, TextInput, NoticeText, failNotice, tableRowClass, type Notice } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
+import { WizardCategoriesAdmin } from "./WizardCategoriesAdmin";
 
-const paymentPartLabels = { plans: "方案內容", reconciliation: "報價與核帳", month: "本月成交", record: "登錄付款" } as const;
+const paymentPartLabels = { plans: "方案管理", reconciliation: "報價與核帳", month: "本月成交", record: "登錄付款" } as const;
 
 const paymentPartHints: Record<keyof typeof paymentPartLabels, string> = {
-  plans: "業者可選多個方案；處理中或已核帳的不能重複申請，未成立的可重新申請。還沒有人選過的方案可以刪除。匯款帳戶與繳費期限在「設定」修改。",
+  plans: "後台編的類別卡＝業者選方案所見；每張卡下方掛價目（座位／房數等 → 金額），承辦報價仍可覆寫。",
   reconciliation: "",
   month: "本月已核帳完成的付款。",
-  record: "業者線下付款時在這裡登錄，登錄後到「未核付款」完成核帳與發約。",
+  record: "業者線下付款時在這裡登錄，登錄後到「未核付款」完成核帳。合約內容由承辦另頁確認。",
 };
+
+function sizeOptionsForCard(cardId: string | null): string[] {
+  const card = cardId ? planWizardCardById(cardId as PlanWizardCardId) : null;
+  if (!card) return [];
+  const sizeField = card.fields.find((field) => field.t === "radio" && field.k === "size");
+  return sizeField && sizeField.t === "radio" ? [...sizeField.o] : [];
+}
+
+function wizardLabel(plan: ServicePlanItem, categories: import("@mf/contracts").PlanWizardCategoryItem[] = []) {
+  const fromDb = categories.find((item) => item.slug === plan.wizardCardId);
+  const card = plan.wizardCardId ? planWizardCardById(plan.wizardCardId as PlanWizardCardId) : null;
+  const base = fromDb?.name
+    || plan.wizardConfig?.cardName?.trim()
+    || card?.name
+    || plan.wizardCardId
+    || "未指定類別";
+  return plan.sizeMatch ? `${base}／${plan.sizeMatch}` : base;
+}
 
 export function PaymentsPage() {
   const services = useServices();
@@ -63,7 +100,14 @@ export function PaymentsPage() {
           )}
         </div>
       ) : null}
-      {part === "plans" ? <PlansPart plans={data.plans} applicants={data.applicantUsers} onMessage={setMessage} onSaved={refresh} /> : null}
+      {part === "plans" ? (
+    <PlansPart
+      plans={data.plans}
+      wizardCategories={data.wizardCategories ?? []}
+      onMessage={setMessage}
+      onSaved={refresh}
+    />
+  ) : null}
       {part === "reconciliation" ? <ReconciliationPart data={data} onMessage={setMessage} onSaved={refresh} /> : null}
       {part === "record" ? <RecordPart organizations={data.organizations} plans={data.plans} onMessage={setMessage} onSaved={refresh} /> : null}
     </div>
@@ -73,50 +117,71 @@ export function PaymentsPage() {
 type DeskTab = "QUOTED" | "PENDING" | "PAID_PENDING" | "VOID";
 
 const deskTabHints: Record<DeskTab, string> = {
-  QUOTED: "業者已選方案，核定後才會產生匯款單並進入未付款。",
-  PENDING: "已發繳費單，等候業者繳費並上傳單據。",
-  PAID_PENDING: "業者已上傳繳費單據。前往填寫合約並送出後，才會同時完成核帳並進入未核合約；未送出前仍留在這裡。",
+  QUOTED: "業者已選方案並送出申請資料。請先檢視單位／人員後再填實際報價核准；匯款單依你填的金額產生。",
+  PENDING: "已發繳費單，等候業者繳費並上傳單據。期限將到時可手動展延。",
+  PAID_PENDING: "業者已上傳繳費單據。此頁只做核帳；核帳後分派承辦，由承辦另頁確認合約內容後，業者才可申請。",
   VOID: "未成立紀錄。業者可重新選方案申請。",
 };
 
 function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; onMessage: (message: Notice) => void; onSaved: () => Promise<void> }) {
   const services = useServices();
-  const navigate = useNavigate();
+  const session = useSession();
+  const features = new Set(session.user?.featureKeys ?? []);
+  const canQuote = features.has("payments.quote");
+  const canReconcile = features.has("payments.reconcile");
+  const client = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const lists: Record<DeskTab, PaymentItem[]> = {
-    QUOTED: data.awaitingQuote,
-    PENDING: data.awaitingPayment,
-    PAID_PENDING: data.awaitingReconciliation,
-    VOID: data.recentVoid,
+    QUOTED: canQuote ? data.awaitingQuote : [],
+    PENDING: canReconcile ? data.awaitingPayment : [],
+    PAID_PENDING: canReconcile ? data.awaitingReconciliation : [],
+    VOID: canReconcile || canQuote ? data.recentVoid : [],
   };
-  const [tab, setTab] = useState<DeskTab>(() => (["PAID_PENDING", "PENDING", "QUOTED", "VOID"] as DeskTab[]).find((key) => lists[key].length > 0) ?? "PAID_PENDING");
+  const quotePaymentId = searchParams.get("quotePaymentId");
+  const [tab, setTab] = useState<DeskTab>(() => {
+    if (quotePaymentId && lists.QUOTED.some((row) => row.id === quotePaymentId)) return "QUOTED";
+    const preferred = (["PAID_PENDING", "PENDING", "QUOTED", "VOID"] as DeskTab[]).find((key) => lists[key].length > 0);
+    if (preferred) return preferred;
+    if (canReconcile) return "PAID_PENDING";
+    if (canQuote) return "QUOTED";
+    return "VOID";
+  });
   const [pending, setPending] = useState<{ row: PaymentItem; decision: PaymentDecision } | null>(null);
+  const [extendRow, setExtendRow] = useState<PaymentItem | null>(null);
+  const [quoteRow, setQuoteRow] = useState<PaymentItem | null>(() => (
+    quotePaymentId ? lists.QUOTED.find((row) => row.id === quotePaymentId) ?? null : null
+  ));
   const [busyId, setBusyId] = useState<string | null>(null);
   const [viewing, setViewing] = useState<PaymentItem | null>(null);
   const [reconcileRow, setReconcileRow] = useState<PaymentItem | null>(null);
   const [remitNote, setRemitNote] = useState("");
   const rows = lists[tab];
-  async function approve(row: PaymentItem) {
-    setBusyId(row.id);
+  useEffect(() => {
+    if (!quotePaymentId) return;
+    const row = data.awaitingQuote.find((item) => item.id === quotePaymentId);
+    if (row) {
+      setTab("QUOTED");
+      setQuoteRow(row);
+    }
+  }, [quotePaymentId, data.awaitingQuote]);
+  async function submitReconcile() {
+    if (!reconcileRow) return;
+    setBusyId(reconcileRow.id);
     try {
-      const saved = await services.reviewPayment({ paymentId: row.id, expectedStatus: "QUOTED", decision: "APPROVE_QUOTE", note: "" });
-      onMessage(saved.status === "PAID" ? `免費方案已核准，${row.organizationName} 已開通。` : `已核准，${row.organizationName} 的匯款單 ${saved.slipNo ?? ""} 已產生，期限 ${formatTaipei(saved.dueAt)}。`);
+      const saved = await services.confirmReconciliation({
+        paymentId: reconcileRow.id,
+        note: remitNote.trim() || undefined,
+      });
+      setReconcileRow(null);
+      setRemitNote("");
+      onMessage(`已核帳${saved.assignedOfficerName ? `，已分派承辦 ${saved.assignedOfficerName}` : ""}。請至「確認合約內容」完成後業者才可申請。`);
       await onSaved();
+      await invalidateWorkspaceDesk(client);
     } catch (error) {
-      onMessage(failNotice(error instanceof ClientError ? error.message : "無法核准"));
+      onMessage(failNotice(error instanceof ClientError ? error.message : "核帳失敗"));
     } finally {
       setBusyId(null);
     }
-  }
-  function goIssueContract(row: PaymentItem) {
-    const params = new URLSearchParams({
-      organizationId: row.organizationId,
-      paymentId: row.id,
-    });
-    const note = remitNote.trim();
-    if (note) params.set("remitNote", note);
-    setReconcileRow(null);
-    setRemitNote("");
-    navigate(`/admin/contracts/issue?${params.toString()}`);
   }
   return (
     <div className="space-y-3">
@@ -137,7 +202,7 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
       </div>
       <p className="text-sm text-[var(--muted)]">{deskTabHints[tab]}</p>
       {rows.length === 0 ? <Empty title={`沒有${paymentDeskTabLabels[tab]}`} body="有新資料時會出現在這裡。" /> : (
-        <DataTable columns={tab === "VOID" ? ["業者", "方案", "金額", "未成立時間", "原因"] : ["業者", "方案", "金額", tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間", "匯款單號", "操作"]}>
+        <DataTable columns={tab === "VOID" ? ["業者", "方案", "金額", "未成立時間", "原因"] : ["業者", "方案", tab === "QUOTED" ? "目錄參考價" : "金額", tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間", "匯款單號", "操作"]}>
           {rows.map((row) => (
             <tr key={row.id} className={tableRowClass}>
               <td className="min-w-[10rem] p-3 font-medium"><OrgLink name={row.organizationName} organizationId={row.organizationId} /></td>
@@ -154,17 +219,22 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
                   <td className="p-3 whitespace-nowrap">{row.slipNo ?? "—"}</td>
                   <td className="p-3">
                     <div className="flex flex-wrap gap-2">
-                      {tab === "QUOTED" ? (
+                      {tab === "QUOTED" && canQuote ? (
                         <>
-                          <Button disabled={busyId === row.id} onClick={() => void approve(row)}>核准並產生匯款單</Button>
+                          <Button disabled={busyId === row.id} onClick={() => setQuoteRow(row)}>查看申請並報價</Button>
                           <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "REJECT_QUOTE" })}>不核准</Button>
                         </>
                       ) : null}
-                      {tab === "PENDING" ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button> : null}
-                      {tab === "PAID_PENDING" ? (
+                      {tab === "PENDING" && canReconcile ? (
+                        <>
+                          <Button variant="secondary" disabled={busyId === row.id} onClick={() => setExtendRow(row)}>展延期限</Button>
+                          <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button>
+                        </>
+                      ) : null}
+                      {tab === "PAID_PENDING" && canReconcile ? (
                         <>
                           {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看單據</Button> : null}
-                          <Button disabled={busyId === row.id} onClick={() => { setReconcileRow(row); setRemitNote(""); }}>核帳並發約</Button>
+                          <Button disabled={busyId === row.id} onClick={() => { setReconcileRow(row); setRemitNote(""); }}>核帳</Button>
                           {row.receiptUploaded ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "RETURN_RECEIPT" })}>退回重傳</Button> : null}
                         </>
                       ) : null}
@@ -184,13 +254,53 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
             <Field label="匯款備註（選填）" hint="可記錄實際匯款資訊；不填也可以直接完成。">
               <TextArea value={remitNote} onChange={(event) => setRemitNote(event.target.value)} rows={3} placeholder="例如匯款人、帳號末五碼、入帳日期" />
             </Field>
-            <p className="text-sm text-[var(--muted)]">接下來請勾選合約內容並按「發出合約」。未發出前仍留在未核付款；核帳與發約會在送出合約時一併完成。</p>
+            <p className="text-sm text-[var(--muted)]">此頁只完成核帳並分派承辦。合約內容請到「確認合約內容」頁處理；確認後業者才可申請，已核定後系統才會自動送約。</p>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => goIssueContract(reconcileRow)}>前往填寫合約</Button>
+              <Button disabled={busyId === reconcileRow.id} onClick={() => void submitReconcile()}>
+                {busyId === reconcileRow.id ? "核帳中…" : "確認核帳"}
+              </Button>
               <Button variant="ghost" onClick={() => { setReconcileRow(null); setRemitNote(""); }}>取消</Button>
             </div>
           </div>
         </Modal>
+      ) : null}
+      {quoteRow ? (
+        <QuoteApproveModal
+          row={quoteRow}
+          onClose={() => {
+            setQuoteRow(null);
+            if (searchParams.has("quotePaymentId")) {
+              const next = new URLSearchParams(searchParams);
+              next.delete("quotePaymentId");
+              setSearchParams(next, { replace: true });
+            }
+          }}
+          onDone={async (text) => {
+            setQuoteRow(null);
+            if (searchParams.has("quotePaymentId")) {
+              const next = new URLSearchParams(searchParams);
+              next.delete("quotePaymentId");
+              setSearchParams(next, { replace: true });
+            }
+            onMessage(text);
+            await onSaved();
+          }}
+          onError={(text) => onMessage(failNotice(text))}
+          onBusy={(id) => setBusyId(id)}
+        />
+      ) : null}
+      {extendRow ? (
+        <ExtendDueModal
+          row={extendRow}
+          onClose={() => setExtendRow(null)}
+          onDone={async (text) => {
+            setExtendRow(null);
+            onMessage(text);
+            await onSaved();
+          }}
+          onError={(text) => onMessage(failNotice(text))}
+          onBusy={(id) => setBusyId(id)}
+        />
       ) : null}
       {pending ? (
         <ReasonModal
@@ -206,6 +316,230 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
         />
       ) : null}
     </div>
+  );
+}
+
+function QuoteApproveModal({ row, onClose, onDone, onError, onBusy }: {
+  row: PaymentItem;
+  onClose: () => void;
+  onDone: (message: string) => Promise<void>;
+  onError: (message: string) => void;
+  onBusy: (id: string | null) => void;
+}) {
+  const services = useServices();
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
+  const [amountText, setAmountText] = useState(String(row.amount));
+  const [amountTouched, setAmountTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [surveyOpen, setSurveyOpen] = useState(false);
+  const [surveyText, setSurveyText] = useState("");
+  const amount = Number(amountText);
+  const amountOk = Number.isInteger(amount) && amount >= 0 && amount <= 9_999_999;
+  const isRenewal = row.applicantSnapshot?.identityKind === "renew" || Boolean(row.applicantSnapshot?.renewalCaseId);
+  const renewEligible = row.applicantSnapshot?.renewalDiscountEligible === true;
+  const renewalCaseId = row.applicantSnapshot?.renewalCaseId;
+  const discountPercent = setting.data?.renewalDiscountPercent ?? 0;
+  const discountedAmount = applyRenewalDiscountAmount(row.amount, discountPercent);
+  // 無異動續約：設定載入後預填折後價，讓核准畫面直接看到折扣結果。
+  useEffect(() => {
+    if (!setting.data || !renewEligible || amountTouched) return;
+    setAmountText(String(applyRenewalDiscountAmount(row.amount, setting.data.renewalDiscountPercent)));
+  }, [setting.data, renewEligible, row.amount, amountTouched]);
+  return (
+    <Modal title={`報價核准：${row.organizationName}`} onClose={onClose} wide>
+      <div className="space-y-4">
+        <p className="text-sm">{row.planName} · <OrgLink name={row.organizationName} organizationId={row.organizationId} /></p>
+        <PaymentApplicantSnapshotView
+          snapshot={row.applicantSnapshot}
+          planName={row.planName}
+          renewalDiscountPercent={discountPercent}
+        />
+        {renewalCaseId ? (
+          <div className="text-sm">
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={async () => {
+                try {
+                  const item = await services.adminRenewalCase(renewalCaseId);
+                  const answers = item.surveyAnswers;
+                  setSurveyText(
+                    answers
+                      ? [
+                        `狀態：${item.surveyStatus}`,
+                        `人均消費：${answers.spend || "—"}`,
+                        `人均停留：${answers.stay || "—"}`,
+                        `服務：${(answers.services || []).join("、") || "—"}`,
+                        `旅遊方式：${(answers.travelWays || []).join("、") || "—"}`,
+                      ].join("\n")
+                      : "尚無問卷內容",
+                  );
+                  setSurveyOpen(true);
+                } catch (error) {
+                  onError(error instanceof ClientError ? error.message : "無法讀取成效問卷");
+                }
+              }}
+            >
+              查看成效追蹤問卷
+            </Button>
+            {surveyOpen ? <pre className="mt-2 whitespace-pre-wrap rounded border border-[var(--line)] p-3 text-xs">{surveyText}</pre> : null}
+          </div>
+        ) : null}
+        <p className="text-sm text-[var(--muted)]">
+          目錄參考價 {row.amount === 0 ? "免費" : formatTwd(row.amount)}（僅供你參考；業者看不到）。匯款單會依下方實際報價產生。
+        </p>
+        {isRenewal ? (
+          <Card className="space-y-3 border-[var(--line)] bg-[var(--panel)] p-4">
+            <h3 className="text-base font-semibold">續約折扣</h3>
+            <p className="text-sm text-[var(--muted)]">
+              折扣百分比來自「設定 → 續約折扣」。此處帶入計算；實際報價仍可手動調整。已核准單不會回寫。
+            </p>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="目錄參考價">
+                <p className="py-2 text-sm font-medium">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</p>
+              </Field>
+              <Field label="折扣百分比" hint="於全域設定調整。">
+                <p className="py-2 text-sm font-medium">{setting.isLoading ? "載入中…" : `${discountPercent}%`}</p>
+              </Field>
+              <Field label="折後參考價">
+                <p className="py-2 text-sm font-medium">
+                  {setting.isLoading ? "載入中…" : row.amount === 0 && discountedAmount === 0 ? "免費" : formatTwd(discountedAmount)}
+                </p>
+              </Field>
+            </div>
+            {renewEligible ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <BadgeLike ok>與上期無異動，適用續約折扣</BadgeLike>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy || setting.isLoading}
+                  onClick={() => {
+                    setAmountTouched(true);
+                    setAmountText(String(discountedAmount));
+                  }}
+                >
+                  套用折後價到實際報價
+                </Button>
+              </div>
+            ) : (
+              <p className="text-sm text-[var(--muted)]">與上期有異動，折扣僅供參考；請自行填寫下方實際報價。</p>
+            )}
+          </Card>
+        ) : null}
+        <Field label="實際報價（未稅）" required hint="可依距離、規模等因素調整；填 0 表示免費開通。">
+          <TextInput
+            inputMode="numeric"
+            value={amountText}
+            onChange={(event) => {
+              setAmountTouched(true);
+              setAmountText(event.target.value.replace(/[^\d]/g, ""));
+            }}
+            placeholder="例如 23000"
+          />
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            disabled={busy || !amountOk}
+            onClick={async () => {
+              setBusy(true);
+              onBusy(row.id);
+              try {
+                const saved = await services.reviewPayment({
+                  paymentId: row.id,
+                  expectedStatus: "QUOTED",
+                  decision: "APPROVE_QUOTE",
+                  note: "",
+                  amount,
+                });
+                await onDone(
+                  saved.status === "PAID"
+                    ? `免費方案已核准，${row.organizationName} 已開通。`
+                    : `已依 ${formatTwd(amount)} 核准，${row.organizationName} 的匯款單 ${saved.slipNo ?? ""} 已產生，期限 ${formatTaipei(saved.dueAt)}。`,
+                );
+              } catch (error) {
+                onError(error instanceof ClientError ? error.message : "無法核准");
+                setBusy(false);
+                onBusy(null);
+              }
+            }}
+          >
+            核准並產生匯款單
+          </Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function BadgeLike({ children, ok = false }: { children: ReactNode; ok?: boolean }) {
+  return (
+    <span className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${ok ? "bg-[var(--ok-bg)] text-[var(--ok)]" : "bg-[var(--panel)] text-[var(--muted)]"}`}>
+      {children}
+    </span>
+  );
+}
+
+function ExtendDueModal({ row, onClose, onDone, onError, onBusy }: {
+  row: PaymentItem;
+  onClose: () => void;
+  onDone: (message: string) => Promise<void>;
+  onError: (message: string) => void;
+  onBusy: (id: string | null) => void;
+}) {
+  const services = useServices();
+  const today = taipeiDateString();
+  const currentDueOn = paymentDueOnLabel(row.dueAt);
+  const [dueOn, setDueOn] = useState(currentDueOn && currentDueOn >= today ? currentDueOn : today);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const dueOk = /^\d{4}-\d{2}-\d{2}$/.test(dueOn) && dueOn >= today;
+  return (
+    <Modal title={`展延繳費期限：${row.organizationName}`} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-sm">
+          {row.planName} · {row.amount === 0 ? "免費" : formatTwd(row.amount)}
+          {row.slipNo ? ` · ${row.slipNo}` : ""}
+        </p>
+        <p className="text-sm text-[var(--muted)]">
+          目前期限：{row.dueAt ? formatTaipei(row.dueAt) : "—"}。展延後截止於選定日台北時間 23:59:59；業者仍可上傳單據。
+        </p>
+        <Field label="展延後期限" required hint="不可早於今天。">
+          <TextInput type="date" min={today} value={dueOn} onChange={(event) => setDueOn(event.target.value)} />
+        </Field>
+        <Field label="備註（選填）" hint="會寫入付款備註與操作紀錄；業者端主要看新的期限。">
+          <TextInput value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如業者來電申請展延一週" maxLength={200} />
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            disabled={busy || !dueOk}
+            onClick={async () => {
+              setBusy(true);
+              onBusy(row.id);
+              try {
+                const saved = await services.extendPaymentDue({
+                  paymentId: row.id,
+                  expectedStatus: "PENDING",
+                  dueOn,
+                  note: note.trim(),
+                });
+                await onDone(`已展延 ${row.organizationName} 的繳費期限至 ${formatTaipei(saved.dueAt)}`);
+              } catch (error) {
+                onError(error instanceof ClientError ? error.message : "無法展延期限");
+                setBusy(false);
+                onBusy(null);
+              }
+            }}
+          >
+            {busy ? "儲存中…" : "確認展延"}
+          </Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -251,19 +585,20 @@ function ReasonModal({ row, decision, onClose, onDone, onError }: {
 
 function PlansPart({
   plans,
-  applicants,
+  wizardCategories,
   onMessage,
   onSaved,
 }: {
   plans: ServicePlanItem[];
-  applicants: Array<{ id: string; displayName: string; email: string; organizationName: string | null }>;
+  wizardCategories: import("@mf/contracts").PlanWizardCategoryItem[];
   onMessage: (message: Notice) => void;
   onSaved: () => Promise<void>;
 }) {
   const services = useServices();
+  const [planTab, setPlanTab] = useState<"prices" | "categories">("categories");
   const [editor, setEditor] = useState<"new" | ServicePlanItem | null>(null);
   async function removePlan(plan: ServicePlanItem) {
-    if (!window.confirm(`確定刪除「${plan.name}」？已有業者選過或付過的方案不能刪，可以改成不開放。`)) return;
+    if (!window.confirm(`確定刪除「${plan.name}」？已有業者選過或付過的方案不能刪，可以改成隱藏。`)) return;
     try {
       await services.deletePlan(plan.id);
       if (editor && editor !== "new" && editor.id === plan.id) setEditor(null);
@@ -273,7 +608,37 @@ function PlansPart({
       onMessage(failNotice(error instanceof ClientError ? error.message : "無法刪除方案"));
     }
   }
-  const sorted = [...plans].sort((left, right) => left.name.localeCompare(right.name, "zh-Hant"));
+  async function toggleHidden(plan: ServicePlanItem) {
+    try {
+      await services.updatePlan(plan.id, {
+        name: plan.name,
+        amount: plan.amount,
+        description: plan.description,
+        paymentUrl: plan.paymentUrl,
+        isActive: !plan.isActive,
+        kind: plan.kind ?? "VERIFICATION",
+        categoryCode: plan.categoryCode ?? null,
+        wizardCardId: plan.wizardCardId ?? null,
+        sizeMatch: plan.sizeMatch ?? null,
+        wizardConfig: plan.wizardConfig ?? null,
+        visibleUserIds: [],
+        expectedVersion: plan.version,
+      });
+      onMessage(plan.isActive ? `已隱藏「${plan.name}」。` : `已重新顯示「${plan.name}」。`);
+      await onSaved();
+    } catch (error) {
+      onMessage(failNotice(error instanceof ClientError ? error.message : "無法更新方案"));
+    }
+  }
+  const [priceCardSlug, setPriceCardSlug] = useState<string | null>(null);
+  const sortedCategories = useMemo(
+    () => [...wizardCategories].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "zh-Hant")),
+    [wizardCategories],
+  );
+  const orphanPlans = useMemo(() => {
+    const slugs = new Set(wizardCategories.map((item) => item.slug));
+    return plans.filter((plan) => !plan.wizardCardId || !slugs.has(plan.wizardCardId));
+  }, [plans, wizardCategories]);
   useEffect(() => {
     if (!editor || editor === "new") return;
     const fresh = plans.find((item) => item.id === editor.id);
@@ -281,73 +646,146 @@ function PlansPart({
   }, [plans, editor]);
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-medium">方案列表</h2>
-          <p className="text-sm text-[var(--muted)]">未指定使用者＝全體可見；有指定＝只有名單內帳號看得到。</p>
-        </div>
-        <Button onClick={() => setEditor("new")}>＋ 新增方案</Button>
+      <div className="flex flex-wrap gap-2 border-b border-[var(--line)] pb-2">
+        <button
+          type="button"
+          className={`rounded-md px-3 py-1.5 text-sm ${planTab === "categories" ? "bg-[#1f5144] text-white" : "border border-[var(--line)]"}`}
+          onClick={() => setPlanTab("categories")}
+        >
+          類別卡（業者所見）
+        </button>
+        <button
+          type="button"
+          className={`rounded-md px-3 py-1.5 text-sm ${planTab === "prices" ? "bg-[#1f5144] text-white" : "border border-[var(--line)]"}`}
+          onClick={() => setPlanTab("prices")}
+        >
+          卡下價目
+        </button>
       </div>
-      {sorted.length === 0 ? (
-        <Empty title="還沒有方案" body="按右上角「＋ 新增方案」建立第一筆。" />
+      {planTab === "categories" ? (
+        <WizardCategoriesAdmin categories={wizardCategories} onMessage={onMessage} onSaved={onSaved} />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
-          <table className="min-w-full text-left text-sm">
-            <thead className="border-b border-[var(--line)] text-[var(--muted)]">
-              <tr>
-                <th className="p-3 font-medium">方案名稱</th>
-                <th className="p-3 font-medium">金額（未稅）</th>
-                <th className="p-3 font-medium">狀態</th>
-                <th className="p-3 font-medium">可見範圍</th>
-                <th className="p-3 font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((plan) => (
-                <tr key={plan.id} className="border-t border-[var(--line)]">
-                  <td className="p-3">{plan.name}</td>
-                  <td className="p-3">{plan.amount === 0 ? "免費" : formatTwd(plan.amount)}</td>
-                  <td className="p-3">{plan.isActive ? "開放" : "關閉"}</td>
-                  <td className="p-3">{plan.visibilityLabel}</td>
-                  <td className="p-3 whitespace-nowrap">
+        <div className="space-y-4">
+          <div>
+            <h2 className="text-lg font-medium">類別卡與價目</h2>
+            <p className="text-sm text-[var(--muted)]">預覽與業者選方案同一套卡；金額僅管理員可見。先在「類別卡」編好名稱與細項欄位。</p>
+          </div>
+          {sortedCategories.length === 0 ? (
+            <Empty title="還沒有驗證類別卡" body="請先到「類別卡（業者所見）」新增。" />
+          ) : (
+            <div className="space-y-4">
+              {sortedCategories.map((card) => {
+                const cardPlans = plans
+                  .filter((plan) => plan.wizardCardId === card.slug)
+                  .sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
+                return (
+                  <section key={card.id} className="overflow-hidden rounded-lg border border-[var(--line)] bg-[var(--surface)]">
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--line)] bg-[#f4f8f6] p-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-base font-semibold">{card.name}</h3>
+                          <span className="font-mono text-xs text-[var(--muted)]">{card.slug}</span>
+                          <span className="text-xs text-[var(--muted)]">{card.isActive ? "顯示中" : "已隱藏"}</span>
+                        </div>
+                        <p className="mt-1 text-sm text-[var(--muted)]">{card.description || "—"}</p>
+                        <p className="mt-1 text-xs text-[var(--muted)]">業者欄位 {card.fields.length} 項 · 內部對照 {card.categoryCode}</p>
+                      </div>
+                      <Button
+                        onClick={() => {
+                          setPriceCardSlug(card.slug);
+                          setEditor("new");
+                        }}
+                      >
+                        ＋ 此卡價目
+                      </Button>
+                    </div>
+                    {cardPlans.length === 0 ? (
+                      <p className="p-4 text-sm text-[var(--muted)]">尚未掛價目。業者選此卡後需承辦報價或由此新增金額列。</p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="min-w-full text-left text-sm">
+                          <thead className="border-b border-[var(--line)] text-[var(--muted)]">
+                            <tr>
+                              <th className="p-3 font-medium">方案名稱</th>
+                              <th className="p-3 font-medium">細項</th>
+                              <th className="p-3 font-medium">金額（未稅）</th>
+                              <th className="p-3 font-medium">狀態</th>
+                              <th className="p-3 font-medium">操作</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {cardPlans.map((plan) => (
+                              <tr key={plan.id} className="border-t border-[var(--line)]">
+                                <td className="p-3">{plan.name}</td>
+                                <td className="p-3">{plan.sizeMatch || "—"}</td>
+                                <td className="p-3">{plan.amount === 0 ? "免費／待報價" : formatTwd(plan.amount)}</td>
+                                <td className="p-3">{plan.isActive ? "顯示中" : "已隱藏"}</td>
+                                <td className="p-3 whitespace-nowrap">
+                                  <button type="button" className="text-[var(--link)] underline" onClick={() => setEditor(plan)}>編輯</button>
+                                  <button type="button" className="ml-3 text-[var(--link)] underline" onClick={() => void toggleHidden(plan)}>
+                                    {plan.isActive ? "隱藏" : "取消隱藏"}
+                                  </button>
+                                  <button type="button" className="ml-3 text-[var(--danger)] underline" onClick={() => void removePlan(plan)}>刪除</button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          )}
+          {orphanPlans.length > 0 ? (
+            <section className="rounded-lg border border-dashed border-[var(--line)] p-4">
+              <h3 className="text-sm font-medium">未綁類別卡的價目</h3>
+              <ul className="mt-2 space-y-1 text-sm">
+                {orphanPlans.map((plan) => (
+                  <li key={plan.id} className="flex flex-wrap items-center gap-2">
+                    <span>{wizardLabel(plan, wizardCategories)} · {plan.name}</span>
                     <button type="button" className="text-[var(--link)] underline" onClick={() => setEditor(plan)}>編輯</button>
-                    <button type="button" className="ml-3 text-[var(--danger)] underline" onClick={() => void removePlan(plan)}>刪除</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {editor ? (
+            <PlanEditorModal
+              plan={editor === "new" ? null : editor}
+              wizardCategories={wizardCategories}
+              defaultWizardCardId={editor === "new" ? priceCardSlug : null}
+              onClose={() => { setEditor(null); setPriceCardSlug(null); }}
+              onMessage={onMessage}
+              onSaved={async () => {
+                await onSaved();
+                setEditor(null);
+                setPriceCardSlug(null);
+              }}
+              onKeepOpen={async () => {
+                await onSaved();
+              }}
+            />
+          ) : null}
         </div>
       )}
-      {editor ? (
-        <PlanEditorModal
-          plan={editor === "new" ? null : editor}
-          applicants={applicants}
-          onClose={() => setEditor(null)}
-          onMessage={onMessage}
-          onSaved={async () => {
-            await onSaved();
-            setEditor(null);
-          }}
-          onKeepOpen={async () => {
-            await onSaved();
-          }}
-        />
-      ) : null}
     </div>
   );
 }
 
 function PlanEditorModal({
   plan,
-  applicants,
+  wizardCategories,
+  defaultWizardCardId = null,
   onClose,
   onMessage,
   onSaved,
   onKeepOpen,
 }: {
   plan: ServicePlanItem | null;
-  applicants: Array<{ id: string; displayName: string; email: string; organizationName: string | null }>;
+  wizardCategories: import("@mf/contracts").PlanWizardCategoryItem[];
+  defaultWizardCardId?: string | null;
   onClose: () => void;
   onMessage: (message: Notice) => void;
   onSaved: () => Promise<void>;
@@ -355,56 +793,208 @@ function PlanEditorModal({
 }) {
   const services = useServices();
   const creating = !plan;
+  const [wizardCardId, setWizardCardId] = useState(plan?.wizardCardId ?? defaultWizardCardId ?? "");
+  const [sizeMatch, setSizeMatch] = useState(plan?.sizeMatch ?? "");
   const [name, setName] = useState(plan?.name ?? "");
   const [free, setFree] = useState(plan ? plan.amount === 0 : false);
   const [amount, setAmount] = useState(plan ? String(plan.amount) : "");
   const [description, setDescription] = useState(plan?.description ?? "");
   const [isActive, setIsActive] = useState(plan?.isActive ?? true);
-  const [visibleUserIds, setVisibleUserIds] = useState<string[]>(plan?.visibleUserIds ?? []);
   const [busy, setBusy] = useState(false);
+
+  const selectedCategory = useMemo(
+    () => wizardCategories.find((item) => item.slug === wizardCardId) ?? null,
+    [wizardCategories, wizardCardId],
+  );
+  const sizeOptions = selectedCategory
+    ? sizeOptionsFromEditableFields(selectedCategory.fields)
+    : sizeOptionsForCard(wizardCardId || null);
+
   useEffect(() => {
+    const nextCard = plan?.wizardCardId ?? defaultWizardCardId ?? "";
+    setWizardCardId(nextCard);
+    setSizeMatch(plan?.sizeMatch ?? "");
     setName(plan?.name ?? "");
     setFree(plan ? plan.amount === 0 : false);
     setAmount(plan ? String(plan.amount) : "");
     setDescription(plan?.description ?? "");
     setIsActive(plan?.isActive ?? true);
-    setVisibleUserIds(plan?.visibleUserIds ?? []);
-  }, [plan]);
-  function toggleUser(userId: string) {
-    setVisibleUserIds((current) => current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId]);
+    if (!plan && nextCard) {
+      const cat = wizardCategories.find((item) => item.slug === nextCard);
+      if (cat) {
+        const options = sizeOptionsFromEditableFields(cat.fields);
+        const nextSize = options[0] ?? "";
+        setSizeMatch(nextSize);
+        setName(suggestedPlanNameForWizard(nextCard, nextSize || null) || cat.name);
+      }
+    }
+  }, [plan, defaultWizardCardId, wizardCategories]);
+
+  function selectCategory(slug: string) {
+    const cat = wizardCategories.find((item) => item.slug === slug);
+    if (!cat) return;
+    setWizardCardId(slug);
+    const options = sizeOptionsFromEditableFields(cat.fields);
+    const nextSize = options.includes(sizeMatch) ? sizeMatch : (options[0] ?? "");
+    setSizeMatch(nextSize);
+    setName(suggestedPlanNameForWizard(slug, nextSize || null) || cat.name);
+    if (!plan || !plan.description) setDescription(cat.description);
   }
+
+  async function save() {
+    const parsedAmount = free ? 0 : Number(amount);
+    if (!free && (!Number.isInteger(parsedAmount) || parsedAmount < 1)) {
+      onMessage(failNotice("請填大於 0 的金額，或勾選免費／待報價（金額 0）"));
+      return;
+    }
+    if (!wizardCardId || !selectedCategory) {
+      onMessage(failNotice("請先在「驗證類別與欄位」建立類別，再選一張綁定"));
+      return;
+    }
+    if (sizeOptions.length > 0 && !sizeMatch) {
+      onMessage(failNotice("請選擇本方案對應的細項（座位數／房數）"));
+      return;
+    }
+    if (!name.trim()) {
+      onMessage(failNotice("請填方案名稱"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const payload = {
+        name: name.trim(),
+        amount: parsedAmount,
+        description,
+        paymentUrl: plan?.paymentUrl ?? "",
+        isActive,
+        kind: "VERIFICATION" as const,
+        categoryCode: selectedCategory.categoryCode as VerificationCategoryCode,
+        wizardCardId,
+        sizeMatch: sizeMatch || null,
+        wizardConfig: null,
+        visibleUserIds: [],
+      };
+      if (creating) {
+        await services.createPlan(payload);
+        onMessage("已新增方案。");
+      } else if (plan) {
+        await services.updatePlan(plan.id, { ...payload, expectedVersion: plan.version });
+        onMessage("已儲存方案。");
+      }
+      await onSaved();
+    } catch (error) {
+      onMessage(failNotice(error instanceof ClientError ? error.message : creating ? "無法新增方案" : "無法儲存方案"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const previewFields = selectedCategory
+    ? selectedCategory.fields.map((field: import("@mf/contracts").PlanWizardEditableField) => (
+      field.type === "radio" || field.type === "multi"
+        ? `${field.label}（${field.options.join("／") || "未設選項"}）`
+        : field.label
+    ))
+    : [];
+
   return (
-    <Modal title={creating ? "新增方案" : "編輯方案"} onClose={onClose}>
-      <div className="max-h-[70vh] space-y-3 overflow-y-auto pr-1">
-        <Field label="方案名稱"><TextInput value={name} onChange={(event) => setName(event.target.value)} /></Field>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={free} onChange={(event) => { const next = event.target.checked; setFree(next); setAmount(next ? "0" : amount === "0" ? "" : amount); }} />免費</label>
-        <Field label="金額（新台幣元，未稅）" hint="勾選免費後金額固定為 0。若只給特定業者，請在下方指定可見使用者。選了之後仍走現有的付款與核帳。">
-          <TextInput inputMode="numeric" value={free ? "0" : amount} disabled={free} onChange={(event) => setAmount(event.target.value)} />
-        </Field>
-        <Field label="方案說明" hint="申請對象、效期、備註與規範重點。最多 4000 字。">
-          <TextArea rows={8} value={description} onChange={(event) => setDescription(event.target.value)} />
-        </Field>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />開放給業者</label>
-        <div className="space-y-2 border-t border-[var(--line)] pt-3">
-          <p className="text-sm font-medium">可見使用者</p>
-          <p className="text-sm text-[var(--muted)]">不勾任何人＝全體可見。勾選後只有這些業者帳號看得到。</p>
-          {applicants.length === 0 ? <p className="text-sm text-[var(--muted)]">目前沒有業者帳號可指定。</p> : (
-            <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border border-[var(--line)] p-2">
-              {applicants.map((user) => (
-                <label key={user.id} className="flex items-start gap-2 text-sm">
-                  <input type="checkbox" checked={visibleUserIds.includes(user.id)} onChange={() => toggleUser(user.id)} />
-                  <span>{user.displayName}（{user.email}）{user.organizationName ? ` · ${user.organizationName}` : ""}</span>
-                </label>
-              ))}
+    <Modal title={creating ? "新增方案價目" : "編輯方案價目"} onClose={onClose} wide>
+      <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1">
+        <div>
+          <p className="text-sm font-medium">1. 綁定驗證類別</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">類別與「業者將填寫的資料」請到「驗證類別與欄位」分頁新增／編輯／刪除。</p>
+          {wizardCategories.length === 0 ? (
+            <Empty title="還沒有驗證類別" body="請先到「驗證類別與欄位」新增。" />
+          ) : (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {wizardCategories.filter((item: import("@mf/contracts").PlanWizardCategoryItem) => item.isActive).map((card) => {
+                const on = wizardCardId === card.slug;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className={`relative rounded-[10px] border-[1.5px] p-3 pr-10 text-left transition ${on ? "border-[#1f5144] bg-[#e8f2ed]" : "border-[var(--line)] bg-[var(--surface)]"}`}
+                    onClick={() => selectCategory(card.slug)}
+                  >
+                    <span className={`absolute right-3 top-3 grid h-5 w-5 place-items-center rounded-full border-[1.5px] text-xs ${on ? "border-[#1f5144] bg-[#1f5144] text-white" : "border-[var(--muted)] text-transparent"}`}>✓</span>
+                    <strong className="block text-[15px]">{card.name}</strong>
+                    <span className="mt-1 block text-[13px] text-[var(--muted)]">{card.description}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
-          {visibleUserIds.length > 0 ? (
-            <button type="button" className="text-sm text-[var(--link)] underline" onClick={() => setVisibleUserIds([])}>清除指定（改回全體可見）</button>
-          ) : null}
         </div>
+
+        {selectedCategory ? (
+          <div className="rounded-[10px] border-l-[5px] border-l-[#1f5144] bg-[#e8f2ed] p-4 space-y-3">
+            <p className="text-[15px] font-semibold">2. 業者將填寫「{selectedCategory.name}」資料</p>
+            <ul className="list-disc space-y-1 pl-5 text-sm">
+              {previewFields.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+            {sizeOptions.length > 0 ? (
+              <Field label="本方案對應價目細項" hint="同一類別可建多筆方案，各對一個細項。">
+                <div className="flex flex-wrap gap-2">
+                  {sizeOptions.map((option) => (
+                    <label key={option} className={`inline-flex cursor-pointer items-center gap-2 rounded-full border bg-white px-3 py-1.5 text-sm ${sizeMatch === option ? "border-[#1f5144] font-semibold text-[#1f5144]" : "border-[var(--line)]"}`}>
+                      <input
+                        type="radio"
+                        name="plan-size"
+                        checked={sizeMatch === option}
+                        onChange={() => {
+                          setSizeMatch(option);
+                          setName(suggestedPlanNameForWizard(wizardCardId, option) || selectedCategory.name);
+                        }}
+                      />
+                      {option}
+                    </label>
+                  ))}
+                </div>
+              </Field>
+            ) : null}
+            <p className="text-sm text-[var(--muted)]">
+              人員：企業規模＋監督主管＋業務窗口
+              {selectedCategory.requireKitchenStaff ? "＋廚房／餐廳主管與廚師" : ""}
+              {selectedCategory.requireLodgingStaff ? "＋客房主管" : ""}
+              。要改欄位請回「驗證類別與欄位」。
+            </p>
+          </div>
+        ) : null}
+
+        <Field label="方案名稱">
+          <TextInput value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field label="方案說明">
+          <TextArea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
+        </Field>
+
+        <div className="rounded-lg border border-[var(--line)] bg-[var(--panel)] p-3 space-y-3">
+          <p className="text-sm font-medium">金額（僅管理員可見）</p>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={free}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setFree(next);
+                setAmount(next ? "0" : amount === "0" ? "" : amount);
+              }}
+            />
+            免費／待專員報價（金額 0）
+          </label>
+          <Field label="目錄參考價（新台幣元，未稅）">
+            <TextInput inputMode="numeric" value={free ? "0" : amount} disabled={free} onChange={(event) => setAmount(event.target.value)} />
+          </Field>
+        </div>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />
+          顯示給業者（取消＝隱藏，選方案對不到此價目）
+        </label>
+
         {!creating && plan ? (
           <div className="space-y-2 border-t border-[var(--line)] pt-3">
-            <p className="text-sm font-medium">說明圖片</p>
+            <p className="text-sm font-medium">說明圖片（選方案主路徑已不展示；可留作內部參考）</p>
             <div className="grid gap-3 sm:grid-cols-2">
               {(plan.images ?? []).map((image) => (
                 <div key={image.id} className="space-y-2">
@@ -449,53 +1039,17 @@ function PlanEditorModal({
               />
             </label>
           </div>
-        ) : (
-          <p className="text-sm text-[var(--muted)]">先儲存方案後，才能上傳說明圖片。</p>
-        )}
+        ) : null}
+
         <div className="flex flex-wrap gap-2 pt-2">
-          <Button
-            disabled={busy}
-            onClick={async () => {
-              const parsed = free ? 0 : Number(amount);
-              if (!free && (!Number.isInteger(parsed) || parsed < 1)) {
-                onMessage(failNotice("請填大於 0 的金額，或勾選免費"));
-                return;
-              }
-              setBusy(true);
-              try {
-                if (creating) {
-                  await services.createPlan({ name, amount: parsed, description, paymentUrl: "", isActive, kind: "VERIFICATION", visibleUserIds });
-                  onMessage("已新增方案。");
-                } else if (plan) {
-                  await services.updatePlan(plan.id, {
-                    name,
-                    amount: parsed,
-                    description,
-                    paymentUrl: plan.paymentUrl,
-                    isActive,
-                    kind: plan.kind ?? "VERIFICATION",
-                    visibleUserIds,
-                    expectedVersion: plan.version,
-                  });
-                  onMessage("已儲存方案。");
-                }
-                await onSaved();
-              } catch (error) {
-                onMessage(failNotice(error instanceof ClientError ? error.message : creating ? "無法新增方案" : "無法儲存方案"));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            {creating ? "新增" : "儲存"}
-          </Button>
+          <Button disabled={busy} onClick={() => void save()}>{creating ? "新增" : "儲存"}</Button>
           <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
           {!creating && plan ? (
             <Button
               variant="danger"
               disabled={busy}
               onClick={async () => {
-                if (!window.confirm(`確定刪除「${plan.name}」？已有業者選過或付過的方案不能刪，可以改成不開放。`)) return;
+                if (!window.confirm(`確定刪除「${plan.name}」？已有業者選過或付過的方案不能刪，可以改成隱藏。`)) return;
                 setBusy(true);
                 try {
                   await services.deletePlan(plan.id);

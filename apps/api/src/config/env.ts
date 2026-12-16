@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
-dotenv.config({ path: path.join(root, ".env") });
+// 專案根 .env 優先：避免 packages/db/.env（常為 console／空 SMTP）先寫入 process.env 後無法覆蓋
+dotenv.config({ path: path.join(root, ".env"), override: true });
 
 const schema = z
   .object({

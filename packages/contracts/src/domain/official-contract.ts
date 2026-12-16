@@ -1,4 +1,5 @@
 import { parse as parseHtml, type HTMLElement, type Node as HtmlNode, type TextNode } from "node-html-parser";
+import { addDaysDateOnly, dayAfterDateOnly, taipeiDateString } from "./certification";
 import { contractFieldLabel, isContractCheckboxField } from "./contract-fields";
 import { compactRuns, parseSafeStyle, type TextAlignValue, type TextRun } from "./rich-text";
 
@@ -26,7 +27,7 @@ export const OFFICIAL_CONTRACT_BODY = `<p>立約方：</p>
 <table>
 <tr><th>驗證類別</th><th>項目</th></tr>
 <tr><td>${field("checkHalalKitchen")}Halal廚房</td><td>1. Halal中英文菜單。<br>2. 廚房：為全Halal廚房，製作Halal餐點之廚房設備、使用之廚具、餐具、器具、洗劑。<br>3. 食材：製作Halal餐點之各類原物料、醬料、調味料。</td></tr>
-<tr><td>${field("checkHalalRestaurant")}Halal餐廳<br>${field("checkMuslimFriendlyRestaurant")}穆斯林友善餐廳<br>${field("checkMealService")}早/午/晚餐<br>${field("checkDrinksSnacks")}飲品/點心</td><td>1. Halal中英文菜單。<br>2. 廚房：為 ${field("checkFullHalalKitchen")}全Halal廚房 ${field("checkPartialKitchen")}部分專區廚房，製作Halal餐點之廚房設備、使用之廚具、餐具、器具、洗劑。<br>3. 食材：製作Halal餐點之各類原物料、醬料、調味料。<br>4. ${field("checkRestaurantRestroom")}洗手間：備有淨下設施。</td></tr>
+<tr><td>${field("checkHalalRestaurant")}Halal餐廳<br>${field("checkMuslimFriendlyRestaurant")}穆斯林友善餐廳<br>${field("checkMealBreakfast")}早餐<br>${field("checkMealLunch")}午餐<br>${field("checkMealDinner")}晚餐<br>${field("checkMealDrink")}飲品<br>${field("checkMealSnack")}點心</td><td>1. Halal中英文菜單。<br>2. 廚房：為 ${field("checkFullHalalKitchen")}全Halal廚房 ${field("checkPartialKitchen")}部分專區廚房，製作Halal餐點之廚房設備、使用之廚具、餐具、器具、洗劑。<br>3. 食材：製作Halal餐點之各類原物料、醬料、調味料。<br>4. ${field("checkRestaurantRestroom")}洗手間：備有淨下設施。</td></tr>
 <tr><td>穆斯林友善旅宿<br>${field("lodgingWithBreakfast")}含早餐<br>${field("lodgingWithoutBreakfast")}不含早餐</td><td>1. ${field("itemBreakfast")}早餐：提供Halal早餐、製作Halal早餐之廚房及廚具、餐具、器具、洗劑等。<br>2. ${field("itemGuestRoom")}客房：標示麥加方向貼紙、備有禱告毯、無提供酒精飲料及非Halal點心、無人物或動物畫像掛畫、洗手間裝設有淨下設施。</td></tr>
 <tr><td>${field("checkExperience")}穆斯林友善體驗活動<br>${field("checkExperienceWithFood")}含食用品<br>${field("checkExperienceWithoutFood")}不含食用品</td><td>1. 內容：穆斯林於乙方DIY活動使用之器材及場地。<br>2. 材料：穆斯林於乙方DIY活動使用之各類原物料、醬料、調味料、餐具、器具、洗劑等。<br>3. 洗手間：備有淨下設施。</td></tr>
 <tr><td>${field("checkEnvironment")}穆斯林友善環境</td><td>1. 祈禱室：應備有禱告毯、麥加方向貼紙、禱告時間表、屏風、時鐘、鞋櫃、拖鞋。<br>2. 洗手間：備有淨下設施。</td></tr>
@@ -102,8 +103,11 @@ export type ContractFillValues = {
   checkHalalKitchen?: boolean;
   checkHalalRestaurant?: boolean;
   checkMuslimFriendlyRestaurant?: boolean;
-  checkMealService?: boolean;
-  checkDrinksSnacks?: boolean;
+  checkMealBreakfast?: boolean;
+  checkMealLunch?: boolean;
+  checkMealDinner?: boolean;
+  checkMealDrink?: boolean;
+  checkMealSnack?: boolean;
   checkFullHalalKitchen?: boolean;
   checkPartialKitchen?: boolean;
   checkRestaurantRestroom?: boolean;
@@ -116,6 +120,29 @@ export type ContractFillValues = {
   checkExperienceWithoutFood?: boolean;
   checkEnvironment?: boolean;
   checkShop?: boolean;
+  productFood?: boolean;
+  productNonFood?: boolean;
+  productCount1?: boolean;
+  productCount2?: boolean;
+  productCount3?: boolean;
+  productCount4?: boolean;
+  productCount5?: boolean;
+  productCount6?: boolean;
+  productCount7?: boolean;
+  productNameZh1?: string;
+  productNameEn1?: string;
+  productNameZh2?: string;
+  productNameEn2?: string;
+  productNameZh3?: string;
+  productNameEn3?: string;
+  productNameZh4?: string;
+  productNameEn4?: string;
+  productNameZh5?: string;
+  productNameEn5?: string;
+  productNameZh6?: string;
+  productNameEn6?: string;
+  productNameZh7?: string;
+  productNameEn7?: string;
   signYear?: string;
   signMonth?: string;
   signDay?: string;
@@ -383,8 +410,11 @@ function fillMap(values: ContractFillValues): Record<string, string> {
     checkHalalKitchen: box(values.checkHalalKitchen),
     checkHalalRestaurant: box(values.checkHalalRestaurant),
     checkMuslimFriendlyRestaurant: box(values.checkMuslimFriendlyRestaurant),
-    checkMealService: box(values.checkMealService),
-    checkDrinksSnacks: box(values.checkDrinksSnacks),
+    checkMealBreakfast: box(values.checkMealBreakfast),
+    checkMealLunch: box(values.checkMealLunch),
+    checkMealDinner: box(values.checkMealDinner),
+    checkMealDrink: box(values.checkMealDrink),
+    checkMealSnack: box(values.checkMealSnack),
     checkFullHalalKitchen: box(values.checkFullHalalKitchen),
     checkPartialKitchen: box(values.checkPartialKitchen),
     checkRestaurantRestroom: box(values.checkRestaurantRestroom),
@@ -397,10 +427,91 @@ function fillMap(values: ContractFillValues): Record<string, string> {
     checkExperienceWithoutFood: box(values.checkExperienceWithoutFood),
     checkEnvironment: box(values.checkEnvironment),
     checkShop: box(values.checkShop),
-    signYear: values.signYear?.trim() || (y ? String(Number(y) - 1911) : "　　"),
-    signMonth: values.signMonth?.trim() || (m ? String(Number(m)) : "　"),
-    signDay: values.signDay?.trim() || (d ? String(Number(d)) : "　"),
+    productFood: box(values.productFood),
+    productNonFood: box(values.productNonFood),
+    productCount1: box(values.productCount1),
+    productCount2: box(values.productCount2),
+    productCount3: box(values.productCount3),
+    productCount4: box(values.productCount4),
+    productCount5: box(values.productCount5),
+    productCount6: box(values.productCount6),
+    productCount7: box(values.productCount7),
+    productNameZh1: values.productNameZh1?.trim() || "　　　　",
+    productNameEn1: values.productNameEn1?.trim() || "　　　　",
+    productNameZh2: values.productNameZh2?.trim() || "　　　　",
+    productNameEn2: values.productNameEn2?.trim() || "　　　　",
+    productNameZh3: values.productNameZh3?.trim() || "　　　　",
+    productNameEn3: values.productNameEn3?.trim() || "　　　　",
+    productNameZh4: values.productNameZh4?.trim() || "　　　　",
+    productNameEn4: values.productNameEn4?.trim() || "　　　　",
+    productNameZh5: values.productNameZh5?.trim() || "　　　　",
+    productNameEn5: values.productNameEn5?.trim() || "　　　　",
+    productNameZh6: values.productNameZh6?.trim() || "　　　　",
+    productNameEn6: values.productNameEn6?.trim() || "　　　　",
+    productNameZh7: values.productNameZh7?.trim() || "　　　　",
+    productNameEn7: values.productNameEn7?.trim() || "　　　　",
+    // 無發出日時留空字串，保留黃底槽位供複審通過後再填；勿用全形空白蓋掉槽位。
+    signYear: values.signYear?.trim() || (y ? String(Number(y) - 1911) : ""),
+    signMonth: values.signMonth?.trim() || (m ? String(Number(m)) : ""),
+    signDay: values.signDay?.trim() || (d ? String(Number(d)) : ""),
   };
+}
+
+/** 立約頁「中華民國　年　月　日」依發出日（西元）寫入民國年月日。 */
+export function partiesDateLineFromIssuedOn(issuedOn: string): string | null {
+  const [y, m, d] = issuedOn.split("-");
+  if (!y || !m || !d) return null;
+  const year = Number(y);
+  const month = Number(m);
+  const day = Number(d);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+  return `中華民國 ${year - 1911} 年 ${month} 月 ${day} 日`;
+}
+
+/**
+ * 對已產生的合約 HTML 再填一次黃底欄位（仍留著 data-contract-field 的槽）。
+ * 用於複審通過後寫入起算日，不整份重產、盡量保留確認時微調。
+ */
+export function refillContractBodyFields(bodyHtml: string, values: ContractFillValues): string {
+  const html = ensureContractHtml(bodyHtml);
+  const map = fillMap(values);
+  const root = parseHtml(`<div id="root">${html}</div>`);
+  const container = root.querySelector("#root");
+  if (!container) return html;
+  let touched = false;
+  for (const el of container.querySelectorAll("[data-contract-field]")) {
+    const key = el.getAttribute("data-contract-field") ?? "";
+    const value = map[key] ?? "";
+    if (isContractCheckboxField(key)) continue;
+    if (!value) {
+      el.textContent = "";
+      continue;
+    }
+    el.replaceWith(value);
+    touched = true;
+  }
+  let out = container.innerHTML;
+  if (values.issuedOn) {
+    // 舊快照槽位已變純文字時：補「發出日期：」與立約頁民國年月日。
+    out = out.replace(/(發出日期[：:]\s*)(?:<[^>]+>\s*<\/[^>]+>|(?:&nbsp;|\s|　)*)/u, `$1${values.issuedOn}`);
+    const partiesDate = partiesDateLineFromIssuedOn(values.issuedOn);
+    if (partiesDate) {
+      if (/contract-parties-date/i.test(out)) {
+        out = out.replace(
+          /(<p[^>]*class="[^"]*contract-parties-date[^"]*"[^>]*>)([\s\S]*?)(<\/p>)/iu,
+          `$1${partiesDate}$3`,
+        );
+      } else {
+        out = out.replace(/中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日/u, partiesDate);
+      }
+    }
+  } else if (!touched) {
+    return sanitizeContractHtml(out);
+  }
+  for (const [key, value] of Object.entries(map)) {
+    if (value) out = out.replaceAll(`{{${key}}}`, value);
+  }
+  return sanitizeContractHtml(out);
 }
 
 /** 代換合約範本；黃底欄位由管理員於發出時填入。 */
@@ -415,6 +526,9 @@ export function renderContractBody(template: string, values: ContractFillValues)
     const value = map[key] ?? "";
     if (isContractCheckboxField(key)) {
       el.replaceWith(value);
+    } else if (!value) {
+      // 空白欄位保留黃底槽位，供複審通過後再填起算日等。
+      el.textContent = "";
     } else {
       el.replaceWith(value);
     }
@@ -641,14 +755,74 @@ export function contractExpiresAt(signedAtIso: string): Date {
   return end;
 }
 
+/** 合約到期日（台北日曆 YYYY-MM-DD）。續約接續以此為舊約終點。 */
+export function contractExpiryDateOnly(signedAtIso: string): string {
+  return taipeiDateString(contractExpiresAt(signedAtIso));
+}
+
+/**
+ * 續約後下一期合約效期：起算＝舊約到期隔日；結束＝起算再加一年（365 日）。
+ * 僅計算建議區間；尚未改寫 signedAt／合約主狀態機。
+ */
+export function consecutiveContractTerm(signedAtIso: string): {
+  previousEndsOn: string;
+  startsOn: string;
+  endsOn: string;
+} | null {
+  if (!signedAtIso) return null;
+  const previousEndsOn = contractExpiryDateOnly(signedAtIso);
+  const startsOn = dayAfterDateOnly(previousEndsOn);
+  const endsOn = addDaysDateOnly(startsOn, CONTRACT_TERM_DAYS);
+  if (!previousEndsOn || !startsOn || !endsOn) return null;
+  return { previousEndsOn, startsOn, endsOn };
+}
+
 export function daysUntilContractExpiry(signedAtIso: string, now = new Date()): number {
   const ms = contractExpiresAt(signedAtIso).getTime() - now.getTime();
   return Math.ceil(ms / (24 * 60 * 60 * 1000));
 }
 
-/** 已簽約、尚未過期，且距離到期日在提醒天數內（含到期當日）。 */
+/** 已簽約、尚未過期，且距離到期日在提醒天數內（含到期當日）。僅依簽署日＋365；有證書時請改用 resolveContractExpiresOn＋isExpiryDateRenewalDue。 */
 export function isContractRenewalDue(signedAtIso: string | null | undefined, now = new Date(), windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): boolean {
   if (!signedAtIso) return false;
   const days = daysUntilContractExpiry(signedAtIso, now);
   return days >= 0 && days <= windowDays;
+}
+
+/**
+ * 合約／續約用的到期日：有證書時以證書到期日為準（與核發效期對齊，可在核發表調整）；
+ * 尚無證書才退回簽署日＋365。
+ */
+export function resolveContractExpiresOn(input: {
+  signedAt?: string | null;
+  certificateValidUntil?: string | null;
+}): string | null {
+  const cert = (input.certificateValidUntil || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cert)) return cert;
+  if (input.signedAt) return contractExpiryDateOnly(input.signedAt);
+  return null;
+}
+
+/** 依 YYYY-MM-DD 到期日判斷是否在續約提醒窗內（含到期當日、未過期）。 */
+export function isExpiryDateRenewalDue(
+  expiresOn: string | null | undefined,
+  now = new Date(),
+  windowDays = CONTRACT_RENEWAL_WINDOW_DAYS,
+): boolean {
+  if (!expiresOn || !/^\d{4}-\d{2}-\d{2}$/.test(expiresOn)) return false;
+  const end = Date.parse(`${expiresOn}T23:59:59+08:00`);
+  if (Number.isNaN(end)) return false;
+  const days = Math.ceil((end - now.getTime()) / (24 * 60 * 60 * 1000));
+  return days >= 0 && days <= windowDays;
+}
+
+/** 合約是否可續約：優先證書到期日，否則簽署日＋365。 */
+export function isContractOrCertificateRenewalDue(input: {
+  signedAt?: string | null;
+  certificateValidUntil?: string | null;
+  status?: string | null;
+}, now = new Date(), windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): boolean {
+  if (input.status && input.status !== "SIGNED") return false;
+  const expiresOn = resolveContractExpiresOn(input);
+  return isExpiryDateRenewalDue(expiresOn, now, windowDays);
 }

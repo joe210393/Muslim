@@ -18,5 +18,7 @@ ENV VITE_DATA_MODE=api
 ENV VITE_API_BASE_URL=/api/v1
 RUN pnpm --filter @mf/web build
 ENV NODE_ENV=production
+# 關閉 Prisma CLI「Update available」寫入 stderr，避免部署日誌被誤判成錯誤
+ENV CI=true
 EXPOSE 4000
 CMD ["pnpm", "start"]

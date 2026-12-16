@@ -16,13 +16,18 @@ export const brand = {
   adminTitle: "穆斯林友善驗證數位化系統內部後臺",
   /** 公開頁標題 */
   publicTitle: "穆斯林友善驗證數位化系統",
-  logoSrc: "/brand-logo.webp",
-  logoAlt: "伊斯蘭商務發展有限公司",
+  logoSrc: "/icd-brand-logo.webp",
+  logoAlt: "伊斯蘭商務發展有限公司 ICD Halal",
+  /** 公司官網（頂欄 Logo 連此） */
+  companyHomeUrl: "https://icdhalal.com/",
   companyName: "伊斯蘭商務發展有限公司",
   contactPhone: "+886-3-935-1581",
   contactPhoneAlt: "+886-3-936-0800",
   contactEmail: "service@icdhalal.com",
   contactHours: "09:00–18:00（週一至週五）",
+  /** 官方 LINE（QR 可點擊開啟，不必掃碼） */
+  lineUrl: "https://lin.ee/nu9d1Pe",
+  lineQrSrc: "/home/line-qr.webp",
 } as const;
 
 export const renewalRules = [

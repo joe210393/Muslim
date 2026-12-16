@@ -21,7 +21,7 @@ export const REPORT_FIELDS: ReportField[] = [
   { source: "APPLICATION", key: "categoryName", label: "申請類別" },
   { source: "APPLICATION", key: "organizationName", label: "業者名稱" },
   { source: "APPLICATION", key: "taxId", label: "統一編號" },
-  { source: "APPLICATION", key: "contactName", label: "聯絡人" },
+  { source: "APPLICATION", key: "contactName", label: "負責人" },
   { source: "APPLICATION", key: "contactPhone", label: "聯絡電話" },
   { source: "APPLICATION", key: "contactEmail", label: "聯絡 Email" },
   { source: "APPLICATION", key: "organizationAddress", label: "地址" },

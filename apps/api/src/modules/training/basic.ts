@@ -5,11 +5,12 @@ import {
   ErrorCodes,
   UserRole,
   acceptWatchProgress,
+  basicGateModuleIds,
   basicQuestionBankReplaceSchema,
   basicQuestionWriteSchema,
-  basicQuizSubmitSchema,
   basicTrainingModuleWriteSchema,
   basicTrainingPolicyWriteSchema,
+  BASIC_WATCH_MIN_DURATION_SECONDS,
   basicWatchPassSeconds,
   basicWatchProgressSchema,
   canCompleteBasicWatch,
@@ -18,13 +19,10 @@ import {
   companyTrainingRequestWriteSchema,
   companyTrainingReviewSchema,
   courseTrainingPolicyWriteSchema,
-  drawRandomQuestions,
   parseQuestionBankUpload,
   repairUtf8Mojibake,
   safeDisplayName,
-  quizPassedByCount,
   requiredModulesComplete,
-  scoreBasicQuiz,
   trainingCertificateWriteSchema,
   trainingPolicyWriteSchema,
   validateCompanyTrainingRequest,
@@ -73,9 +71,15 @@ export async function assertBasicTrainingGate(actor: SessionActor) {
   if (actor.role !== UserRole.APPLICANT) return;
   const policy = await ensurePolicy();
   const record = await prisma.userBasicTraining.findUnique({ where: { userId: actor.id } });
+  let basicPassed = Boolean(record?.passedAt);
+  // passedAt 尚未補寫時，以必做影片完成狀態為準（與 basicStatus 對齊）。
+  if (!basicPassed && policy.requireBasicBeforeApply) {
+    const status = await basicStatus(actor);
+    basicPassed = Boolean(status.passed);
+  }
   const gate = canStartVerificationApplication({
     requireBasicBeforeApply: policy.requireBasicBeforeApply,
-    basicPassed: Boolean(record?.passedAt),
+    basicPassed,
   });
   if (!gate.ok) throw new ApiError(403, ErrorCodes.BASIC_TRAINING_REQUIRED, gate.message);
 }
@@ -119,13 +123,24 @@ function presentModule(
   };
 }
 
-function presentQuestion(row: { id: string; prompt: string; options: Prisma.JsonValue; sortOrder: number; isActive?: boolean; correctIndex?: number }, includeAnswers: boolean) {
+function presentQuestion(row: {
+  id: string;
+  prompt: string;
+  options: Prisma.JsonValue;
+  sortOrder: number;
+  isActive?: boolean;
+  correctIndex?: number;
+  wizardCardId?: string | null;
+  track?: "BASIC" | "ADVANCED" | null;
+}, includeAnswers: boolean) {
   return {
     id: row.id,
     prompt: row.prompt,
     options: row.options as string[],
     sortOrder: row.sortOrder,
     isActive: row.isActive ?? true,
+    wizardCardId: row.wizardCardId?.trim() || "general",
+    track: row.track ?? undefined,
     ...(includeAnswers && row.correctIndex != null ? { correctIndex: row.correctIndex } : {}),
   };
 }
@@ -152,16 +167,54 @@ async function presentActiveAttempt(userId: string) {
 }
 
 export async function basicStatus(actor: SessionActor) {
-  if (actor.role === UserRole.APPLICANT) {
-    const { assertServiceUnlocked } = await import("../payments/service");
-    await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能使用教育訓練");
-  }
   const policy = presentPolicy(await ensurePolicy());
+  if (actor.role === UserRole.APPLICANT) {
+    const { organizationServiceUnlocked } = await import("../payments/service");
+    if (!actor.organizationId || !(await organizationServiceUnlocked(actor.organizationId))) {
+      // 登入側欄會查狀態；未開通時回未通過，不要 403 刷紅。
+      return {
+        policy,
+        modules: [],
+        questionBankCount: 0,
+        requiredComplete: false,
+        passed: false,
+        passedAt: null,
+        certificateNo: null,
+        hasCertificate: false,
+        lastCorrectCount: null,
+        lastDrawCount: null,
+        lastScorePercent: null,
+        canTakeQuiz: false,
+        activeAttempt: null,
+      };
+    }
+  }
   const modules = await moduleRows(false);
   const progress = await prisma.basicTrainingProgress.findMany({ where: { userId: actor.id } });
   const progressByModule = new Map(progress.map((item) => [item.moduleId, item]));
   const presented = modules.map((item) => presentModule(item, progressByModule.get(item.id) ?? null));
-  const requiredIds = presented.filter((item) => item.isRequired).map((item) => item.id);
+  // 進度已達標但尚未寫 completedAt 時補寫，避免畫面達標、徽章仍顯示未完成。
+  if (actor.role === UserRole.APPLICANT) {
+    const now = new Date();
+    for (const item of presented) {
+      if (!item.completed) continue;
+      const row = progressByModule.get(item.id);
+      if (row?.completedAt) continue;
+      await prisma.basicTrainingProgress.upsert({
+        where: { userId_moduleId: { userId: actor.id, moduleId: item.id } },
+        create: {
+          userId: actor.id,
+          moduleId: item.id,
+          watchedSeconds: item.watchedSeconds,
+          videoDurationSeconds: item.videoDurationSeconds,
+          watchUpdatedAt: now,
+          completedAt: now,
+        },
+        update: { completedAt: now },
+      });
+    }
+  }
+  const gateIds = basicGateModuleIds(presented);
   const completedIds = presented.filter((item) => item.completed).map((item) => item.id);
   const record = await prisma.userBasicTraining.findUnique({ where: { userId: actor.id } });
   const last = await prisma.basicTrainingAttempt.findFirst({
@@ -169,21 +222,36 @@ export async function basicStatus(actor: SessionActor) {
     orderBy: { createdAt: "desc" },
   });
   const bankCount = await prisma.basicTrainingQuestion.count({ where: { isActive: true } });
-  const requiredComplete = requiredModulesComplete({ requiredModuleIds: requiredIds, completedModuleIds: completedIds });
+  // 有必做→只看必做；全都沒勾必做但有影片→改看全部有影片的；門檻為空→不擋申請。
+  const requiredComplete =
+    gateIds.length === 0
+      ? true
+      : requiredModulesComplete({ requiredModuleIds: gateIds, completedModuleIds: completedIds });
+  // 驗證須知：門檻影片達標即通過，不綁測驗
+  let passedAt = record?.passedAt ?? null;
+  if (requiredComplete && !passedAt && actor.role === UserRole.APPLICANT) {
+    const now = new Date();
+    const saved = await prisma.userBasicTraining.upsert({
+      where: { userId: actor.id },
+      create: { userId: actor.id, passedAt: now },
+      update: { passedAt: now },
+    });
+    passedAt = saved.passedAt;
+  }
   const activeAttempt = await presentActiveAttempt(actor.id);
   return {
     policy,
     modules: presented,
     questionBankCount: bankCount,
     requiredComplete,
-    passed: Boolean(record?.passedAt),
-    passedAt: record?.passedAt?.toISOString() ?? null,
+    passed: Boolean(passedAt),
+    passedAt: passedAt?.toISOString() ?? null,
     certificateNo: null,
     hasCertificate: false,
     lastCorrectCount: last?.correctCount ?? null,
     lastDrawCount: last?.drawCount ?? null,
     lastScorePercent: last?.scorePercent ?? null,
-    canTakeQuiz: requiredComplete && !record?.passedAt && bankCount >= policy.quizDrawCount,
+    canTakeQuiz: false,
     activeAttempt,
   };
 }
@@ -199,14 +267,21 @@ export async function recordModuleWatch(actor: SessionActor, moduleId: string, b
   const existing = await prisma.basicTrainingProgress.findUnique({ where: { userId_moduleId: { userId: actor.id, moduleId } } });
   if (existing?.completedAt) return basicStatus(actor);
   const now = new Date();
-  const durationSeconds = Math.max(existing?.videoDurationSeconds ?? 0, input.videoDurationSeconds);
-  const accepted = acceptWatchProgress({
-    currentSeconds: existing?.watchedSeconds ?? 0,
-    reportedSeconds: input.watchedSeconds,
-    videoDurationSeconds: durationSeconds,
-    lastReportedAt: existing?.watchUpdatedAt?.toISOString() ?? null,
-    nowIso: now.toISOString(),
-  });
+  const previousDuration = existing?.videoDurationSeconds ?? 0;
+  const durationSeconds = Math.max(previousDuration, input.videoDurationSeconds);
+  // 片長剛穩定（先前 <30 秒被忽略）時，信任目前播放位置，避免從頭慢慢追進度。
+  const durationJustReady =
+    previousDuration < BASIC_WATCH_MIN_DURATION_SECONDS
+    && durationSeconds >= BASIC_WATCH_MIN_DURATION_SECONDS;
+  const accepted = durationJustReady
+    ? Math.min(durationSeconds, Math.max(0, Math.floor(input.watchedSeconds)))
+    : acceptWatchProgress({
+      currentSeconds: existing?.watchedSeconds ?? 0,
+      reportedSeconds: input.watchedSeconds,
+      videoDurationSeconds: durationSeconds,
+      lastReportedAt: existing?.watchUpdatedAt?.toISOString() ?? null,
+      nowIso: now.toISOString(),
+    });
   const completed = canCompleteBasicWatch(durationSeconds, accepted, module.requiredWatchPercent);
   await prisma.basicTrainingProgress.upsert({
     where: { userId_moduleId: { userId: actor.id, moduleId } },
@@ -228,88 +303,12 @@ export async function recordModuleWatch(actor: SessionActor, moduleId: string, b
   return basicStatus(actor);
 }
 
-export async function startQuiz(actor: SessionActor) {
-  if (actor.role === UserRole.APPLICANT) {
-    const { assertServiceUnlocked } = await import("../payments/service");
-    await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能使用教育訓練");
-  }
-  if (actor.role !== UserRole.APPLICANT) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可參加測驗");
-  const status = await basicStatus(actor);
-  if (status.passed) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "已通過基礎教育訓練");
-  if (!status.canTakeQuiz && !status.activeAttempt) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請先讀完所有必做基礎課，並確認題庫足夠");
-  if (status.activeAttempt) return status.activeAttempt;
-  const policy = await ensurePolicy();
-  const bank = await prisma.basicTrainingQuestion.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
-  if (bank.length < policy.quizDrawCount) {
-    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `題庫至少需要 ${policy.quizDrawCount} 題才能抽題`);
-  }
-  const drawn = drawRandomQuestions(bank, policy.quizDrawCount);
-  const attempt = await prisma.basicTrainingAttempt.create({
-    data: {
-      userId: actor.id,
-      scorePercent: 0,
-      correctCount: 0,
-      drawCount: drawn.length,
-      passCountSnapshot: policy.quizPassCount,
-      passed: false,
-      drawnQuestionIds: drawn.map((item) => item.id),
-      answers: Prisma.DbNull,
-      submittedAt: null,
-    },
-  });
-  return {
-    attemptId: attempt.id,
-    drawCount: attempt.drawCount,
-    passCount: attempt.passCountSnapshot,
-    questions: drawn.map((item) => presentQuestion(item, false)),
-  };
+export async function startQuiz(_actor: SessionActor) {
+  throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "驗證須知只需觀看影片，不需考試");
 }
 
-export async function submitQuiz(actor: SessionActor, body: unknown) {
-  if (actor.role !== UserRole.APPLICANT) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可參加測驗");
-  const input = basicQuizSubmitSchema.parse(body);
-  const status = await basicStatus(actor);
-  if (status.passed) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "已通過基礎教育訓練");
-  const attempt = await prisma.basicTrainingAttempt.findFirst({
-    where: { id: input.attemptId, userId: actor.id, submittedAt: null },
-  });
-  if (!attempt) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "找不到進行中的測驗，請重新開始");
-  const drawnIds = attempt.drawnQuestionIds as string[];
-  if (input.answers.length !== drawnIds.length || !drawnIds.every((id) => input.answers.some((answer) => answer.questionId === id))) {
-    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請答完本次抽出的全部題目");
-  }
-  const rows = await prisma.basicTrainingQuestion.findMany({ where: { id: { in: drawnIds } } });
-  const scored = scoreBasicQuiz(
-    rows.map((item) => ({ id: item.id, correctIndex: item.correctIndex, options: item.options as string[] })),
-    input.answers,
-  );
-  const passed = quizPassedByCount(scored.correct, attempt.passCountSnapshot);
-  const now = new Date();
-  await prisma.basicTrainingAttempt.update({
-    where: { id: attempt.id },
-    data: {
-      scorePercent: scored.scorePercent,
-      correctCount: scored.correct,
-      passed,
-      answers: input.answers as Prisma.InputJsonValue,
-      submittedAt: now,
-    },
-  });
-  if (passed) {
-    // 基礎教育訓練只標記完成，不發證書；證書僅線上／線下課與專班人工登錄。
-    await prisma.userBasicTraining.upsert({
-      where: { userId: actor.id },
-      create: { userId: actor.id, passedAt: now },
-      update: { passedAt: now },
-    });
-  }
-  return {
-    ...(await basicStatus(actor)),
-    justPassed: passed,
-    scorePercent: scored.scorePercent,
-    correctCount: scored.correct,
-    drawCount: scored.total,
-  };
+export async function submitQuiz(_actor: SessionActor, _body: unknown) {
+  throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "驗證須知只需觀看影片，不需考試");
 }
 
 export async function getPolicy() {
@@ -589,6 +588,10 @@ export async function deleteQuestion(actor: SessionActor, id: string) {
 
 export async function adminCourseQuestionBank(actor: SessionActor) {
   await assertFeature(actor, "training.manage");
+  await prisma.courseQuestion.updateMany({
+    where: { OR: [{ wizardCardId: null }, { wizardCardId: "" }] },
+    data: { wizardCardId: "general" },
+  });
   const rows = await prisma.courseQuestion.findMany({ orderBy: { sortOrder: "asc" } });
   return rows.map((item) => presentQuestion({ ...item, correctIndex: item.correctIndex }, true));
 }
@@ -606,6 +609,8 @@ export async function replaceCourseQuestionBank(actor: SessionActor, body: unkno
           correctIndex: question.correctIndex,
           sortOrder: index + 1,
           isActive: true,
+          wizardCardId: question.wizardCardId ?? "general",
+          track: question.track ?? "BASIC",
         },
       });
     }
@@ -636,6 +641,8 @@ export async function saveCourseQuestion(actor: SessionActor, body: unknown, id?
         correctIndex: input.correctIndex,
         sortOrder: input.sortOrder ?? current.sortOrder,
         isActive: input.isActive,
+        wizardCardId: input.wizardCardId ?? current.wizardCardId ?? "general",
+        track: input.track ?? current.track ?? "BASIC",
       },
     });
   } else {
@@ -647,6 +654,8 @@ export async function saveCourseQuestion(actor: SessionActor, body: unknown, id?
         correctIndex: input.correctIndex,
         sortOrder: input.sortOrder ?? ((last?.sortOrder ?? 0) + 1),
         isActive: input.isActive,
+        wizardCardId: input.wizardCardId ?? "general",
+        track: input.track ?? "BASIC",
       },
     });
   }
@@ -842,6 +851,19 @@ export async function listCertificates(actor: SessionActor) {
   const rows = await prisma.trainingCertificate.findMany({
     include: { enrollment: { include: { course: true, user: true } } },
     orderBy: { certificateNo: "asc" },
+  });
+  return rows.map((row) => presentTrainingCertificate(row, row.enrollment));
+}
+
+/** 業者驗證歷程：只回本單位訓練證書。 */
+export async function listMyCertificates(actor: SessionActor) {
+  if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以查看本單位訓練證書");
+  }
+  const rows = await prisma.trainingCertificate.findMany({
+    where: { enrollment: { user: { organizationId: actor.organizationId } } },
+    include: { enrollment: { include: { course: true, user: true } } },
+    orderBy: { registeredAt: "desc" },
   });
   return rows.map((row) => presentTrainingCertificate(row, row.enrollment));
 }

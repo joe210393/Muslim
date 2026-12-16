@@ -132,8 +132,19 @@ export function scrollToPageTop() {
 export function Modal({ title, children, onClose, wide = false }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   useBodyScrollLock();
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-[#1a1916]/50 p-4 sm:items-center" role="dialog" aria-modal="true">
-      <div className={cx("max-h-[calc(100dvh-2rem)] w-full overflow-y-auto overscroll-contain rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5", wide ? "max-w-5xl" : "max-w-lg")}>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-[#1a1916]/50 p-4 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      // 觸控裝置關閉／換頁時，避免 touch 殘留 click 穿透到底下的「通過」等按鈕。
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) event.preventDefault();
+      }}
+    >
+      <div
+        className={cx("max-h-[calc(100dvh-2rem)] w-full overflow-y-auto overscroll-contain rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5", wide ? "max-w-5xl" : "max-w-lg")}
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 className="text-lg font-semibold">{title}</h2>
           <button className="text-sm text-[var(--ink)] underline" onClick={onClose} type="button">關閉</button>

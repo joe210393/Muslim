@@ -222,7 +222,7 @@ export function ContractRichEditor({
     {
       immediatelyRender: false,
       extensions: [
-        StarterKit.configure({ heading: { levels: [2, 3] } }),
+        StarterKit.configure({ heading: { levels: [2, 3] }, underline: false }),
         BlockFormatting,
         FontSize,
         Underline,

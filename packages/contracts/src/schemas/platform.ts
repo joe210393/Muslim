@@ -53,11 +53,11 @@ export const issueContractSchema = z.object({
   /** 對應業者尚未完成合約的申請；有多筆時必選 */
   applicationId: z.string().uuid().optional().nullable(),
   /**
-   * 從「核帳並發約」帶入。有值時：送出合約當下才把該筆未核付款改為已核帳；
-   * 未送出前付款仍留在未核付款。
+   * 對應已核帳方案付款。確認合約內容寫入 PREPARED（業者不可見）；
+   * 申請已核定後系統才改 ISSUED 送出。不再夾帶核帳。
    */
   paymentId: z.string().uuid().optional().nullable(),
-  /** 核帳時選填的匯款備註（配合 paymentId）。 */
+  /** @deprecated 核帳已獨立；保留相容舊客戶端，忽略。 */
   reconcileNote: z.string().trim().max(200).optional(),
   /** 黃底欄位：管理員發出前填寫 */
   siteName: z.string().trim().min(1, "請填驗證場域名稱").max(200),
@@ -65,8 +65,11 @@ export const issueContractSchema = z.object({
   checkHalalKitchen: z.boolean().default(false),
   checkHalalRestaurant: z.boolean().default(false),
   checkMuslimFriendlyRestaurant: z.boolean().default(false),
-  checkMealService: z.boolean().default(false),
-  checkDrinksSnacks: z.boolean().default(false),
+  checkMealBreakfast: z.boolean().default(false),
+  checkMealLunch: z.boolean().default(false),
+  checkMealDinner: z.boolean().default(false),
+  checkMealDrink: z.boolean().default(false),
+  checkMealSnack: z.boolean().default(false),
   checkFullHalalKitchen: z.boolean().default(false),
   checkPartialKitchen: z.boolean().default(false),
   checkRestaurantRestroom: z.boolean().default(false),
@@ -79,6 +82,29 @@ export const issueContractSchema = z.object({
   checkExperienceWithoutFood: z.boolean().default(false),
   checkEnvironment: z.boolean().default(false),
   checkShop: z.boolean().default(false),
+  productFood: z.boolean().default(false),
+  productNonFood: z.boolean().default(false),
+  productCount1: z.boolean().default(false),
+  productCount2: z.boolean().default(false),
+  productCount3: z.boolean().default(false),
+  productCount4: z.boolean().default(false),
+  productCount5: z.boolean().default(false),
+  productCount6: z.boolean().default(false),
+  productCount7: z.boolean().default(false),
+  productNameZh1: z.string().trim().max(200).optional(),
+  productNameEn1: z.string().trim().max(200).optional(),
+  productNameZh2: z.string().trim().max(200).optional(),
+  productNameEn2: z.string().trim().max(200).optional(),
+  productNameZh3: z.string().trim().max(200).optional(),
+  productNameEn3: z.string().trim().max(200).optional(),
+  productNameZh4: z.string().trim().max(200).optional(),
+  productNameEn4: z.string().trim().max(200).optional(),
+  productNameZh5: z.string().trim().max(200).optional(),
+  productNameEn5: z.string().trim().max(200).optional(),
+  productNameZh6: z.string().trim().max(200).optional(),
+  productNameEn6: z.string().trim().max(200).optional(),
+  productNameZh7: z.string().trim().max(200).optional(),
+  productNameEn7: z.string().trim().max(200).optional(),
   partyBName: z.string().trim().max(200).optional(),
   partyBAddress: z.string().trim().max(300).optional(),
   partyBOwner: z.string().trim().max(100).optional(),
@@ -86,6 +112,11 @@ export const issueContractSchema = z.object({
   signYear: z.string().trim().max(4).optional(),
   signMonth: z.string().trim().max(2).optional(),
   signDay: z.string().trim().max(2).optional(),
+  /**
+   * 本合約全文快照（可於確認時微調）。有值時直接寫入 bodySnapshot，不改範本原檔；
+   * 未傳則依範本＋黃底欄位代換產生。
+   */
+  bodySnapshot: z.string().trim().min(20).max(100000).optional(),
 });
 
 export const contractBodyWriteSchema = z.object({
@@ -107,7 +138,8 @@ export const reviseContractSchema = issueContractSchema.omit({ organizationId: t
 });
 
 export const contractFillSnapshotSchema = issueContractSchema.omit({ organizationId: true, templateId: true, applicationId: true }).extend({
-  issuedOn: z.string().trim().min(8).max(10),
+  /** 確認合約內容時可空白；複審通過隔日才寫入起算日。 */
+  issuedOn: z.string().trim().max(10).regex(/^$|^\d{4}-\d{2}-\d{2}$/, "發出日期需為 YYYY-MM-DD 或空白"),
 });
 
 export const contractRenewalSchema = z.object({
@@ -133,6 +165,7 @@ export const featureToggleSchema = z.object({
 
 export const operationSettingSchema = z.object({
   renewalReminderDays: z.number().int().min(1).max(365),
+  renewalDiscountPercent: z.number().int().min(0).max(100),
   certificateTermMonths: z.number().int().min(1).max(36),
   attachmentMaxBytes: z.number().int().min(1024 * 1024).max(200 * 1024 * 1024),
   attachmentMaxMb: z.number().int().min(1).max(200),
@@ -145,6 +178,7 @@ export const operationSettingSchema = z.object({
 
 export const operationSettingWriteSchema = z.object({
   renewalReminderDays: z.number().int().min(1, "續約提醒請填 1 到 365 天").max(365, "續約提醒請填 1 到 365 天").optional(),
+  renewalDiscountPercent: z.number().int().min(0, "續約折扣請填 0 到 100").max(100, "續約折扣請填 0 到 100").optional(),
   certificateTermMonths: z.number().int().min(1, "證書效期請填 1 到 36 個月").max(36, "證書效期請填 1 到 36 個月").optional(),
   attachmentMaxMb: z.number().int().min(1, "附件大小請填 1 到 200 MB").max(200, "附件大小請填 1 到 200 MB").optional(),
   paymentDueDays: z.number().int().min(1, "繳費期限請填 1 到 90 天").max(90, "繳費期限請填 1 到 90 天").optional(),
@@ -154,6 +188,7 @@ export const operationSettingWriteSchema = z.object({
   expectedVersion: z.number().int().positive(),
 }).refine((value) => [
   value.renewalReminderDays,
+  value.renewalDiscountPercent,
   value.certificateTermMonths,
   value.attachmentMaxMb,
   value.paymentDueDays,

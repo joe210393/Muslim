@@ -1,6 +1,6 @@
 import { companyTrainingRequestStatusLabels, courseDeliveryLabels, type BasicTrainingStatus } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useServices } from "../../app/session";
 import { YoutubeWatchPlayer } from "../../components/YoutubeWatchPlayer";
@@ -26,35 +26,13 @@ function BasicTrainingGate({ children }: { children: (data: BasicTrainingStatus)
     return (
       <Card className="space-y-2 text-sm">
         <p className="font-medium">請先完成方案付款與核帳</p>
-        <p className="text-[var(--muted)]">核帳完成後才能使用基礎課與基礎測驗；通過測驗後才能建立驗證申請。</p>
-        <Link className="text-[var(--link)]" to="/portal/payments">前往方案與付款</Link>
+        <p className="text-[var(--muted)]">核帳完成後才能觀看驗證須知。</p>
+        <Link className="text-[var(--link)]" to="/portal/payments">前往選方案</Link>
       </Card>
     );
   }
-  if (!status.data) return <ErrorText message="無法載入基礎教育訓練" />;
+  if (!status.data) return <ErrorText message="無法載入驗證須知" />;
   return <>{children(status.data)}</>;
-}
-
-/** 基礎課程入口（與資源下載相同：兩個子連結）。 */
-export function BasicTrainingHubPage() {
-  return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold">基礎課程</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">先看影片，再參加測驗。與一般線上課程分開。</p>
-      </div>
-      <div className="grid gap-3 md:grid-cols-2">
-        <Link className="mod-tile" to="/portal/training/basic-videos">
-          <span>基礎課程影片</span>
-          <span className="text-sm text-[var(--muted)]">必做內容需觀看達標</span>
-        </Link>
-        <Link className="mod-tile" to="/portal/training/basic-quiz">
-          <span>基礎課程測驗</span>
-          <span className="text-sm text-[var(--muted)]">達標後隨機抽題作答</span>
-        </Link>
-      </div>
-    </div>
-  );
 }
 
 export function BasicTrainingVideosPage() {
@@ -65,34 +43,24 @@ export function BasicTrainingVideosPage() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold">基礎課程影片</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">必做影片達標後，再到「基礎課程測驗」作答。</p>
+        <h1 className="text-2xl font-semibold">驗證須知</h1>
+        <p className="mt-1 text-sm text-[var(--muted)]">觀看必做影片達標即可。沒有證書、時數或測驗。</p>
       </div>
       <BasicTrainingGate>
         {(data) => (
           <>
-            <Card className="space-y-2 text-sm">
-              <p>{data.policy.requireBasicBeforeApply ? "完成基礎課程影片與測驗後，才能建立驗證申請。" : "目前後台未強制基礎課程才可申請；仍建議先完成。"}</p>
-              <p>
-                狀態：
-                {data.passed
-                  ? "已完成"
-                  : data.requiredComplete
-                    ? "內容已達標，可前往基礎課程測驗"
-                    : "請先觀看必做影片至系統標示完成"}
+            {data.modules.length === 0 ? <Empty title="尚無驗證須知影片" body="管理員建立後會出現在這裡。" /> : null}
+            {data.passed ? (
+              <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                驗證須知已完成，可以進行後續申請。
               </p>
-              {data.passed ? (
-                <p className="text-emerald-800">基礎課程已完成。此區塊不發放證書。</p>
-              ) : data.requiredComplete ? (
-                <p><Link className="text-[var(--link)]" to="/portal/training/basic-quiz">前往基礎課程測驗</Link></p>
-              ) : null}
-            </Card>
-            {data.modules.length === 0 ? <Empty title="尚無基礎課程" body="管理員建立後會出現在這裡。" /> : null}
+            ) : null}
             {data.modules.map((module) => {
               const watchedSeconds = module.watchedSeconds ?? 0;
               const durationSeconds = module.videoDurationSeconds ?? 0;
               const watchedPercent = durationSeconds > 0 ? Math.min(100, Math.round((watchedSeconds / durationSeconds) * 100)) : 0;
               const passPercent = module.requiredWatchPercent;
+              const needSeconds = module.requiredWatchSeconds ?? null;
               return (
                 <Card key={module.id} className="space-y-2">
                   <h2 className="font-medium">{module.title}{module.isRequired ? "（必做）" : ""}</h2>
@@ -118,8 +86,10 @@ export function BasicTrainingVideosPage() {
                     <p className="text-sm text-[var(--muted)]">此課尚未設定影片，請聯絡管理員。</p>
                   )}
                   <p className="text-sm text-[var(--muted)]">
-                    需觀看至少 {passPercent}%；目前 {watchedPercent}%（{clock(watchedSeconds)}{durationSeconds ? `／${clock(durationSeconds)}` : ""}）。
-                    {module.completed ? " 系統已標示完成。" : " 達標後由系統自動標示，無需自行點選。"}
+                    需觀看至少 {passPercent}%
+                    {needSeconds != null ? `（約 ${clock(needSeconds)}）` : ""}
+                    ；目前 {watchedPercent}%（{clock(watchedSeconds)}{durationSeconds ? `／${clock(durationSeconds)}` : ""}）。
+                    {module.completed ? " 系統已標示完成。" : " 請播放至達標，系統會自動標示。"}
                   </p>
                   {module.hasMaterial ? (
                     <Button variant="secondary" onClick={async () => {
@@ -139,115 +109,6 @@ export function BasicTrainingVideosPage() {
             {error ? <ErrorText message={error} /> : null}
           </>
         )}
-      </BasicTrainingGate>
-    </div>
-  );
-}
-
-export function BasicTrainingQuizPage() {
-  const services = useServices();
-  const client = useQueryClient();
-  const status = useQuery({ queryKey: ["basic-training"], queryFn: () => services.basicTrainingStatus() });
-  const [answers, setAnswers] = useState<Record<string, number>>({});
-  const [quiz, setQuiz] = useState<NonNullable<Awaited<ReturnType<typeof services.startBasicQuiz>>> | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  async function refresh() {
-    await client.invalidateQueries({ queryKey: ["basic-training"] });
-  }
-  useEffect(() => {
-    if (status.data?.activeAttempt) {
-      setQuiz(status.data.activeAttempt);
-      setAnswers({});
-    }
-  }, [status.data?.activeAttempt?.attemptId]);
-  return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold">基礎課程測驗</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">必做影片達標後在此測驗。與會員區「線上測驗」（獨立 Email 考試）完全分開。</p>
-      </div>
-      <BasicTrainingGate>
-        {(data) => {
-          const activeQuiz = quiz ?? data.activeAttempt;
-          return (
-            <>
-              <Card className="space-y-2 text-sm">
-                <p>抽 {data.policy.quizDrawCount} 題，答對 {data.policy.quizPassCount} 題及格。</p>
-                <p>
-                  狀態：
-                  {data.passed
-                    ? "已通過"
-                    : data.requiredComplete
-                      ? (data.canTakeQuiz || activeQuiz ? "可參加測驗" : "題庫不足，請聯絡管理員")
-                      : "請先完成基礎課程影片"}
-                </p>
-                {data.lastCorrectCount != null && data.lastDrawCount != null ? (
-                  <p>最近一次測驗：答對 {data.lastCorrectCount}/{data.lastDrawCount}</p>
-                ) : null}
-                {data.passed ? (
-                  <p className="text-emerald-800">基礎課程已完成。此區塊不發放證書。</p>
-                ) : !data.requiredComplete ? (
-                  <p><Link className="text-[var(--link)]" to="/portal/training/basic-videos">前往基礎課程影片</Link></p>
-                ) : null}
-              </Card>
-              {!data.passed && data.canTakeQuiz && !activeQuiz ? (
-                <Card className="space-y-3">
-                  <p className="text-sm text-[var(--muted)]">系統會從基礎題庫隨機抽出 {data.policy.quizDrawCount} 題，答對 {data.policy.quizPassCount} 題即通過。</p>
-                  <Button onClick={async () => {
-                    try {
-                      const session = await services.startBasicQuiz();
-                      setQuiz(session);
-                      setAnswers({});
-                      setError(null);
-                      await refresh();
-                    } catch (reason) {
-                      setError(reason instanceof ClientError ? reason.message : "無法開始測驗");
-                    }
-                  }}>開始測驗</Button>
-                </Card>
-              ) : null}
-              {activeQuiz ? (
-                <Card className="space-y-3">
-                  <h2 className="font-medium">基礎課程測驗（抽 {activeQuiz.drawCount} 題，答對 {activeQuiz.passCount} 題及格）</h2>
-                  {activeQuiz.questions.map((question) => (
-                    <div key={question.id} className="space-y-2 border-t border-[var(--line)] pt-3">
-                      <p className="text-sm">{question.prompt}</p>
-                      {question.options.map((option, index) => (
-                        <label key={`${question.id}-${index}`} className="flex items-center gap-2 text-sm">
-                          <input type="radio" name={question.id} checked={answers[question.id] === index} onChange={() => setAnswers((current) => ({ ...current, [question.id]: index }))} />
-                          {option}
-                        </label>
-                      ))}
-                    </div>
-                  ))}
-                  <Button onClick={async () => {
-                    try {
-                      const payload = activeQuiz.questions.map((question) => ({ questionId: question.id, selectedIndex: answers[question.id] ?? -1 }));
-                      if (payload.some((item) => item.selectedIndex < 0)) {
-                        setError("請答完所有題目");
-                        return;
-                      }
-                      const result = await services.submitBasicQuiz({ attemptId: activeQuiz.attemptId, answers: payload });
-                      setQuiz(null);
-                      setAnswers({});
-                      setError(null);
-                      setMessage(result.justPassed
-                        ? `測驗通過（答對 ${result.correctCount}/${result.drawCount}），基礎課程已完成。`
-                        : `尚未及格（答對 ${result.correctCount}/${result.drawCount}），可再考一次。`);
-                      await refresh();
-                    } catch (reason) {
-                      setError(reason instanceof ClientError ? reason.message : "交卷失敗");
-                    }
-                  }}>交卷</Button>
-                </Card>
-              ) : null}
-              {message ? <p className="text-sm text-emerald-800">{message}</p> : null}
-              {error ? <ErrorText message={error} /> : null}
-              {data.passed ? <p className="text-sm"><Link className="text-[var(--link)]" to="/portal/applications">前往驗證申請</Link></p> : null}
-            </>
-          );
-        }}
       </BasicTrainingGate>
     </div>
   );

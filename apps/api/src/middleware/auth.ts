@@ -28,6 +28,17 @@ export function rateLimit(key: string, limit: number) {
   }
 }
 
+/** 清掉記憶體限流計數（DEMO 切帳撞 429 後重啟前也可用）。 */
+export function clearRateLimits(prefix?: string) {
+  if (!prefix) {
+    hits.clear();
+    return;
+  }
+  for (const key of hits.keys()) {
+    if (key.startsWith(prefix)) hits.delete(key);
+  }
+}
+
 export async function loadActor(req: Request): Promise<SessionActor | null> {
   const token = req.cookies?.mf_session as string | undefined;
   if (!token) return null;

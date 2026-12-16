@@ -99,12 +99,15 @@ export function YoutubeWatchPlayer({
     host.className = "h-full w-full";
     mountRef.current.replaceChildren(host);
 
-    function report(player: YtPlayer) {
+    function report(player: YtPlayer, opts?: { ended?: boolean }) {
       if (!trackRef.current) return;
-      const seconds = Math.floor(player.getCurrentTime() || 0);
       const rawDuration = Math.floor(player.getDuration() || 0);
       if (rawDuration > maxDurationRef.current) maxDurationRef.current = rawDuration;
       const duration = maxDurationRef.current;
+      // 播畢視為看完整段，避免停在結尾前一秒而卡在差一點達標。
+      const seconds = opts?.ended
+        ? duration
+        : Math.floor(player.getCurrentTime() || 0);
       if (seconds < 1 || duration < MIN_REPORT_DURATION) return;
       onProgressRef.current(Math.min(seconds, duration), duration);
     }
@@ -134,9 +137,13 @@ export function YoutubeWatchPlayer({
             } else if (timer != null) {
               window.clearInterval(timer);
               timer = null;
-              if (event.data === YT.PlayerState.PAUSED || event.data === YT.PlayerState.ENDED) {
+              if (event.data === YT.PlayerState.ENDED) {
+                report(event.target, { ended: true });
+              } else if (event.data === YT.PlayerState.PAUSED) {
                 report(event.target);
               }
+            } else if (event.data === YT.PlayerState.ENDED) {
+              report(event.target, { ended: true });
             }
           },
           onError() {

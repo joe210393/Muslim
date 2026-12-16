@@ -9,6 +9,38 @@ export function taipeiDateString(date = new Date()): string {
   }).format(date);
 }
 
+/** date-only（YYYY-MM-DD）加減整日；用 UTC 日曆避免時區位移。 */
+export function addDaysDateOnly(date: string, days: number): string {
+  if (!DATE_ONLY.test(date) || !Number.isInteger(days)) return "";
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const day = Number(date.slice(8, 10));
+  const cursor = new Date(Date.UTC(year, month - 1, day + days));
+  const y = cursor.getUTCFullYear();
+  const m = String(cursor.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(cursor.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function dayAfterDateOnly(date: string): string {
+  return addDaysDateOnly(date, 1);
+}
+
+/**
+ * 續約接續效期：新證／新約起算日＝舊到期日隔日；到期日沿用「起算往後 N 個月的前一天」。
+ * 審查可在舊約到期前完成；未到起算日時 `certificationValidity` 會顯示「尚未生效」。
+ */
+export function consecutiveValidityFromEnd(
+  previousEndsOn: string,
+  months: number,
+): { issuedOnDate: string; validUntilDate: string } | null {
+  if (!DATE_ONLY.test(previousEndsOn) || !Number.isInteger(months) || months < 1) return null;
+  const issuedOnDate = dayAfterDateOnly(previousEndsOn);
+  const validUntilDate = certificateDefaultUntil(issuedOnDate, months);
+  if (!issuedOnDate || !validUntilDate) return null;
+  return { issuedOnDate, validUntilDate };
+}
+
 /** 新發證書的建議到期日：核發日往後 N 個月的前一天。不改已核發證書。 */
 export function certificateDefaultUntil(issuedOnDate: string, months: number): string {
   if (!DATE_ONLY.test(issuedOnDate) || !Number.isInteger(months) || months < 1) return "";
