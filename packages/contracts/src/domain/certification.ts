@@ -9,6 +9,12 @@ export function taipeiDateString(date = new Date()): string {
   }).format(date);
 }
 
+/** 以台北日曆計算日差，今天為 0，昨天為 -1。 */
+export function taipeiDaysUntil(date: string, now = new Date()): number {
+  if (!DATE_ONLY.test(date) || !Number.isFinite(now.getTime()) || addDaysDateOnly(date, 0) !== date) return Number.NaN;
+  return (Date.parse(date) - Date.parse(taipeiDateString(now))) / 86_400_000;
+}
+
 /** date-only（YYYY-MM-DD）加減整日；用 UTC 日曆避免時區位移。 */
 export function addDaysDateOnly(date: string, days: number): string {
   if (!DATE_ONLY.test(date) || !Number.isInteger(days)) return "";

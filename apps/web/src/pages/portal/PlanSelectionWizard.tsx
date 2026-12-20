@@ -291,10 +291,10 @@ export function PlanSelectionWizard() {
       priorDetails: renewalCase.priorDetails,
       priorCardName: renewalCase.priorDetails.planSummaryLabel || renewalCase.priorDetails.wizardCardId,
       nextCardId: cardId || "",
-      nextDetails: details,
+      nextDetails: { ...details, products: card?.hasProducts ? details.products : [] },
       nextCardName: card?.name,
     });
-  }, [renewMode, renewalCase, cardId, details, card?.name]);
+  }, [renewMode, renewalCase, cardId, details, card?.name, card?.hasProducts]);
 
   const staffChanged = useMemo(() => {
     if (!renewMode || !renewalCase) return false;

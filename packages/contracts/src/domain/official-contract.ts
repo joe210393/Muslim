@@ -1,5 +1,5 @@
 import { parse as parseHtml, type HTMLElement, type Node as HtmlNode, type TextNode } from "node-html-parser";
-import { addDaysDateOnly, dayAfterDateOnly, taipeiDateString } from "./certification";
+import { addDaysDateOnly, dayAfterDateOnly, taipeiDateString, taipeiDaysUntil } from "./certification";
 import { contractFieldLabel, isContractCheckboxField } from "./contract-fields";
 import { compactRuns, parseSafeStyle, type TextAlignValue, type TextRun } from "./rich-text";
 
@@ -783,8 +783,8 @@ export function consecutiveContractTerm(signedAtIso: string): {
 }
 
 export function daysUntilContractExpiry(signedAtIso: string, now = new Date()): number {
-  const ms = contractExpiresAt(signedAtIso).getTime() - now.getTime();
-  return Math.ceil(ms / (24 * 60 * 60 * 1000));
+  const expiry = contractExpiresAt(signedAtIso);
+  return Number.isFinite(expiry.getTime()) ? taipeiDaysUntil(taipeiDateString(expiry), now) : Number.NaN;
 }
 
 /** 已簽約、尚未過期，且距離到期日在提醒天數內（含到期當日）。僅依簽署日＋365；有證書時請改用 resolveContractExpiresOn＋isExpiryDateRenewalDue。 */
@@ -815,9 +815,7 @@ export function isExpiryDateRenewalDue(
   windowDays = CONTRACT_RENEWAL_WINDOW_DAYS,
 ): boolean {
   if (!expiresOn || !/^\d{4}-\d{2}-\d{2}$/.test(expiresOn)) return false;
-  const end = Date.parse(`${expiresOn}T23:59:59+08:00`);
-  if (Number.isNaN(end)) return false;
-  const days = Math.ceil((end - now.getTime()) / (24 * 60 * 60 * 1000));
+  const days = taipeiDaysUntil(expiresOn, now);
   return days >= 0 && days <= windowDays;
 }
 

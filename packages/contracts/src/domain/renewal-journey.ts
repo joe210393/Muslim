@@ -1,3 +1,4 @@
+import { taipeiDaysUntil } from "./certification";
 import { z } from "zod";
 import { CONTRACT_RENEWAL_WINDOW_DAYS, isContractOrCertificateRenewalDue } from "./official-contract";
 
@@ -314,10 +315,7 @@ export function contractNeedsRenewalReminder(
 }
 
 export function daysUntilDateOnly(validUntil: string, now = new Date()): number {
-  const end = Date.parse(`${validUntil}T23:59:59+08:00`);
-  if (Number.isNaN(end)) return 0;
-  const ms = end - now.getTime();
-  return Math.ceil(ms / (24 * 60 * 60 * 1000));
+  return taipeiDaysUntil(validUntil, now);
 }
 
 /**
@@ -386,9 +384,10 @@ export function computeRenewalDiff(args: {
       isPlanChange: true,
     });
   }
-  const priorProducts = JSON.stringify(args.priorDetails.products || []);
-  const nextProducts = JSON.stringify(args.nextDetails.products || []);
-  if (priorProducts !== nextProducts) {
+  // 空白輸入列及 JSON 物件欄位順序不代表方案異動。
+  const productNames = (items: RenewalCompareDetails["products"]) =>
+    JSON.stringify((items ?? []).map((item) => [item.zh?.trim() ?? "", item.en?.trim() ?? ""]).filter(([zh, en]) => zh || en));
+  if (productNames(args.priorDetails.products) !== productNames(args.nextDetails.products)) {
     lines.push({ label: "產品項", detail: "產品名稱或項數已修改", isPlanChange: true });
   }
   if ((args.priorDetails.venue || "").trim() !== (args.nextDetails.venue || "").trim()) {
