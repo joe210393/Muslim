@@ -104,6 +104,8 @@ function present(row: {
   surveyAnswers: unknown;
   surveySubmittedAt: Date | null;
   resultingPaymentId: string | null;
+  resultingApplicationId?: string | null;
+  completedAt?: Date | null;
   version: number;
   updatedAt: Date;
   organization?: { organizationName: string };
@@ -131,6 +133,8 @@ function present(row: {
     surveyAnswers: draft,
     surveySubmittedAt: row.surveySubmittedAt?.toISOString() ?? null,
     resultingPaymentId: row.resultingPaymentId,
+    resultingApplicationId: row.resultingApplicationId ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
     version: row.version,
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -171,6 +175,11 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
   for (const cert of certs) {
     const remaining = daysUntilDateOnly(cert.validUntilDate);
     const existing = await prisma.renewalCase.findUnique({ where: { certificationId: cert.id } });
+    const successor = await prisma.application.findFirst({
+      where: { priorApplicationId: cert.applicationId },
+      select: { id: true },
+    });
+    if (successor) continue;
     if (!existing && remaining > windowDays) continue;
     if (existing && (existing.intentStatus === "DECLINED" || existing.resultingPaymentId)) {
       // 仍列出，讓業者看到狀態
@@ -392,6 +401,119 @@ export async function listAdminRenewalCases(actor: SessionActor): Promise<Renewa
     orderBy: { certificateValidUntil: "asc" },
   });
   return rows.map((row) => present(row));
+}
+
+export async function linkRenewalResultingApplication(input: {
+  applicationId: string;
+  priorApplicationId?: string | null;
+  paymentId?: string | null;
+  contractId?: string | null;
+}) {
+  const payment = input.paymentId
+    ? await prisma.paymentRecord.findUnique({ where: { id: input.paymentId }, select: { applicantSnapshot: true } })
+    : null;
+  const snap = payment ? paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot) : null;
+  const renewalCaseId = snap?.success ? snap.data.renewalCaseId : undefined;
+  const priorCert = input.priorApplicationId
+    ? await prisma.certification.findUnique({ where: { applicationId: input.priorApplicationId }, select: { id: true } })
+    : null;
+  const row = renewalCaseId
+    ? await prisma.renewalCase.findUnique({ where: { id: renewalCaseId } })
+    : priorCert
+      ? await prisma.renewalCase.findUnique({ where: { certificationId: priorCert.id } })
+      : input.contractId
+        ? await prisma.renewalCase.findFirst({ where: { contractId: input.contractId }, orderBy: { createdAt: "desc" } })
+        : null;
+  if (!row || row.resultingApplicationId === input.applicationId) return;
+  if (row.resultingApplicationId && row.resultingApplicationId !== input.applicationId) return;
+  await prisma.renewalCase.update({
+    where: { id: row.id },
+    data: { resultingApplicationId: input.applicationId, version: { increment: 1 } },
+  });
+}
+
+export async function completeRenewalForSuccessor(applicationId: string) {
+  const successor = await prisma.application.findUnique({
+    where: { id: applicationId },
+    select: { id: true, priorApplicationId: true, certification: { select: { id: true } } },
+  });
+  if (!successor?.priorApplicationId || !successor.certification) return false;
+  const priorCert = await prisma.certification.findUnique({
+    where: { applicationId: successor.priorApplicationId },
+    select: { id: true },
+  });
+  const row = await prisma.renewalCase.findFirst({
+    where: {
+      OR: [
+        { resultingApplicationId: successor.id },
+        ...(priorCert ? [{ certificationId: priorCert.id }] : []),
+      ],
+    },
+  });
+  if (row && (row.resultingApplicationId !== successor.id || !row.completedAt)) {
+    await prisma.renewalCase.update({
+      where: { id: row.id },
+      data: {
+        resultingApplicationId: successor.id,
+        completedAt: row.completedAt ?? new Date(),
+        version: { increment: 1 },
+      },
+    });
+  }
+  await prisma.contractRecord.updateMany({
+    where: { applicationId: successor.priorApplicationId, status: "SIGNED" },
+    data: { status: "RENEWED" },
+  });
+  return true;
+}
+
+export async function backfillRenewalCompletions(): Promise<{ linked: number; completed: number }> {
+  const cases = await prisma.renewalCase.findMany({
+    select: {
+      id: true,
+      certificationId: true,
+      contractId: true,
+      resultingPaymentId: true,
+      resultingApplicationId: true,
+      completedAt: true,
+      certification: { select: { applicationId: true } },
+    },
+  });
+  let linked = 0;
+  let completed = 0;
+  for (const row of cases) {
+    const priorApplicationId = row.certification?.applicationId
+      ?? (row.contractId
+        ? (await prisma.contractRecord.findUnique({ where: { id: row.contractId }, select: { applicationId: true } }))?.applicationId ?? null
+        : null);
+    let successorId = row.resultingApplicationId;
+    if (!successorId && priorApplicationId) {
+      successorId = (await prisma.application.findFirst({
+        where: { priorApplicationId },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      }))?.id ?? null;
+    }
+    if (!successorId && row.resultingPaymentId) {
+      successorId = (await prisma.contractRecord.findFirst({
+        where: { paymentId: row.resultingPaymentId, applicationId: { not: null } },
+        orderBy: { createdAt: "desc" },
+        select: { applicationId: true },
+      }))?.applicationId ?? null;
+    }
+    if (successorId && successorId !== row.resultingApplicationId) {
+      await prisma.renewalCase.update({
+        where: { id: row.id },
+        data: { resultingApplicationId: successorId },
+      });
+      linked += 1;
+    }
+    if (successorId) {
+      const didComplete = await completeRenewalForSuccessor(successorId);
+      if (didComplete && !row.completedAt) completed += 1;
+    }
+  }
+  return { linked, completed };
 }
 
 export function renewalDiffForSubmit(prior: RenewalPriorDetails, cardId: string, details: {

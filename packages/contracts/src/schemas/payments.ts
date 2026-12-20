@@ -8,7 +8,7 @@ const paymentUrl = z
   .max(500)
   .refine((value) => value === "" || /^https?:\/\//.test(value), "付款連結須為 http 或 https 網址");
 
-export const paymentStatusSchema = z.enum(["QUOTED", "PENDING", "PAID_PENDING", "PAID", "VOID"]);
+export const paymentStatusSchema = z.enum(["QUOTED", "PENDING", "PAID_PENDING", "RECEIPT_RETURNED", "PAID", "VOID"]);
 export const planKindSchema = z.enum(["VERIFICATION", "TRAINING"]);
 export const verificationCategoryCodeSchema = z.enum([
   "CAT_01",
@@ -154,10 +154,10 @@ export const paymentReviewSchema = z.object({
   }
 });
 
-/** 未付款匯款單手動展延繳費期限（台北日曆日）。 */
+/** 未付款或待補繳費證明的匯款單手動展延繳費期限（台北日曆日）。 */
 export const paymentExtendDueSchema = z.object({
   paymentId: z.string().uuid(),
-  expectedStatus: z.literal("PENDING"),
+  expectedStatus: z.enum(["PENDING", "RECEIPT_RETURNED"]),
   /** 展延後的截止日（YYYY-MM-DD，台北）；當日 23:59:59 前仍可上傳。 */
   dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇展延後的繳費期限"),
   note: z.string().trim().max(200, "備註最多 200 字").default(""),

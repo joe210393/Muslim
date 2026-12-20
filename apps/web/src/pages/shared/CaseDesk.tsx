@@ -87,7 +87,11 @@ function applyAtCell(iso: string | null | undefined) {
   );
 }
 
-function certificateValidityNote(validUntil: string) {
+function certificateValidityNote(validUntil: string, issuedOn?: string | null) {
+  if (issuedOn) {
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
+    if (today < issuedOn) return "（尚未生效）";
+  }
   const end = new Date(`${validUntil}T23:59:59+08:00`);
   if (Number.isNaN(end.getTime())) return null;
   const start = new Date();
@@ -110,10 +114,11 @@ function CertificateValidityCell({
   onOpen?: (applicationId: string, certificateNo: string | null) => void;
 }) {
   if (!row.certificateNo) return <span className="text-[var(--muted)]">—</span>;
-  const note = row.validUntil ? certificateValidityNote(row.validUntil) : null;
+  const note = row.validUntil ? certificateValidityNote(row.validUntil, row.issuedOn) : null;
+  const range = row.issuedOn && row.validUntil ? `${row.issuedOn} ～ ${row.validUntil}` : row.validUntil;
   return (
     <span className="block leading-5">
-      {row.validUntil ? <span className="block whitespace-nowrap">{row.validUntil}</span> : <span>—</span>}
+      {range ? <span className="block whitespace-nowrap">{range}</span> : <span>—</span>}
       {note ? <span className="block whitespace-nowrap text-[var(--muted)]">{note}</span> : null}
       <span className="mt-1 block text-xs text-[var(--muted)]">證號 {row.certificateNo}</span>
       {onOpen && row.applicationId ? (
@@ -449,6 +454,10 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
           <Link className="text-[var(--link)] underline" to="/portal/cases?focus=draft">未申請</Link>
           。
         </p>
+      ) : null}
+
+      {contracts.isError ? (
+        <ErrorText message={contracts.error instanceof ClientError ? contracts.error.message : "無法載入合約，案件表的合約欄會暫時空白。"} />
       ) : null}
 
       {focus !== "select-plan" ? (

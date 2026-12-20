@@ -129,12 +129,61 @@ export async function saveTemplate(actor: SessionActor, id: string, input: Contr
   return presentTemplate(template);
 }
 
+/** 已核定案件若合約仍停在 PREPARED，補送出給業者。只改狀態，不清資料。 */
+export async function issuePreparedContractsForApprovedApplications(organizationId?: string) {
+  const prepared = await prisma.contractRecord.findMany({
+    where: {
+      status: ContractStatus.PREPARED,
+      applicationId: { not: null },
+      ...(organizationId ? { organizationId } : {}),
+    },
+    select: { id: true, applicationId: true, contractNo: true },
+  });
+  if (!prepared.length) return 0;
+  const approved = await prisma.application.findMany({
+    where: {
+      id: { in: prepared.map((row) => row.applicationId).filter((id): id is string => Boolean(id)) },
+      status: ApplicationStatus.APPROVED,
+    },
+    select: { id: true },
+  });
+  const approvedIds = new Set(approved.map((row) => row.id));
+  let issued = 0;
+  for (const row of prepared) {
+    if (!row.applicationId || !approvedIds.has(row.applicationId)) continue;
+    const updated = await prisma.contractRecord.updateMany({
+      where: { id: row.id, status: ContractStatus.PREPARED },
+      data: { status: ContractStatus.ISSUED, version: { increment: 1 } },
+    });
+    if (updated.count !== 1) continue;
+    issued += 1;
+    await prisma.auditLog.create({
+      data: {
+        actorId: null,
+        action: "CONTRACT_AUTO_ISSUE",
+        entityType: "ContractRecord",
+        entityId: row.id,
+        requestId: crypto.randomUUID(),
+        safeChanges: {
+          contractNo: row.contractNo,
+          applicationId: row.applicationId,
+          from: "PREPARED",
+          to: "ISSUED",
+          reason: "approved_application_repair",
+        },
+      },
+    });
+  }
+  return issued;
+}
+
 export async function listAdminContracts(actor: SessionActor) {
   // 案件表／確認合約列表唯讀：初審／複審／報價／核帳／發約任一。
   await assertAnyFeature(actor, CASE_DESK_READ_FEATURES);
   await ensureRenewalNotices().catch(() => undefined);
   const { persistContractApplicationLinks } = await import("../applications/service");
   await persistContractApplicationLinks().catch(() => undefined);
+  await issuePreparedContractsForApprovedApplications().catch(() => undefined);
   const rows = await prisma.contractRecord.findMany({ include: { organization: true }, orderBy: { createdAt: "desc" } });
   const certMap = await certificateUntilByApplicationIds(rows.map((row) => row.applicationId));
   return rows.map((row) => summary(row, row.applicationId ? certMap.get(row.applicationId) ?? null : null));
@@ -202,6 +251,7 @@ export async function listMyContracts(actor: SessionActor) {
   await ensureRenewalNotices().catch(() => undefined);
   const { persistContractApplicationLinks } = await import("../applications/service");
   await persistContractApplicationLinks(actor.organizationId).catch(() => undefined);
+  await issuePreparedContractsForApprovedApplications(actor.organizationId).catch(() => undefined);
   // PREPARED＝內部確認，業者不可見。
   const rows = await prisma.contractRecord.findMany({
     where: {
@@ -215,7 +265,14 @@ export async function listMyContracts(actor: SessionActor) {
   return rows.map((row) => summary(row, row.applicationId ? certMap.get(row.applicationId) ?? null : null));
 }
 
+const CONTRACT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function assertContractId(id: string) {
+  if (!CONTRACT_ID_RE.test(id)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
+}
+
 async function loadReadable(actor: SessionActor, id: string) {
+  assertContractId(id);
   const row = await prisma.contractRecord.findUnique({ where: { id }, include: { organization: true } });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
   if (actor.role === UserRole.APPLICANT) {
@@ -356,9 +413,25 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
  */
 export async function applyContractStartAfterSecondReview(
   tx: Prisma.TransactionClient,
-  opts: { actorId: string; applicationId: string; organizationId: string; paymentId?: string | null },
+  opts: {
+    actorId: string;
+    applicationId: string;
+    organizationId: string;
+    paymentId?: string | null;
+    priorApplicationId?: string | null;
+    sourceSystem?: string | null;
+    sourceRecordKey?: string | null;
+  },
 ) {
-  const startsOn = dayAfterDateOnly(taipeiDateLabel());
+  const { resolveRenewalPriorLink } = await import("../applications/renewal-link");
+  const renewal = await resolveRenewalPriorLink({
+    id: opts.applicationId,
+    organizationId: opts.organizationId,
+    priorApplicationId: opts.priorApplicationId ?? null,
+    sourceSystem: opts.sourceSystem ?? null,
+    sourceRecordKey: opts.sourceRecordKey ?? null,
+  });
+  const startsOn = renewal?.consecutiveValidity.issuedOnDate ?? dayAfterDateOnly(taipeiDateLabel());
   if (!startsOn) return null;
   const contract = await tx.contractRecord.findFirst({
     where: {
@@ -421,13 +494,19 @@ export async function promotePreparedContractOnApproval(
     where: {
       organizationId: opts.organizationId,
       status: ContractStatus.PREPARED,
-      OR: [
-        { applicationId: opts.applicationId },
-        ...(opts.paymentId ? [{ paymentId: opts.paymentId }] : []),
-      ],
+      applicationId: opts.applicationId,
     },
     orderBy: { createdAt: "asc" },
-  });
+  }) ?? (opts.paymentId
+    ? await tx.contractRecord.findFirst({
+      where: {
+        organizationId: opts.organizationId,
+        status: ContractStatus.PREPARED,
+        paymentId: opts.paymentId,
+      },
+      orderBy: { createdAt: "asc" },
+    })
+    : null);
   if (!prepared) {
     await tx.auditLog.create({
       data: {
@@ -470,6 +549,7 @@ export async function promotePreparedContractOnApproval(
 
 export async function reviseContract(actor: SessionActor, id: string, input: ReviseContractInput) {
   await assertFeature(actor, "contracts.issue");
+  assertContractId(id);
   const contract = await prisma.contractRecord.findUnique({ where: { id }, include: { organization: true } });
   if (!contract) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
   if (contract.status === ContractStatus.VOID) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這份合約已收回，請重新發送");
@@ -522,6 +602,7 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
 
 export async function recallContract(actor: SessionActor, id: string, expectedVersion: number) {
   await assertFeature(actor, "contracts.issue");
+  assertContractId(id);
   const contract = await prisma.contractRecord.findUnique({ where: { id } });
   if (!contract) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
   if (contract.status === ContractStatus.VOID) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這份合約已經收回");

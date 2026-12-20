@@ -5,9 +5,11 @@
  * 申請類別顯示具體方案文案（Halal廚房／Halal餐廳分開），不再合併成「餐廳／廚房」。
  */
 import {
+  certificationValidity,
   courseDeliveryLabels,
   formatTwd,
   normalizeCategoryStaffMap,
+  paymentAwaitsReceipt,
   paymentStatusLabels,
   planWizardCardById,
   planWizardIdentityLabel,
@@ -65,7 +67,7 @@ type OverviewBundle = {
 };
 
 function paymentRank(status: PaymentItem["status"]) {
-  if (status === "PENDING" || status === "PAID_PENDING") return 100;
+  if (paymentAwaitsReceipt(status) || status === "PAID_PENDING") return 100;
   if (status === "QUOTED") return 90;
   if (status === "PAID") return 50;
   return 0;
@@ -195,10 +197,12 @@ function resolveCategoryShort(payment: PaymentItem | null, application: Applicat
   return full.split("（")[0] || full;
 }
 
-/** 對齊示意膠囊：0 確認中…5 待續約（依付款／合約／申請真實狀態，不臆測） */
+/** 對齊示意膠囊：0 確認中…5 待續約；續約結束後 6 已完成續約／未完成續約 */
 function stageIndex(bundle: OverviewBundle): number {
   const { payment, application } = bundle;
   if (application?.certificateNo) {
+    if (application.renewalOutcome === "COMPLETED" || application.renewalOutcome === "DECLINED") return 6;
+    if (application.renewalOutcome === "IN_PROGRESS") return 5;
     if (application.validUntilDate) {
       const until = new Date(`${application.validUntilDate}T00:00:00+08:00`).getTime();
       const days = (until - Date.now()) / 86400000;
@@ -215,7 +219,7 @@ function stageIndex(bundle: OverviewBundle): number {
   if (application?.status === "SECOND_REVIEW" || application?.status === "FINAL_REVIEW") return 3;
   if (application?.status === "SUBMITTED" || application?.status === "INITIAL_REVIEW") return 2;
   if (payment?.status === "PAID") return 1;
-  if (payment?.status === "PAID_PENDING" || payment?.status === "PENDING" || payment?.status === "QUOTED") return 0;
+  if (payment?.status === "PAID_PENDING" || (payment && paymentAwaitsReceipt(payment.status)) || payment?.status === "QUOTED") return 0;
   if (application?.status === "DRAFT") return 0;
   return 0;
 }
@@ -228,13 +232,29 @@ function statusHeadline(bundle: OverviewBundle, step: number): string {
     return "未補件（初審退回，請修正後重送）";
   }
   if (application?.status === "REJECTED") return "未成立";
+  if (application?.renewalOutcome === "COMPLETED") {
+    return application.successorApplicationNo
+      ? `已完成續約（後續案件 ${application.successorApplicationNo}）`
+      : "已完成續約";
+  }
+  if (application?.renewalOutcome === "DECLINED") return "未完成續約";
+  if (application?.renewalOutcome === "IN_PROGRESS") return "待續約（續約進行中）";
   return FULL_STATUS[step] ?? SHORT_STATUS[step] ?? "確認中";
 }
 
 function shortStatusLabel(bundle: OverviewBundle, step: number): string {
   if (bundle.application?.status === "NEED_SUPPLEMENT") return "未補件";
   if (bundle.application?.status === "REJECTED") return "未成立";
+  if (bundle.application?.renewalOutcome === "COMPLETED") return "已完成續約";
+  if (bundle.application?.renewalOutcome === "DECLINED") return "未完成續約";
+  if (bundle.application?.renewalOutcome === "IN_PROGRESS") return "待續約";
   return SHORT_STATUS[step] ?? "確認中";
+}
+
+function capsuleLabels(application: ApplicationListItem | null): string[] {
+  if (application?.renewalOutcome === "COMPLETED") return [...SHORT_STATUS, "已完成續約"];
+  if (application?.renewalOutcome === "DECLINED") return [...SHORT_STATUS, "未完成續約"];
+  return [...SHORT_STATUS];
 }
 
 function MiniBtn({
@@ -341,7 +361,7 @@ function CaseOverviewCard({
   const orgName = org?.organizationName || payment?.organizationName || "進行中案件";
   const caseNo = application?.applicationNo ?? (payment ? payment.id.slice(0, 8).toUpperCase() : "—");
   const paid = payment?.status === "PAID";
-  const unpaid = payment?.status === "PENDING" || payment?.status === "PAID_PENDING";
+  const unpaid = Boolean(payment && (paymentAwaitsReceipt(payment.status) || payment.status === "PAID_PENDING"));
   const quoted = payment?.status === "QUOTED";
   const signed = contract?.status === "SIGNED" || contract?.status === "RENEWED";
   const hasContract = Boolean(contract);
@@ -353,8 +373,11 @@ function CaseOverviewCard({
   );
   const auditPassed = application?.status === "APPROVED" || Boolean(application?.certificateNo);
   const certified = Boolean(application?.certificateNo);
+  const validity = application?.issuedOnDate && application?.validUntilDate
+    ? certificationValidity({ issuedOnDate: application.issuedOnDate, validUntilDate: application.validUntilDate })
+    : null;
   const validityRange = application?.issuedOnDate && application?.validUntilDate
-    ? `${dashDate(application.issuedOnDate)} ～ ${dashDate(application.validUntilDate)}`
+    ? `${dashDate(application.issuedOnDate)} ～ ${dashDate(application.validUntilDate)}${validity && !validity.isCurrent ? `（${validity.label}）` : ""}`
     : application?.validUntilDate
       ? dashDate(application.validUntilDate)
       : "—";
@@ -464,6 +487,26 @@ function CaseOverviewCard({
           <span className="co-label">案件型式</span>
           <span className="co-value">{identityLabel}</span>
         </div>
+        {application?.priorApplicationNo ? (
+          <div className="co-row">
+            <span className="co-label">續約前案件</span>
+            <span className="co-value">
+              <Link className="text-[var(--link)] underline" to={`/portal/applications/${application.priorApplicationId}`}>
+                {application.priorApplicationNo}
+              </Link>
+            </span>
+          </div>
+        ) : null}
+        {application?.successorApplicationNo ? (
+          <div className="co-row">
+            <span className="co-label">續約後案件</span>
+            <span className="co-value">
+              <Link className="text-[var(--link)] underline" to={`/portal/applications/${application.successorApplicationId}`}>
+                {application.successorApplicationNo}
+              </Link>
+            </span>
+          </div>
+        ) : null}
         <div className="co-row">
           <span className="co-label">申請日期</span>
           <span className="co-value">{application?.submittedAt ? dashDate(application.submittedAt) : "尚未送件"}</span>
@@ -478,11 +521,12 @@ function CaseOverviewCard({
             <span className="co-label">案件狀態</span>
             <span className={`co-status-text${needsSupplement ? " is-warn" : ""}`}>{headline}</span>
           </div>
-          <div className="co-capsules" aria-label="案件階段">
-            {SHORT_STATUS.map((label, index) => {
+          <div className={`co-capsules${capsuleLabels(application).length > 6 ? " is-seven" : ""}`} aria-label="案件階段">
+            {capsuleLabels(application).map((label, index) => {
               const done = index <= step;
+              const declined = application?.renewalOutcome === "DECLINED" && index === 6;
               return (
-                <div key={label} className={`co-cap s${index}${done ? " is-done" : ""}${needsSupplement && index === step ? " is-warn" : ""}`}>
+                <div key={label} className={`co-cap s${index}${done ? " is-done" : ""}${declined ? " is-declined" : ""}${needsSupplement && index === step ? " is-warn" : ""}`}>
                   {done ? `✓${label}` : label}
                 </div>
               );
@@ -751,7 +795,7 @@ function CaseOverviewCard({
               </div>
             ) : null}
             <div className="co-btns">
-              <MiniBtn to="/portal/renewals" renew disabled={!certified}>前往續約</MiniBtn>
+              <MiniBtn to="/portal/renewals" renew disabled={!certified || application?.renewalOutcome !== "NONE" || step !== 5}>前往續約</MiniBtn>
               <MiniBtn
                 disabled={!certified || !application?.id || busyKey === `cert-preview-${application?.id}`}
                 onClick={() => application && onPreviewCertificate(application.id, application.certificateNo)}

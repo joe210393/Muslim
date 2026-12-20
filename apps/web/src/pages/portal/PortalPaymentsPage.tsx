@@ -1,5 +1,6 @@
 import {
   formatTwd,
+  paymentAwaitsReceipt,
   paymentStatusLabels,
   type PaymentItem,
   type RemittanceInfo,
@@ -28,7 +29,7 @@ export function PortalUnpaidPaymentsPage() {
   const query = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
   if (query.isLoading) return <p>載入中…</p>;
   if (!query.data) return <p>無法載入付款資料</p>;
-  const unpaidRows = query.data.payments.filter((row) => row.status === "PENDING" || row.status === "PAID_PENDING");
+  const unpaidRows = query.data.payments.filter((row) => paymentAwaitsReceipt(row.status) || row.status === "PAID_PENDING");
   const remittance = query.data.remittance;
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["my-payments"] });
@@ -85,7 +86,7 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
   const [pdfBusy, setPdfBusy] = useState(false);
   const [error, setError] = useState("");
   const [viewing, setViewing] = useState(false);
-  const overdue = row.status === "PENDING" && row.dueAt !== null && new Date(row.dueAt).getTime() < Date.now();
+  const overdue = paymentAwaitsReceipt(row.status) && row.dueAt !== null && new Date(row.dueAt).getTime() < Date.now();
   const accountReady = Boolean(remittance.bankName && remittance.accountNo && remittance.accountName);
   async function upload(file: File) {
     setBusy(true);
@@ -133,7 +134,7 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
         </div>
         <StatusBadge row={row} />
       </div>
-      {row.status === "PENDING" || row.status === "PAID_PENDING" ? (
+      {paymentAwaitsReceipt(row.status) || row.status === "PAID_PENDING" ? (
         <div className="rounded-md border border-dashed border-[var(--line)] bg-[var(--bg)] p-4" aria-label="匯款單">
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--line)] pb-2">
             <p className="font-medium">匯款單</p>
@@ -157,7 +158,7 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
           {row.note.startsWith("單據退回") ? <p className="mt-3 text-sm text-[var(--danger)]">{row.note}</p> : null}
         </div>
       ) : null}
-      {row.status === "PENDING" ? (
+      {paymentAwaitsReceipt(row.status) ? (
         <div className="flex flex-wrap items-center gap-3">
           <label className={`btn btn-primary inline-flex items-center justify-center rounded-md px-3.5 py-2 text-sm font-medium ${busy || overdue ? "pointer-events-none opacity-50" : "cursor-pointer"}`}>
             {busy ? "上傳中…" : "上傳繳費單據"}
@@ -180,6 +181,12 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
         <p className="text-sm">
           已上傳單據{row.receiptName ? `「${row.receiptName}」` : ""}，等管理員核帳。
           <button type="button" className="ml-2 text-[var(--link)] underline" onClick={() => setViewing(true)}>查看單據</button>
+        </p>
+      ) : null}
+      {row.status === "RECEIPT_RETURNED" && row.receiptUploaded ? (
+        <p className="text-sm">
+          先前上傳的單據仍保留{row.receiptName ? `「${row.receiptName}」` : ""}。請依退回原因重新上傳。
+          <button type="button" className="ml-2 text-[var(--link)] underline" onClick={() => setViewing(true)}>查看原單據</button>
         </p>
       ) : null}
       {viewing ? <ReceiptPreview paymentId={row.id} title={`繳費單據：${row.planName}`} onClose={() => setViewing(false)} /> : null}

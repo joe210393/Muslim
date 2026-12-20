@@ -261,7 +261,16 @@ export function createHttpServices(): Services {
       return (await request("GET", "/learning-records/mine")).data as Awaited<ReturnType<Services["learning"]>>;
     },
     async courseEnrollments(courseId) {
-      return page(await request("GET", `/admin/courses/${courseId}/enrollments?pageSize=50`)).items as Awaited<ReturnType<Services["courseEnrollments"]>>;
+      const items: Awaited<ReturnType<Services["courseEnrollments"]>> = [];
+      let pageNum = 1;
+      let totalPages = 1;
+      do {
+        const result = page(await request("GET", `/admin/courses/${courseId}/enrollments?page=${pageNum}&pageSize=50`));
+        items.push(...(result.items as Awaited<ReturnType<Services["courseEnrollments"]>>));
+        totalPages = result.meta.totalPages;
+        pageNum += 1;
+      } while (pageNum <= totalPages);
+      return items;
     },
     async attendance(id, input) {
       return (await request("PATCH", `/admin/enrollments/${id}/attendance`, input)).data as Awaited<ReturnType<Services["attendance"]>>;

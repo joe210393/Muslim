@@ -369,7 +369,7 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
       <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發日／到期日可自行選擇；合約到期日與證書到期日一致。</p>
       {consecutive && !application.certificateNo ? (
         <p className="text-sm text-[var(--muted)]">
-          續約案建議效期：舊約／舊證到期 {consecutive.previousEndsOn} 的隔日起算（{consecutive.issuedOnDate}～{consecutive.validUntilDate}）。未到起算日會顯示「尚未生效」。仍可手動改日期。
+          續約案效期：前案 {application.priorApplicationNo ?? "前案"} 到期 {consecutive.previousEndsOn} 的隔日起算（{consecutive.issuedOnDate}～{consecutive.validUntilDate}）。核發日須在前案效期之後；未到起算日會顯示「尚未生效」。
         </p>
       ) : null}
       {application.certificateNo ? <p className="text-sm">目前已發證：<strong>{application.certificateNo}</strong>。重新儲存會更新這張證書。</p> : null}
@@ -439,6 +439,10 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
             }
             if (!form.certificateNo.trim()) {
               setMessage(failNotice("請填證書編號"));
+              return;
+            }
+            if (consecutive && form.issuedOnDate <= consecutive.previousEndsOn) {
+              setMessage(failNotice(`續約證書核發日須在前案效期 ${consecutive.previousEndsOn} 之後`));
               return;
             }
             if (!/^\d{4}-\d{2}-\d{2}$/.test(form.issuedOnDate)) {
@@ -1009,7 +1013,12 @@ export function EnrollmentAdminPage() {
   const roster = useQuery({ queryKey: ["course-roster", courseId], queryFn: () => services.courseRosterStats(courseId), enabled: Boolean(courseId) });
   const enrollmentRows = enrollments.data ?? [];
   const confirmedEnrollments = enrollmentRows.filter((row) => row.status === "CONFIRMED");
+  const cancelledEnrollments = enrollmentRows.filter((row) => row.status !== "CONFIRMED");
   const pendingRosterCount = confirmedEnrollments.filter((row) => (row.rosterCount ?? 0) < 1).length;
+  const enrollmentPageSize = 20;
+  const [enrollmentPage, setEnrollmentPage] = useState(1);
+  const enrollmentTotalPages = Math.max(1, Math.ceil(enrollmentRows.length / enrollmentPageSize));
+  const enrollmentPageRows = enrollmentRows.slice((enrollmentPage - 1) * enrollmentPageSize, enrollmentPage * enrollmentPageSize);
   const rosterRows = roster.data ?? [];
   const vendorCount = new Set(rosterRows.map((row) => row.organizationId).filter(Boolean)).size;
   const publicCount = rosterRows.filter((row) => row.source === "PUBLIC").length;
@@ -1112,15 +1121,16 @@ export function EnrollmentAdminPage() {
 
       <SectionHeader
         title="報名業者"
-        hint={`已確認報名 ${confirmedEnrollments.length} 家${pendingRosterCount > 0 ? `，其中 ${pendingRosterCount} 家尚未送學員名單` : ""}。業者按「報名」後就會出現在這裡；學員資料要等對方送出名單才會進下方表格。`}
+        hint={`已確認報名 ${confirmedEnrollments.length} 家${pendingRosterCount > 0 ? `，其中 ${pendingRosterCount} 家尚未送學員名單` : ""}${cancelledEnrollments.length > 0 ? `；已取消 ${cancelledEnrollments.length} 家` : ""}。業者按「報名」後就會出現在這裡；學員資料要等對方送出名單才會進下方表格。`}
       />
       {enrollments.isLoading ? <p className="text-sm text-[var(--muted)]">載入報名…</p> : null}
-      {!enrollments.isLoading && enrollmentRows.length === 0 ? (
+      {enrollments.isError ? <ErrorText message="報名名單讀取失敗，請重新整理" /> : null}
+      {!enrollments.isLoading && !enrollments.isError && enrollmentRows.length === 0 ? (
         <Empty title="還沒有業者報名" body="業者在會員區按「報名此課」後會列在這裡。" />
       ) : null}
-      {enrollmentRows.length > 0 ? (
+      {enrollmentPageRows.length > 0 ? (
         <DataTable columns={["業者", "帳號", "報名時間", "狀態", "學員名單"]}>
-          {enrollmentRows.map((row) => {
+          {enrollmentPageRows.map((row) => {
             const rosterCount = row.rosterCount ?? 0;
             const pending = row.status === "CONFIRMED" && rosterCount < 1;
             return (
@@ -1144,6 +1154,7 @@ export function EnrollmentAdminPage() {
           })}
         </DataTable>
       ) : null}
+      {enrollmentRows.length > 0 ? <Pager page={Math.min(enrollmentPage, enrollmentTotalPages)} totalPages={enrollmentTotalPages} total={enrollmentRows.length} onChange={setEnrollmentPage} /> : null}
 
       <SectionHeader
         title="學員資料表"

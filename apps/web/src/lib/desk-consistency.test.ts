@@ -47,6 +47,12 @@ function app(partial: Partial<ApplicationListItem> & Pick<ApplicationListItem, "
     updatedAt: "2026-12-10T03:00:00.000Z",
     createdAt: "2026-12-10T03:00:00.000Z",
     sourceSystem: null,
+    priorApplicationId: null,
+    priorApplicationNo: null,
+    successorApplicationId: null,
+    successorApplicationNo: null,
+    renewalClosed: false,
+    renewalOutcome: "NONE",
     ...partial,
   };
 }
@@ -374,6 +380,37 @@ describe("desk 狀態矩陣：列數＝側欄計數", () => {
     expect(buildDeskRows("portal", "review-result", apps, payments, contracts, REMINDER_DAYS, CTX)).toHaveLength(counts.reviewResult);
     expect(buildDeskRows("portal", "void", apps, payments, contracts, REMINDER_DAYS, CTX)).toHaveLength(counts.voided);
     expect(buildDeskRows("portal", "draft", apps, payments, contracts, REMINDER_DAYS, CTX)).toHaveLength(counts.draft);
+  });
+
+  it("已簽約付款即使承辦看不到草稿申請，也不算待確認合約", () => {
+    const draft = app({
+      id: "app-hidden-draft",
+      applicationNo: "MF-2026-00004",
+      status: "DRAFT",
+      categoryCode: "CAT_03",
+      submittedAt: null,
+    });
+    const pay = payment({
+      id: "pay-signed-hidden-draft",
+      status: "PAID",
+      linkedApplicationId: draft.id,
+      applicantSnapshot: { ...baseSnapshot, categoryCode: "CAT_03" },
+    });
+    const con = contract({
+      id: "con-signed-hidden-draft",
+      status: "SIGNED",
+      paymentId: pay.id,
+      applicationId: draft.id,
+    });
+    const counts = deskFocusCounts({
+      apps: [],
+      payments: [pay],
+      contracts: [con],
+      reminderDays: REMINDER_DAYS,
+      basicPassed: true,
+      requireBasic: false,
+    });
+    expect(counts.contractConfirm).toBe(0);
   });
 
   it("續約 DRAFT 不佔 FIFO 名額；明確 linked 仍算有案", () => {

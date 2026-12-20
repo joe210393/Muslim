@@ -1,5 +1,6 @@
 import {
   contractNeedsRenewalReminder,
+  paymentAwaitsReceipt,
   resolveApplicationCategoryCode,
   type ApplicationListItem,
   type PaymentItem,
@@ -160,6 +161,16 @@ export function paymentHasPreparedContract(
   return contracts.some((item) => item.paymentId === paymentId && item.status === "PREPARED");
 }
 
+/** 這筆付款已有未收回合約（含 PREPARED／已發出／已簽約）。確認合約列表與側欄數字共用。 */
+export function paymentHasOpenContract(
+  paymentId: string,
+  contracts: ContractItem[],
+  payment?: Pick<PaymentItem, "contractPrepared"> | null,
+) {
+  if (paymentHasPreparedContract(paymentId, contracts, payment)) return true;
+  return contracts.some((item) => item.paymentId === paymentId && item.status !== "VOID");
+}
+
 /** 已核帳＋已確認合約、尚無有效申請 → 可建立新草稿。 */
 export function pipelineReadyPayments(input: {
   payments: PaymentItem[];
@@ -197,7 +208,7 @@ export function deskFocusCounts(input: {
   contracts: ContractItem[];
   reminderDays: number;
   /** 續約旅程狀態；已開始／結束者不計入續約提醒。 */
-  renewalCases?: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "resultingPaymentId">>;
+  renewalCases?: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">>;
   /** 業者端：基礎課是否已通過；載入中為 null（勿當 false） */
   basicPassed?: boolean | null;
   requireBasic?: boolean;
@@ -216,7 +227,7 @@ export function deskFocusCounts(input: {
   const planById = new Map((plans ?? []).map((plan) => [plan.id, plan]));
   const verification = payments.filter(isVerificationPayment);
   const now = new Date();
-  const openPaymentCount = verification.filter((item) => item.status === "QUOTED" || item.status === "PENDING" || item.status === "PAID_PENDING").length;
+  const openPaymentCount = verification.filter((item) => item.status === "QUOTED" || paymentAwaitsReceipt(item.status) || item.status === "PAID_PENDING").length;
   const paidReadyCount = verification.filter((item) => {
     if (item.status !== "PAID") return false;
     return !paymentHasActiveApplication(item.id, item.organizationId, contracts, apps, payments, planById);
@@ -225,8 +236,9 @@ export function deskFocusCounts(input: {
   const readyPipeline = pipelineReadyPayments({ payments: verification, contracts, apps, plans });
   const awaitingContractConfirm = verification.filter((item) => {
     if (item.status !== "PAID") return false;
-    if (paymentHasPreparedContract(item.id, contracts, item)) return false;
-    return !paymentHasActiveApplication(item.id, item.organizationId, contracts, apps, payments, planById);
+    // 與「確認合約內容」列表同一條件：已核帳且尚未有有效合約。
+    // 不可依賴目前帳號看得到的申請列；複審承辦看不到草稿時，已簽約付款會被誤算成待確認。
+    return !paymentHasOpenContract(item.id, contracts, item);
   }).length;
   // 載入中 (null) 不當「未通過」，避免學習／草稿徽章誤跳。
   const waitingBasic = requireBasic && basicPassed === false
@@ -240,7 +252,7 @@ export function deskFocusCounts(input: {
   return {
     all: apps.length + openPaymentCount + paidReadyCount,
     quoted: verification.filter((item) => item.status === "QUOTED").length,
-    unpaid: verification.filter((item) => item.status === "PENDING").length,
+    unpaid: verification.filter((item) => paymentAwaitsReceipt(item.status)).length,
     paymentReview: verification.filter((item) => item.status === "PAID_PENDING").length,
     unsigned: contracts.filter((item) => item.status === "ISSUED").length,
     /** 已核帳、尚未確認合約內容 */

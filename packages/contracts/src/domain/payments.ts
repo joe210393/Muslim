@@ -47,10 +47,19 @@ export function planIsVisibleToUser(visibleUserIds: string[], userId: string) {
 export const paymentStatusLabels: Record<PaymentStatusValue, { label: string; tone: "neutral" | "info" | "success" | "warning" | "danger" }> = {
   QUOTED: { label: "—", tone: "neutral" },
   PENDING: { label: "未付款", tone: "info" },
+  RECEIPT_RETURNED: { label: "待補繳費證明", tone: "warning" },
   PAID_PENDING: { label: "已付款", tone: "warning" },
   PAID: { label: "已付款", tone: "success" },
   VOID: { label: "未成立", tone: "danger" },
 };
+
+/** 退回單據後，至少再給這麼多天補傳。正式天數待業主確認。 */
+export const RECEIPT_REUPLOAD_DAYS = 7;
+
+/** 業者仍可上傳繳費單據的狀態。 */
+export function paymentAwaitsReceipt(status: PaymentStatusValue | string) {
+  return status === "PENDING" || status === "RECEIPT_RETURNED";
+}
 
 /** 後台付款工作台分頁名稱（與案件表付款欄不同）。 */
 export const paymentDeskTabLabels: Record<"QUOTED" | "PENDING" | "PAID_PENDING" | "VOID", string> = {
@@ -67,10 +76,35 @@ export const paymentDecisionLabels = {
   VOID: "改為未成立",
 } as const;
 
-/** 未付款且已過繳費期限。期限以整天計，到期日當天 23:59（台北）前仍可上傳。 */
+/** 未付款或待補繳費證明且已過繳費期限。期限以整天計，到期日當天 23:59（台北）前仍可上傳。 */
 export function isPaymentOverdue(status: PaymentStatusValue | string, dueAt: string | Date | null | undefined, now = new Date()) {
-  if (status !== "PENDING" || !dueAt) return false;
+  if (!paymentAwaitsReceipt(status) || !dueAt) return false;
   return new Date(dueAt).getTime() < now.getTime();
+}
+
+/** 退回單據時：原期限若仍晚於補件期限則保留，否則展到退回日起第 N 天 23:59:59。 */
+export function receiptReturnDueAt(currentDueAt: string | Date | null | undefined, now = new Date(), days = RECEIPT_REUPLOAD_DAYS) {
+  const extra = paymentDueAt(days, now);
+  if (!currentDueAt) return extra;
+  const current = currentDueAt instanceof Date ? currentDueAt : new Date(currentDueAt);
+  return current.getTime() > extra.getTime() ? current : extra;
+}
+
+/** 展延必須晚於目前截止日，且不可早於今天（台北日曆）。 */
+export function isLaterPaymentDueOn(dueOn: string, currentDueAt: string | Date | null | undefined, today: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn) || dueOn < today) return false;
+  const currentOn = paymentDueOnLabel(currentDueAt);
+  return !currentOn || dueOn > currentOn;
+}
+
+/** 展延日期輸入的最早可選日。 */
+export function minExtendPaymentDueOn(currentDueAt: string | Date | null | undefined, today: string) {
+  const currentOn = paymentDueOnLabel(currentDueAt);
+  if (!currentOn) return today;
+  const [year, month, day] = currentOn.split("-").map(Number);
+  const next = new Date(Date.UTC(year!, month! - 1, day! + 1));
+  const nextOn = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-${String(next.getUTCDate()).padStart(2, "0")}`;
+  return nextOn > today ? nextOn : today;
 }
 
 /** 核准當下起算 dueDays 天，截止於台北時間當天 23:59:59。 */

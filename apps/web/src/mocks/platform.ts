@@ -34,7 +34,10 @@ import {
   paymentRecordWriteSchema,
   paymentReviewSchema,
   taipeiDateString,
+  isLaterPaymentDueOn,
   isPaymentOverdue,
+  paymentAwaitsReceipt,
+  receiptReturnDueAt,
   remittanceSlipNo,
   type PaymentItem,
   planIsVisibleToUser,
@@ -146,7 +149,7 @@ export type PlatformState = {
     accountingConfirmedAt?: string | null;
     createdAt?: string;
     note: string;
-    status?: "QUOTED" | "PENDING" | "PAID_PENDING" | "PAID" | "VOID";
+    status?: "QUOTED" | "PENDING" | "RECEIPT_RETURNED" | "PAID_PENDING" | "PAID" | "VOID";
     paymentMethod?: string;
     slipNo?: string | null;
     dueAt?: string | null;
@@ -1745,7 +1748,7 @@ function pickMockCaseOfficer(platform: PlatformState, data: DemoDataset): { id: 
   return { id: picked.id, displayName: picked.displayName };
 }
 
-const OPEN_PAYMENT_STATUSES = ["QUOTED", "PENDING", "PAID_PENDING", "PAID"];
+const OPEN_PAYMENT_STATUSES = ["QUOTED", "PENDING", "RECEIPT_RETURNED", "PAID_PENDING", "PAID"];
 
 function expireOverduePayments(platform: PlatformState, data: DemoDataset, now = new Date()) {
   for (const row of platform.payments) {
@@ -1947,7 +1950,7 @@ export function paymentDesk(platform: PlatformState, actor: Actor, data: DemoDat
     // 與 API 相同：案件表需要完整 PAID／VOID；本月統計另用 month。
     payments: payments.filter((row) => row.status === "PAID"),
     awaitingQuote: payments.filter((row) => row.status === "QUOTED"),
-    awaitingPayment: payments.filter((row) => row.status === "PENDING"),
+    awaitingPayment: payments.filter((row) => paymentAwaitsReceipt(row.status ?? "PENDING")),
     awaitingReconciliation: payments.filter((row) => row.status === "PAID_PENDING"),
     recentVoid: payments.filter((row) => row.status === "VOID"),
     plans,
@@ -2463,8 +2466,11 @@ export function extendPaymentDue(platform: PlatformState, actor: Actor, data: De
   const row = platform.payments.find((item) => item.id === parsed.paymentId);
   if (!row) throw new ClientError("找不到付款紀錄", { status: 404, code: "NOT_FOUND" });
   if ((row.kind ?? "VERIFICATION") === "TRAINING") throw new ClientError("教育訓練繳費請到教育訓練核帳", { status: 400, code: "VALIDATION_ERROR" });
-  if ((row.status ?? "PENDING") !== "PENDING" || parsed.expectedStatus !== "PENDING") {
-    throw new ClientError("只有未付款的匯款單可以展延期限", { status: 400, code: "INVALID_TRANSITION" });
+  if (!paymentAwaitsReceipt(row.status ?? "PENDING") || parsed.expectedStatus !== (row.status ?? "PENDING")) {
+    throw new ClientError("只有未付款或待補繳費證明的匯款單可以展延期限", { status: 400, code: "INVALID_TRANSITION" });
+  }
+  if (!isLaterPaymentDueOn(parsed.dueOn, row.dueAt, today)) {
+    throw new ClientError("展延日必須晚於目前繳費期限", { status: 400, code: "VALIDATION_ERROR" });
   }
   const previousDue = row.dueAt ?? null;
   const nextDue = paymentDueAtOnDate(parsed.dueOn).toISOString();
@@ -2501,7 +2507,7 @@ export function reviewPayment(platform: PlatformState, actor: Actor, data: DemoD
     APPROVE_QUOTE: ["QUOTED"],
     REJECT_QUOTE: ["QUOTED"],
     RETURN_RECEIPT: ["PAID_PENDING"],
-    VOID: ["PENDING", "PAID_PENDING"],
+    VOID: ["PENDING", "RECEIPT_RETURNED", "PAID_PENDING"],
   };
   if (!allowed[parsed.decision].includes(parsed.expectedStatus)) throw new ClientError("這個狀態不能做這個處理", { status: 400, code: "INVALID_TRANSITION" });
   const row = platform.payments.find((item) => item.id === parsed.paymentId);
@@ -2530,11 +2536,8 @@ export function reviewPayment(platform: PlatformState, actor: Actor, data: DemoD
     data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: `PAYMENT_${parsed.decision}`, entityType: "PaymentRecord", entityId: row.id, requestId: crypto.randomUUID(), safeChanges: { planName: row.planName, listAmount, amount: row.amount, from, to: row.status }, createdAt: now.toISOString() });
     return presentPayment(row);
   } else if (parsed.decision === "RETURN_RECEIPT") {
-    row.status = "PENDING";
-    row.receiptFileId = null;
-    row.receiptName = null;
-    row.paidAt = null;
-    row.paymentMethod = "";
+    row.status = "RECEIPT_RETURNED";
+    row.dueAt = receiptReturnDueAt(row.dueAt, now).toISOString();
     row.note = `單據退回：${parsed.note}`.slice(0, 200);
   } else {
     row.status = "VOID";
@@ -2551,7 +2554,7 @@ export async function uploadPaymentReceipt(platform: PlatformState, actor: Actor
   const row = platform.payments.find((item) => item.id === paymentId && item.organizationId === actor.organizationId);
   if (!row) throw new ClientError("找不到匯款單", { status: 404, code: "NOT_FOUND" });
   if (row.status === "VOID") throw new ClientError("此繳費已未成立，上傳已鎖定；請重新選擇方案申請", { status: 409, code: "INVALID_TRANSITION" });
-  if (row.status !== "PENDING") throw new ClientError(row.status === "QUOTED" ? "管理員尚未核准方案，還沒有匯款單" : "這筆已上傳單據或已核帳", { status: 409, code: "INVALID_TRANSITION" });
+  if (!paymentAwaitsReceipt(row.status ?? "PENDING")) throw new ClientError(row.status === "QUOTED" ? "管理員尚未核准方案，還沒有匯款單" : "這筆已上傳單據或已核帳", { status: 409, code: "INVALID_TRANSITION" });
   const maxBytes = readOperationSetting(platform).attachmentMaxBytes;
   if (file.size > maxBytes) throw new ClientError(`單據檔案不可超過 ${Math.round(maxBytes / (1024 * 1024))} MB`, { status: 400, code: "VALIDATION_ERROR" });
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -2690,7 +2693,7 @@ export function myPayments(platform: PlatformState, actor: Actor, data: DemoData
       .sort((left, right) => left.name.localeCompare(right.name, "zh-Hant")),
     wizardCategories: ensureWizardCategories(platform).filter((item) => item.isActive),
     serviceUnlocked: isServiceUnlocked(payments.filter((item) => item.kind === "VERIFICATION").map((item) => item.status)),
-    activeOrder: payments.find((item) => item.status === "PENDING" || item.status === "PAID_PENDING" || item.status === "QUOTED") ?? null,
+    activeOrder: payments.find((item) => paymentAwaitsReceipt(item.status ?? "") || item.status === "PAID_PENDING" || item.status === "QUOTED") ?? null,
     remittance: remittanceInfo(platform),
   };
 }
@@ -2708,7 +2711,7 @@ export function trainingPaymentDesk(platform: PlatformState, actor: Actor, data:
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   return {
     plans,
-    awaitingPayment: payments.filter((row) => row.status === "PENDING"),
+    awaitingPayment: payments.filter((row) => paymentAwaitsReceipt(row.status ?? "PENDING")),
     awaitingReconciliation: payments.filter((row) => row.status === "PAID_PENDING"),
     paid: payments.filter((row) => row.status === "PAID").slice(0, 50),
     recentVoid: payments.filter((row) => row.status === "VOID").slice(0, 30),
@@ -2733,7 +2736,7 @@ export function issueTrainingPayment(platform: PlatformState, actor: Actor, data
   if (!organization) throw new ClientError("找不到業者", { status: 404, code: "NOT_FOUND" });
   const open = platform.payments.find((item) => {
     if (item.organizationId !== organization.id || item.planId !== plan.id) return false;
-    return item.status === "QUOTED" || item.status === "PENDING" || item.status === "PAID_PENDING";
+    return item.status === "QUOTED" || paymentAwaitsReceipt(item.status ?? "") || item.status === "PAID_PENDING";
   });
   if (open) throw new ClientError("此業者已有同一訓練方案的進行中繳費單", { status: 400, code: "VALIDATION_ERROR" });
   const nowDate = new Date();

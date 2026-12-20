@@ -60,6 +60,14 @@ export function errorMiddleware(error: unknown, req: Request, res: Response, _ne
     });
     return;
   }
+  if (isInvalidUuidLookup(error)) {
+    res.status(404).json({
+      success: false,
+      error: { code: ErrorCodes.NOT_FOUND, message: "找不到資料" },
+      requestId,
+    });
+    return;
+  }
   const databaseMessage = databaseErrorMessage(error);
   console.error(safeErrorText(error));
   res.status(databaseMessage ? 503 : 500).json({
@@ -76,6 +84,11 @@ function databaseErrorMessage(error: unknown): string | null {
     if (error.code.startsWith("P1")) return "資料庫無法連線";
   }
   return null;
+}
+
+function isInvalidUuidLookup(error: unknown) {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.includes("Error creating UUID");
 }
 
 function safeErrorText(error: unknown): string {

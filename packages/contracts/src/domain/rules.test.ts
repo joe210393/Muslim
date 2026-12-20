@@ -8,8 +8,10 @@ import {
   certificationValidity,
   consecutiveValidityFromEnd,
   dayAfterDateOnly,
+  renewalCertificateStartIssue,
   validateCertificationDates,
 } from "./certification";
+import { renewalCaseClosed, renewalCaseListedOnReminder, renewalCaseNeedsReminder, resolveRenewalOutcome } from "./renewal-journey";
 import { formDataFromVerificationChecks } from "./contract-fields";
 import { consecutiveContractTerm, isContractOrCertificateRenewalDue, isContractRenewalDue, resolveContractExpiresOn } from "./official-contract";
 import { cat01DefinitionV1, officialCategoryDefinition } from "../fixtures/categories";
@@ -451,6 +453,12 @@ describe("證書與 CSV", () => {
     }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(true);
   });
 
+  it("續約證書起算須在前案效期之後", () => {
+    expect(renewalCertificateStartIssue("2026-12-31", "2026-12-31")).toBe("續約證書核發日須在前案效期 2026-12-31 之後");
+    expect(renewalCertificateStartIssue("2026-12-20", "2026-12-31")).toBe("續約證書核發日須在前案效期 2026-12-31 之後");
+    expect(renewalCertificateStartIssue("2027-01-01", "2026-12-31")).toBeNull();
+  });
+
   it("續約效期＝舊到期隔日接一年；未到起算日為尚未生效", () => {
     expect(dayAfterDateOnly("2026-12-30")).toBe("2026-12-31");
     expect(consecutiveValidityFromEnd("2026-12-30", 12)).toEqual({
@@ -464,6 +472,40 @@ describe("證書與 CSV", () => {
     expect(term?.previousEndsOn).toBe("2027-01-01");
     expect(term?.startsOn).toBe("2027-01-02");
     expect(term?.endsOn).toBe("2028-01-02");
+  });
+
+  it("問卷送出或續約完成後不再列續約提醒", () => {
+    const pending = {
+      intentStatus: "PENDING_REMIND" as const,
+      nextRemindOn: null,
+      surveyStatus: "NONE" as const,
+      resultingPaymentId: null,
+      resultingApplicationId: null,
+      completedAt: null,
+    };
+    expect(renewalCaseNeedsReminder(pending)).toBe(true);
+    expect(renewalCaseListedOnReminder(pending)).toBe(true);
+    const surveyed = { ...pending, intentStatus: "WILL_RENEW" as const, surveyStatus: "SUBMITTED" as const };
+    expect(renewalCaseClosed(surveyed)).toBe(true);
+    expect(renewalCaseListedOnReminder(surveyed)).toBe(false);
+    const completed = {
+      ...surveyed,
+      resultingApplicationId: "11111111-1111-4111-8111-111111111111",
+      completedAt: "2026-12-20T00:00:00.000Z",
+    };
+    expect(renewalCaseClosed(completed)).toBe(true);
+    expect(renewalCaseNeedsReminder(completed)).toBe(false);
+  });
+
+  it("續約結果區分進行中、已完成與未完成", () => {
+    expect(resolveRenewalOutcome({})).toBe("NONE");
+    expect(resolveRenewalOutcome({ surveyStatus: "SUBMITTED" })).toBe("IN_PROGRESS");
+    expect(resolveRenewalOutcome({ successorApplicationId: "11111111-1111-4111-8111-111111111111" })).toBe("IN_PROGRESS");
+    expect(resolveRenewalOutcome({ completedAt: "2026-12-20T00:00:00.000Z" })).toBe("COMPLETED");
+    expect(resolveRenewalOutcome({ successorCertified: true })).toBe("COMPLETED");
+    expect(resolveRenewalOutcome({ contractStatus: "RENEWED" })).toBe("COMPLETED");
+    expect(resolveRenewalOutcome({ intentStatus: "DECLINED" })).toBe("DECLINED");
+    expect(resolveRenewalOutcome({ contractStatus: "NOT_RENEWED" })).toBe("DECLINED");
   });
 
   it("避免 CSV 公式注入", () => {

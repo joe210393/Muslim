@@ -3,6 +3,7 @@
  */
 import {
   contractNeedsRenewalReminder,
+  paymentAwaitsReceipt,
   paymentStatusLabels,
   verificationSubtypeLabel,
   type ApplicationListItem,
@@ -13,7 +14,7 @@ import {
 import { paymentHasActiveApplication } from "./desk-counts";
 import type { ContractItem } from "../services/types";
 
-type RenewalCaseHint = Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "resultingPaymentId">;
+type RenewalCaseHint = Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">;
 
 export type CaseFocus =
   | "all"
@@ -54,6 +55,7 @@ export type DeskRow = {
   contractHref: string | null;
   contractId: string | null;
   certificateNo: string | null;
+  issuedOn: string | null;
   validUntil: string | null;
   viewHref: string;
   actionHref: string | null;
@@ -116,14 +118,14 @@ function pickPayment(
   const rows = payments.filter((item) => item.organizationId === organizationId);
   if (categoryCode) {
     const matched = rows.filter((item) => paymentCategoryCode(item) === categoryCode);
-    const orderMatched = ["PAID", "PAID_PENDING", "PENDING", "QUOTED", "VOID"] as const;
+    const orderMatched = ["PAID", "PAID_PENDING", "RECEIPT_RETURNED", "PENDING", "QUOTED", "VOID"] as const;
     for (const status of orderMatched) {
       const hit = matched.find((item) => item.status === status);
       if (hit) return hit;
     }
     if (matched[0]) return matched[0];
   }
-  const order = ["PAID", "PAID_PENDING", "PENDING", "QUOTED", "VOID"] as const;
+  const order = ["PAID", "PAID_PENDING", "RECEIPT_RETURNED", "PENDING", "QUOTED", "VOID"] as const;
   for (const status of order) {
     const hit = rows.find((item) => item.status === status);
     if (hit) return hit;
@@ -175,6 +177,7 @@ export function businessStage(
   if (payment?.status === "VOID") return "未成立";
   if (payment?.status === "QUOTED") return "未核案件";
   if (payment?.status === "PENDING") return "未付款";
+  if (payment?.status === "RECEIPT_RETURNED") return "待補繳費證明";
   if (payment?.status === "PAID_PENDING") return "未核付款";
   if (contract && contractNeedsRenewalReminder(contract, renewalCases, new Date(), reminderDays)) return "續約提醒";
   const preparedOrBeyond = contractPreparedForPayment(payment, contract)
@@ -285,20 +288,21 @@ function fromApplication(
     contractHref: contractHrefOf(area, contract),
     contractId: contract?.id ?? null,
     certificateNo: app.certificateNo,
+    issuedOn: app.issuedOnDate,
     validUntil: app.validUntilDate,
     viewHref: appHref(area, app),
     actionHref: area === "portal" && app.status === "DRAFT"
       ? `/portal/applications/${app.id}/edit`
       : area === "admin" && payment?.status === "PAID_PENDING"
         ? "/admin/payments/reconciliation"
-        : area === "portal" && payment?.status === "PENDING"
+        : area === "portal" && payment && paymentAwaitsReceipt(payment.status)
           ? "/portal/payments/unpaid"
           : null,
     actionLabel: area === "portal" && app.status === "DRAFT"
       ? "填寫申請"
       : area === "admin" && payment?.status === "PAID_PENDING"
         ? "核帳"
-        : area === "portal" && payment?.status === "PENDING"
+        : area === "portal" && payment && paymentAwaitsReceipt(payment.status)
           ? "上傳單據"
           : null,
   };
@@ -348,6 +352,7 @@ function fromPayment(
     contractHref: contractHrefOf(area, contract),
     contractId: contract?.id ?? null,
     certificateNo: app?.certificateNo ?? null,
+    issuedOn: app?.issuedOnDate ?? null,
     validUntil: app?.validUntilDate ?? null,
     viewHref: app
       ? appHref(area, app)
@@ -364,7 +369,7 @@ function fromPayment(
         ? `/admin/contracts/issue?organizationId=${payment.organizationId}&paymentId=${payment.id}`
       : area === "admin" && payment.status === "QUOTED"
         ? `/admin/payments/reconciliation?quotePaymentId=${payment.id}`
-        : area === "portal" && payment.status === "PENDING"
+        : area === "portal" && paymentAwaitsReceipt(payment.status)
           ? "/portal/payments/unpaid"
           : canStartApply
             ? "/portal/applications/new"
@@ -377,7 +382,7 @@ function fromPayment(
         ? "確認合約"
       : area === "admin" && payment.status === "QUOTED"
         ? "查看申請並報價"
-      : area === "portal" && payment.status === "PENDING"
+      : area === "portal" && paymentAwaitsReceipt(payment.status)
         ? "上傳單據"
         : canStartApply
           ? "申請"
@@ -438,6 +443,7 @@ function fromContract(
     contractHref,
     contractId: contract.id,
     certificateNo: app?.certificateNo ?? null,
+    issuedOn: app?.issuedOnDate ?? null,
     validUntil: app?.validUntilDate ?? null,
     viewHref: canStartApply
       ? "/portal/applications/new"
@@ -493,7 +499,7 @@ export function buildDeskRows(
     case "quoted":
       return verificationPayments.filter((item) => item.status === "QUOTED").map(mapPay);
     case "unpaid":
-      return verificationPayments.filter((item) => item.status === "PENDING").map(mapPay);
+      return verificationPayments.filter((item) => paymentAwaitsReceipt(item.status)).map(mapPay);
     case "payment-review":
       return verificationPayments.filter((item) => item.status === "PAID_PENDING").map(mapPay);
     case "unsigned":
@@ -576,7 +582,7 @@ export function buildDeskRows(
     case "all":
     default: {
       const openPaymentRows = verificationPayments
-        .filter((item) => item.status === "QUOTED" || item.status === "PENDING" || item.status === "PAID_PENDING")
+        .filter((item) => item.status === "QUOTED" || paymentAwaitsReceipt(item.status) || item.status === "PAID_PENDING")
         .map(mapPay);
       const paidReadyRows = verificationPayments
         .filter((item) => {

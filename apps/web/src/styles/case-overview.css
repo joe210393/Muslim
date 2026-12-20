@@ -275,6 +275,13 @@
 .co-cap.is-done.s3 { background: #065f46; color: #fff; }
 .co-cap.is-done.s4 { background: #047857; color: #fff; }
 .co-cap.is-done.s5 { background: #c05621; color: #fff; }
+.co-cap.is-done.s6 { background: #065f46; color: #fff; }
+.co-cap.is-done.s6.is-declined { background: #9b2c2c; color: #fff; }
+
+.co-capsules.is-seven .co-cap {
+  font-size: 11px;
+  padding: 8px 1px;
+}
 
 .co-hint {
   font-size: 12.5px;

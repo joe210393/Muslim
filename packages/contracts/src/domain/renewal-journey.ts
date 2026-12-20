@@ -33,6 +33,33 @@ export const renewalIntentStatusLabels: Record<RenewalIntentStatus, string> = {
 export const renewalSurveyStatusSchema = z.enum(["NONE", "DRAFT", "SUBMITTED"]);
 export type RenewalSurveyStatus = z.infer<typeof renewalSurveyStatusSchema>;
 
+/** 舊案續約結果：尚未開始／進行中／已完成續約／未完成續約。 */
+export const renewalOutcomeSchema = z.enum(["NONE", "IN_PROGRESS", "COMPLETED", "DECLINED"]);
+export type RenewalOutcome = z.infer<typeof renewalOutcomeSchema>;
+
+export function resolveRenewalOutcome(input: {
+  intentStatus?: string | null;
+  surveyStatus?: string | null;
+  resultingPaymentId?: string | null;
+  resultingApplicationId?: string | null;
+  completedAt?: string | Date | null;
+  successorApplicationId?: string | null;
+  successorCertified?: boolean;
+  contractStatus?: string | null;
+}): RenewalOutcome {
+  if (input.intentStatus === "DECLINED" || input.contractStatus === "NOT_RENEWED") return "DECLINED";
+  if (input.completedAt || input.successorCertified || input.contractStatus === "RENEWED") return "COMPLETED";
+  if (
+    input.surveyStatus === "SUBMITTED"
+    || input.resultingPaymentId
+    || input.resultingApplicationId
+    || input.successorApplicationId
+  ) {
+    return "IN_PROGRESS";
+  }
+  return "NONE";
+}
+
 export const RENEWAL_DECLINE_REASONS = [
   "歇業或停止營運",
   "暫停申請驗證",
@@ -186,6 +213,8 @@ export const renewalCaseItemSchema = z.object({
   surveyAnswers: renewalSurveyDraftSchema.nullable(),
   surveySubmittedAt: z.string().datetime().nullable(),
   resultingPaymentId: z.string().uuid().nullable(),
+  resultingApplicationId: z.string().uuid().nullable(),
+  completedAt: z.string().datetime().nullable(),
   version: z.number().int(),
   updatedAt: z.string().datetime(),
 });
@@ -220,11 +249,31 @@ export function applyRenewalDiscountAmount(catalogAmount: number, discountPercen
  * 已選「要續約」或已送出選方案、已不續約 → 不算提醒（後續走問卷／付款／申請徽章）。
  * 「暫不決定」僅在下次提醒日已到（或未排下次）才再掛。
  */
-export function renewalCaseNeedsReminder(
-  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "resultingPaymentId">,
+/** 問卷已送出、已開後續案件，或續約已完成：不再出現在續約提醒。 */
+export function renewalCaseClosed(
+  item: Pick<RenewalCaseItem, "intentStatus" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">,
+): boolean {
+  if (item.completedAt || item.resultingApplicationId || item.resultingPaymentId) return true;
+  if (item.surveyStatus === "SUBMITTED") return true;
+  if (item.intentStatus === "DECLINED") return true;
+  return false;
+}
+
+/** 續約提醒頁仍要處理的案件：待決定、到期的暫不決定、要續約但問卷尚未送出。 */
+export function renewalCaseListedOnReminder(
+  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">,
   today = new Date(),
 ): boolean {
-  if (item.resultingPaymentId) return false;
+  if (renewalCaseClosed(item)) return false;
+  if (item.intentStatus === "WILL_RENEW") return item.surveyStatus !== "SUBMITTED";
+  return renewalCaseNeedsReminder(item, today);
+}
+
+export function renewalCaseNeedsReminder(
+  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">,
+  today = new Date(),
+): boolean {
+  if (renewalCaseClosed(item)) return false;
   if (item.intentStatus === "DECLINED" || item.intentStatus === "WILL_RENEW") return false;
   if (item.intentStatus === "PENDING_REMIND") return true;
   if (item.intentStatus === "DEFERRED") {
@@ -248,7 +297,7 @@ export function contractNeedsRenewalReminder(
     signedAt?: string | null;
     certificateValidUntil?: string | null;
   },
-  renewalCases: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "resultingPaymentId">>,
+  renewalCases: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">>,
   now = new Date(),
   reminderDays = CONTRACT_RENEWAL_WINDOW_DAYS,
 ): boolean {

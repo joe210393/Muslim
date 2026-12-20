@@ -1026,7 +1026,7 @@ async function main() {
       row.step = "awaiting_quote";
       return "wait";
     }
-    if (payment.status === "PENDING") {
+    if (payment.status === "PENDING" || payment.status === "RECEIPT_RETURNED") {
       row.step = "upload_receipt";
       const uploaded = await payments.uploadPaymentReceipt(applicant, storage, payment.id, {
         originalname: `receipt-${row.no}.pdf`,
@@ -1058,9 +1058,9 @@ async function main() {
       }));
     if (!issued) {
       row.step = "awaiting_contract";
-      // 單據退回後狀態會回到 PENDING，需重讀
+      // 單據退回後狀態會變成 RECEIPT_RETURNED，需重讀
       const latestPay = await prisma.paymentRecord.findUniqueOrThrow({ where: { id: row.paymentId! } });
-      if (latestPay.status === "PENDING") {
+      if (latestPay.status === "PENDING" || latestPay.status === "RECEIPT_RETURNED") {
         const retries = receiptRetries.get(row.email) ?? 0;
         if (retries < 3) {
           await payments.uploadPaymentReceipt(applicant, storage, latestPay.id, {

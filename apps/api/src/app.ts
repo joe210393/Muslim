@@ -803,9 +803,9 @@ export function createApp() {
     const actor = await requireActor(req);
     requireRoles(actor, [UserRole.ADMIN, UserRole.CASE_OFFICER]);
     await access.assertFeature(actor, "reports.export");
-    const result = await training.courseEnrollments(actor, String(req.params.id), 1, 50);
+    const items = await training.courseEnrollmentsAll(actor, String(req.params.id));
     const { toCsv } = await import("@mf/contracts");
-    res.type("text/csv").send(toCsv(["userName", "userEmail", "status", "attendanceStatus", "attendedMinutes", "recognizedMinutes", "completion", "trainingCertificateNo", "trainingCertificateIssuedOn", "trainingCertificateValidUntil"], result.items.map((item) => [item.userName, item.userEmail, item.status, item.attendanceStatus, item.attendedMinutes, item.recognizedMinutes, item.completion, item.trainingCertificateNo ?? "", item.trainingCertificateIssuedOn ?? "", item.trainingCertificateValidUntil ?? ""])));
+    res.type("text/csv").send(toCsv(["userName", "userEmail", "status", "attendanceStatus", "attendedMinutes", "recognizedMinutes", "completion", "trainingCertificateNo", "trainingCertificateIssuedOn", "trainingCertificateValidUntil"], items.map((item) => [item.userName, item.userEmail, item.status, item.attendanceStatus, item.attendedMinutes, item.recognizedMinutes, item.completion, item.trainingCertificateNo ?? "", item.trainingCertificateIssuedOn ?? "", item.trainingCertificateValidUntil ?? ""])));
   }));
   api.get("/admin/courses/:id/roster", route(async (req, res) => {
     const actor = await requireActor(req);

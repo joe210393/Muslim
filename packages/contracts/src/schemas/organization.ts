@@ -362,7 +362,7 @@ export const organizationProfileSchema = z.object({
     id: z.string().uuid(),
     planName: z.string(),
     amount: z.number().int(),
-    status: z.enum(["QUOTED", "PENDING", "PAID_PENDING", "PAID", "VOID"]),
+    status: z.enum(["QUOTED", "PENDING", "PAID_PENDING", "RECEIPT_RETURNED", "PAID", "VOID"]),
     createdAt: z.string().datetime(),
   })),
   contracts: z.array(z.object({

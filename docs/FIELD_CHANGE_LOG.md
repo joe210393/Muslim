@@ -4,7 +4,11 @@
 
 | 日期 | 變更 | 處理 |
 |---|---|---|
-| 2026-12-15 | 未付款可手動展延 `dueAt` | 無新欄位。`POST /admin/payments/extend-due`；後台未付款「展延期限」；退回單據仍不自動延長 |
+| 2026-12-20 | 付款狀態新增 `RECEIPT_RETURNED` | migration `20261220210000_payment_receipt_returned`。退回單據改為待補繳費證明，保留原單據與付款時間；補件期限取原期限與退回日起 7 天較晚者 |
+| 2026-12-20 | 申請列表新增續約結果 `renewalOutcome` | 無新 DB 欄。計算欄 NONE／IN_PROGRESS／COMPLETED／DECLINED。驗證歷程完成後在待續約後顯示已完成續約或未完成續約 |
+| 2026-12-20 | 續約案件新增後續申請與完成時間 | migration `20261220195000_renewal_case_completion`。`resultingApplicationId`、`completedAt`。問卷送出或續約完成後不再列續約提醒 |
+| 2026-12-20 | 申請新增續約前案件 `priorApplicationId` | migration `20261220193000_application_prior_renewal`。續約開案寫入；啟動時補連既有續約案。證書／合約起算依前案效期隔日 |
+| 2026-12-15 | 未付款可手動展延 `dueAt` | 無新欄位。`POST /admin/payments/extend-due`；後台未付款「展延期限」。2026-12-20 起退回單據改為 `RECEIPT_RETURNED`，補件期限取原期限與退回日起 7 天較晚者；展延日必須晚於目前截止日 |
 | 2026-12-15 | 問卷營運：題庫／定義／答卷快照 | migration `20261215140000_renewal_survey_ops`。`survey_questions`、`survey_definitions`、`renewal_survey_responses`；權限 `reports.export`；後台 `/admin/surveys*` |
 | 2026-12-15 | 續約折扣％進營運設定 | migration `20261215130000_renewal_discount_percent`。`operation_settings.renewal_discount_percent`（0–100）；全域設定可改；報價一鍵套用折後目錄價 |
 | 2026-12-01 | 測驗邀請用途＋業者可寄 | migration `20261201220000_quiz_mail_purpose`。`quiz_mail_purpose`（OFFLINE／ONLINE）、`organization_id`。管理員＝線下課；業者＝公司線上課 |

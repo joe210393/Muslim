@@ -297,6 +297,17 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
 export async function upsertCertification(actor: SessionActor, applicationId: string, input: { certificateNo: string; issuedOnDate: string; validUntilDate: string; templateKey?: string }) {
   const { assertCertificationDates, composeCertificateBody } = await import("../platform/certificates");
   assertCertificationDates(input.issuedOnDate, input.validUntilDate);
+  const app = await prisma.application.findUnique({
+    where: { id: applicationId },
+    select: { id: true, organizationId: true, priorApplicationId: true, sourceSystem: true, sourceRecordKey: true },
+  });
+  if (app) {
+    const { resolveRenewalPriorLink } = await import("../applications/renewal-link");
+    const { renewalCertificateStartIssue } = await import("@mf/contracts");
+    const link = await resolveRenewalPriorLink(app);
+    const issue = link ? renewalCertificateStartIssue(input.issuedOnDate, link.previousEndsOn) : null;
+    if (issue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, issue);
+  }
   const composed = await composeCertificateBody(applicationId, input);
   const saved = await prisma.certification.upsert({
     where: { applicationId },
@@ -330,6 +341,8 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
       certificateValidUntil: saved.validUntilDate,
     },
   });
+  const { completeRenewalForSuccessor } = await import("../platform/renewals");
+  await completeRenewalForSuccessor(applicationId);
   const validity = certificationValidity(saved);
   return {
     id: saved.id,

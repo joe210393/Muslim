@@ -3,6 +3,8 @@ import {
   formatTwd,
   paymentDecisionLabels,
   paymentDeskTabLabels,
+  minExtendPaymentDueOn,
+  paymentAwaitsReceipt,
   paymentDueOnLabel,
   paymentStatusLabels,
   planWizardCardById,
@@ -118,7 +120,7 @@ type DeskTab = "QUOTED" | "PENDING" | "PAID_PENDING" | "VOID";
 
 const deskTabHints: Record<DeskTab, string> = {
   QUOTED: "業者已選方案並送出申請資料。請先檢視單位／人員後再填實際報價核准；匯款單依你填的金額產生。",
-  PENDING: "已發繳費單，等候業者繳費並上傳單據。期限將到時可手動展延。",
+  PENDING: "已發繳費單，等候業者繳費並上傳單據。單據退回後會列在這裡，狀態為待補繳費證明。期限將到時可手動展延，且必須晚於目前截止日。",
   PAID_PENDING: "業者已上傳繳費單據。此頁只做核帳；核帳後分派承辦，由承辦另頁確認合約內容後，業者才可申請。",
   VOID: "未成立紀錄。業者可重新選方案申請。",
 };
@@ -227,6 +229,8 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
                       ) : null}
                       {tab === "PENDING" && canReconcile ? (
                         <>
+                          {row.status === "RECEIPT_RETURNED" ? <span className="text-sm text-[var(--muted)]">待補繳費證明</span> : null}
+                          {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看原單據</Button> : null}
                           <Button variant="secondary" disabled={busyId === row.id} onClick={() => setExtendRow(row)}>展延期限</Button>
                           <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button>
                         </>
@@ -491,11 +495,11 @@ function ExtendDueModal({ row, onClose, onDone, onError, onBusy }: {
 }) {
   const services = useServices();
   const today = taipeiDateString();
-  const currentDueOn = paymentDueOnLabel(row.dueAt);
-  const [dueOn, setDueOn] = useState(currentDueOn && currentDueOn >= today ? currentDueOn : today);
+  const minDueOn = minExtendPaymentDueOn(row.dueAt, today);
+  const [dueOn, setDueOn] = useState(minDueOn);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const dueOk = /^\d{4}-\d{2}-\d{2}$/.test(dueOn) && dueOn >= today;
+  const dueOk = /^\d{4}-\d{2}-\d{2}$/.test(dueOn) && dueOn >= minDueOn;
   return (
     <Modal title={`展延繳費期限：${row.organizationName}`} onClose={onClose}>
       <div className="space-y-3">
@@ -506,8 +510,8 @@ function ExtendDueModal({ row, onClose, onDone, onError, onBusy }: {
         <p className="text-sm text-[var(--muted)]">
           目前期限：{row.dueAt ? formatTaipei(row.dueAt) : "—"}。展延後截止於選定日台北時間 23:59:59；業者仍可上傳單據。
         </p>
-        <Field label="展延後期限" required hint="不可早於今天。">
-          <TextInput type="date" min={today} value={dueOn} onChange={(event) => setDueOn(event.target.value)} />
+        <Field label="展延後期限" required hint="必須晚於目前繳費期限，且不可早於今天。">
+          <TextInput type="date" min={minDueOn} value={dueOn} onChange={(event) => setDueOn(event.target.value)} />
         </Field>
         <Field label="備註（選填）" hint="會寫入付款備註與操作紀錄；業者端主要看新的期限。">
           <TextInput value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如業者來電申請展延一週" maxLength={200} />
@@ -522,7 +526,7 @@ function ExtendDueModal({ row, onClose, onDone, onError, onBusy }: {
               try {
                 const saved = await services.extendPaymentDue({
                   paymentId: row.id,
-                  expectedStatus: "PENDING",
+                  expectedStatus: row.status === "RECEIPT_RETURNED" ? "RECEIPT_RETURNED" : "PENDING",
                   dueOn,
                   note: note.trim(),
                 });
@@ -553,7 +557,7 @@ function ReasonModal({ row, decision, onClose, onDone, onError }: {
   const services = useServices();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const hint = decision === "RETURN_RECEIPT" ? "業者會看到原因並可重新上傳；繳費期限不會延長。" : "業者會看到原因，這筆的上傳會鎖定，要重新申請。";
+  const hint = decision === "RETURN_RECEIPT" ? "業者會看到原因並可重新上傳。原單據與付款時間會保留；補件期限取原期限與退回日起 7 天較晚者。" : "業者會看到原因，這筆的上傳會鎖定，要重新申請。";
   return (
     <Modal title={`${paymentDecisionLabels[decision]}：${row.organizationName}`} onClose={onClose}>
       <div className="space-y-3">

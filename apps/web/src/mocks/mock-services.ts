@@ -58,6 +58,7 @@ import {
   mailTemplateWriteSchema,
   isContractOrCertificateRenewalDue,
   resolveContractExpiresOn,
+  resolveRenewalOutcome,
   daysUntilContractExpiry,
   daysUntilDateOnly,
   CONTRACT_RENEWAL_WINDOW_DAYS,
@@ -102,7 +103,7 @@ import {
   validateSubmit,
   certificationValidity,
   consecutiveValidityFromEnd,
-  contractExpiryDateOnly,
+  renewalCertificateStartIssue,
   validateCertificationDates,
   toCsv,
   reportFieldsFor,
@@ -502,6 +503,50 @@ function ensureMockOrganizationDocumentAttachments(state: State, applicationId: 
   }
 }
 
+function mockRenewalPrior(state: State, app: DemoDataset["applications"][number]) {
+  const months = state.platform.operationSetting?.certificateTermMonths ?? 12;
+  const previousEndsOnFor = (applicationId: string) => {
+    const cert = state.data.certifications.find((item) => item.applicationId === applicationId);
+    const contract = state.platform.contracts.find((row) => row.applicationId === applicationId && row.status !== "VOID");
+    return resolveContractExpiresOn({
+      signedAt: contract?.signedAt ?? null,
+      certificateValidUntil: cert?.validUntilDate ?? null,
+    });
+  };
+  let priorApplicationId = app.priorApplicationId ?? null;
+  if (!priorApplicationId) {
+    const contract = state.platform.contracts.find((row) => row.applicationId === app.id && row.paymentId && row.status !== "VOID");
+    const payment = contract?.paymentId
+      ? (state.platform.payments ?? []).find((row) => row.id === contract.paymentId)
+      : null;
+    const renewalCaseId = payment?.applicantSnapshot?.renewalCaseId;
+    const renewal = renewalCaseId ? (state.platform.renewalCases ?? []).find((row) => row.id === renewalCaseId) : null;
+    if (renewal?.certificationId) {
+      priorApplicationId = state.data.certifications.find((item) => item.id === renewal.certificationId)?.applicationId ?? null;
+    }
+    if (!priorApplicationId && renewal?.contractId) {
+      priorApplicationId = state.platform.contracts.find((row) => row.id === renewal.contractId)?.applicationId ?? null;
+    }
+    if (!priorApplicationId && app.sourceSystem === "renewal" && app.sourceRecordKey) {
+      priorApplicationId = state.platform.contracts.find((row) => row.id === app.sourceRecordKey)?.applicationId ?? null;
+    }
+  }
+  if (!priorApplicationId || priorApplicationId === app.id) return null;
+  const prior = state.data.applications.find((item) => item.id === priorApplicationId);
+  if (!prior || prior.organizationId !== app.organizationId) return null;
+  const previousEndsOn = previousEndsOnFor(prior.id);
+  if (!previousEndsOn) return null;
+  const next = consecutiveValidityFromEnd(previousEndsOn, months);
+  if (!next) return null;
+  if (!app.priorApplicationId) app.priorApplicationId = prior.id;
+  return {
+    priorApplicationId: prior.id,
+    priorApplicationNo: prior.applicationNo,
+    previousEndsOn,
+    consecutiveValidity: { previousEndsOn, ...next },
+  };
+}
+
 function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]) {
   const app = state.data.applications.find((item) => item.id === id);
   if (!app || !canViewApplication(viewer, app)) throw new ClientError("找不到案件", { status: 404, code: "NOT_FOUND" });
@@ -566,15 +611,36 @@ function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]
     sourceSystem: app.sourceSystem,
     sourceRecordKey: app.sourceRecordKey,
     decidedAt: app.decidedAt,
-    consecutiveValidity: (() => {
-      if (app.sourceSystem !== "renewal" || !app.sourceRecordKey) return null;
-      const contract = state.platform.contracts.find((row) => row.id === app.sourceRecordKey);
-      if (!contract?.signedAt) return null;
-      const months = state.platform.operationSetting?.certificateTermMonths ?? 12;
-      const previousEndsOn = contractExpiryDateOnly(contract.signedAt);
-      const next = consecutiveValidityFromEnd(previousEndsOn, months);
-      return next ? { previousEndsOn, ...next } : null;
+    priorApplicationId: mockRenewalPrior(state, app)?.priorApplicationId ?? app.priorApplicationId ?? null,
+    priorApplicationNo: mockRenewalPrior(state, app)?.priorApplicationNo ?? null,
+    successorApplicationId: state.data.applications.find((item) => item.priorApplicationId === app.id)?.id ?? null,
+    successorApplicationNo: state.data.applications.find((item) => item.priorApplicationId === app.id)?.applicationNo ?? null,
+    renewalClosed: Boolean(
+      state.data.applications.some((item) => item.priorApplicationId === app.id)
+      || (state.platform.renewalCases ?? []).some((row) => {
+        const cert = state.data.certifications.find((item) => item.applicationId === app.id);
+        return cert && row.certificationId === cert.id && (
+          row.completedAt || row.resultingApplicationId || row.resultingPaymentId || row.surveyStatus === "SUBMITTED" || row.intentStatus === "DECLINED"
+        );
+      }),
+    ),
+    renewalOutcome: (() => {
+      const successor = state.data.applications.find((item) => item.priorApplicationId === app.id);
+      const cert = state.data.certifications.find((item) => item.applicationId === app.id);
+      const renewal = (state.platform.renewalCases ?? []).find((row) => row.certificationId === cert?.id);
+      const contract = state.platform.contracts.find((item) => item.applicationId === app.id && (item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED"));
+      return resolveRenewalOutcome({
+        intentStatus: renewal?.intentStatus,
+        surveyStatus: renewal?.surveyStatus,
+        resultingPaymentId: renewal?.resultingPaymentId,
+        resultingApplicationId: renewal?.resultingApplicationId ?? successor?.id ?? null,
+        completedAt: renewal?.completedAt,
+        successorApplicationId: successor?.id ?? null,
+        successorCertified: Boolean(successor && state.data.certifications.some((item) => item.applicationId === successor.id)),
+        contractStatus: contract?.status ?? null,
+      });
     })(),
+    consecutiveValidity: mockRenewalPrior(state, app)?.consecutiveValidity ?? null,
     attachments,
     fieldReviews: (app.fieldReviews ?? []).map((item) => ({ ...item, internalNote: viewer.role === UserRole.APPLICANT ? "" : item.internalNote })),
     siteChecks: app.siteChecks ?? [],
@@ -1518,6 +1584,14 @@ export async function createMockServices(): Promise<Services> {
       state.sequence += 1;
       const createdId = crypto.randomUUID();
       const venueName = matchingPaid.applicantSnapshot?.venueName?.trim() || "";
+      const renewalCaseId = matchingPaid.applicantSnapshot?.renewalCaseId;
+      const renewal = renewalCaseId ? (state.platform.renewalCases ?? []).find((row) => row.id === renewalCaseId) : null;
+      const priorFromCert = renewal?.certificationId
+        ? state.data.certifications.find((item) => item.id === renewal.certificationId)?.applicationId ?? null
+        : null;
+      const priorFromContract = renewal?.contractId
+        ? state.platform.contracts.find((row) => row.id === renewal.contractId)?.applicationId ?? null
+        : null;
       state.data.applications.unshift({
         id: createdId,
         applicationNo,
@@ -1547,12 +1621,18 @@ export async function createMockServices(): Promise<Services> {
         formData: seeded,
         sourceSystem: null,
         sourceRecordKey: null,
+        priorApplicationId: priorFromCert ?? priorFromContract,
         submittedAt: null,
         decidedAt: null,
         createdAt: now,
         updatedAt: now,
       });
       const created = state.data.applications[0]!;
+      if (renewal) {
+        renewal.resultingApplicationId = created.id;
+        renewal.updatedAt = now;
+        renewal.version += 1;
+      }
       if (preparedContract) preparedContract.applicationId = createdId;
       ensureMockOrganizationDocumentAttachments(state, createdId, org.id, definition);
       await save();
@@ -1714,7 +1794,7 @@ export async function createMockServices(): Promise<Services> {
       if (decision.toStatus === ApplicationStatus.APPROVED || decision.toStatus === ApplicationStatus.REJECTED) app.decidedAt = now;
       if (input.action === "PASS_SECOND") {
         const { contractFillSnapshotSchema, dayAfterDateOnly, refillContractBodyFields, taipeiDateLabel } = await import("@mf/contracts");
-        const startsOn = dayAfterDateOnly(taipeiDateLabel());
+        const startsOn = mockRenewalPrior(state, app)?.consecutiveValidity.issuedOnDate ?? dayAfterDateOnly(taipeiDateLabel());
         const contract = state.platform.contracts.find((row) =>
           (row.status === "PREPARED" || row.status === "ISSUED")
           && row.organizationId === app.organizationId
@@ -2273,6 +2353,9 @@ export async function createMockServices(): Promise<Services> {
       if (issues.length) throw new ClientError("證書日期不正確", { fieldErrors: issues });
       const app = state.data.applications.find((item) => item.id === applicationId);
       if (!app || app.status !== ApplicationStatus.APPROVED) throw new ClientError("只有已核定案件可以登錄證書", { code: "INVALID_TRANSITION" });
+      const renewal = mockRenewalPrior(state, app);
+      const renewalIssue = renewal ? renewalCertificateStartIssue(input.issuedOnDate, renewal.previousEndsOn) : null;
+      if (renewalIssue) throw new ClientError(renewalIssue, { status: 400, code: "VALIDATION_ERROR" });
       const category = state.data.categories.find((item) => item.id === app.categoryId);
       const matched = matchCertificateTemplates({
         categoryCode: category?.code ?? "",
@@ -2352,6 +2435,19 @@ export async function createMockServices(): Promise<Services> {
           row.updatedAt = now;
           row.version += 1;
         }
+      }
+      const successor = state.data.applications.find((item) => item.id === applicationId);
+      if (successor?.priorApplicationId) {
+        const priorCert = state.data.certifications.find((item) => item.applicationId === successor.priorApplicationId);
+        for (const row of state.platform.renewalCases ?? []) {
+          if (row.resultingApplicationId !== successor.id && row.certificationId !== priorCert?.id) continue;
+          row.resultingApplicationId = successor.id;
+          row.completedAt = row.completedAt ?? now;
+          row.updatedAt = now;
+          row.version += 1;
+        }
+        const priorContract = state.platform.contracts.find((item) => item.applicationId === successor.priorApplicationId && item.status === "SIGNED");
+        if (priorContract) priorContract.status = "RENEWED";
       }
       await save();
       return (await services.certifications()).find((item) => item.applicationId === applicationId)!;
@@ -2714,6 +2810,7 @@ export async function createMockServices(): Promise<Services> {
               formData: {},
               sourceSystem: "CSV_IMPORT",
               sourceRecordKey: record.sourceRecordKey ?? null,
+              priorApplicationId: null,
               submittedAt: null,
               decidedAt: null,
               createdAt: now,

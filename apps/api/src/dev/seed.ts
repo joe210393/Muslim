@@ -10,6 +10,8 @@ import { ensurePlanWizardCategories } from "../modules/payments/wizard-categorie
 
 const env = getEnv();
 const boot = process.argv.includes("--boot");
+/** 啟動種子預設不清任何正式資料。只有明確設 ALLOW_DATA_PURGE=true 才允許 boot 清庫。 */
+const allowBootPurge = process.env.ALLOW_DATA_PURGE === "true";
 const storage = createStorage(path.resolve(repoRoot(), env.UPLOAD_ROOT));
 const FULL_APPLICATION_PURGE_MARKER = "APPLICATIONS_FULL_PURGE_20261120";
 
@@ -41,6 +43,7 @@ async function purgeApplicationIds(ids: string[], label: string) {
 }
 
 async function maybePurgeAllApplications() {
+  if (boot && !allowBootPurge) return false;
   const forcePurgeAll = process.env.PURGE_ALL_APPLICATIONS === "true";
   const alreadyPurged = await prisma.auditLog.findFirst({ where: { action: FULL_APPLICATION_PURGE_MARKER } });
   if (!forcePurgeAll && !(boot && !alreadyPurged)) return false;
@@ -69,6 +72,7 @@ const purgedAll = await maybePurgeAllApplications();
 
 const BASIC_PROGRESS_PURGE_MARKER = "BASIC_TRAINING_PROGRESS_PURGE_20261120";
 async function maybePurgeBasicTrainingProgress() {
+  if (boot && !allowBootPurge) return false;
   const force = process.env.PURGE_BASIC_TRAINING_PROGRESS === "true";
   const already = await prisma.auditLog.findFirst({ where: { action: BASIC_PROGRESS_PURGE_MARKER } });
   if (!force && !(boot && !already)) return false;
@@ -106,7 +110,7 @@ const ACCOUNT_DATA_PURGE_EMAIL = "joe210393@gmail.com";
 const ACCOUNT_DATA_PURGE_MARKER = "ACCOUNT_DATA_PURGE_JOE210393_20261122";
 
 async function maybePurgeAccountPlansContractsApplications() {
-  if (!boot) return null;
+  if (!boot || !allowBootPurge) return null;
   const already = await prisma.auditLog.findFirst({ where: { action: ACCOUNT_DATA_PURGE_MARKER } });
   if (already) return null;
   const user = await prisma.user.findFirst({
@@ -177,7 +181,7 @@ const purgedAccount = await maybePurgeAccountPlansContractsApplications();
 const ONLINE_DATA_PURGE_MARKER = "ONLINE_DATA_PURGE_20261123";
 
 async function maybePurgeOnlineData() {
-  if (!boot || env.APP_ENV === "local") return null;
+  if (!boot || !allowBootPurge || env.APP_ENV === "local") return null;
   const already = await prisma.auditLog.findFirst({ where: { action: ONLINE_DATA_PURGE_MARKER } });
   if (already) return null;
   const [userCount, organizationCount, applicationCount, contractCount, paymentCount, fileCount] = await Promise.all([
@@ -327,12 +331,22 @@ async function seedCertificateTemplates() {
 
 if (boot) await seedCertificateTemplates();
 
+if (boot) {
+  const { backfillRenewalApplicationLinks } = await import("../modules/applications/renewal-link");
+  const renewal = await backfillRenewalApplicationLinks();
+  console.info(`續約前案連結：補連 ${renewal.linked}、效期接續 ${renewal.repaired}。`);
+  const { backfillRenewalCompletions } = await import("../modules/platform/renewals");
+  const completion = await backfillRenewalCompletions();
+  console.info(`續約完成回寫：補連後續案 ${completion.linked}、完成 ${completion.completed}。`);
+}
+
 if (boot && env.APP_ENV !== "local") {
   const notes = [
     purgedOnline ? "線上既有資料已清空，申請表已改成各類目前版本" : null,
     purgedAll ? "案件已清空" : null,
     purgedBasicProgress ? "基礎課進度已清空" : null,
     purgedAccount ? `已刪 ${ACCOUNT_DATA_PURGE_EMAIL} 的方案、合約、申請` : null,
+    allowBootPurge ? null : "保留既有資料",
     "略過展示帳號",
   ].filter(Boolean);
   console.info(`${env.APP_ENV === "production" ? "正式環境" : "預發環境"}：${notes.join("；")}。`);

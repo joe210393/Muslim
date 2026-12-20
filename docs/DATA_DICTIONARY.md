@@ -53,7 +53,12 @@
 | Application | 欄位審查 | fieldReviews | field_reviews | json；每項含是否補件、公開意見、內部註記。業者看不到內部註記 | 否 | 否 | 審查時寫入 | 中 | 初審由指派承辦勾選。現場複審的附件結果另記在 siteChecks |
 | Application | 外部來源 | sourceSystem | source_system | string；與 sourceRecordKey 聯合唯一 | 與 sourceRecordKey 同空或同有 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 外部鍵 | sourceRecordKey | source_record_key | string；不可只用公司名稱去重 | 與 sourceSystem 成對 | 否 | 匯入時成對 | 低 | 匯入寫入 |
-| Application | 續約接續效期建議 | consecutiveValidity | — | object；續約案依舊約到期隔日＋效期月數預填；非 DB 欄 | 否 | 計算欄 | 否 | 低 | 詳情 API 計算 |
+| Application | 續約前案件 | priorApplicationId | prior_application_id | uuid；續約案連回前一申請；效期依前案證書到期日判斷 | 是 | 否 | 否 | 低 | 開續約申請時寫入；既有續約案啟動時補連 |
+| Application | 續約後案件 | successorApplicationId | — | uuid；由後續申請 priorApplicationId 反查；非 DB 欄 | 是 | 計算欄 | 否 | 低 | 列表／詳情帶出 |
+| Application | 續約後案件編號 | successorApplicationNo | — | string；後續續約案件編號 | 是 | 計算欄 | 否 | 低 | 列表／詳情帶出 |
+| Application | 續約已結束 | renewalClosed | — | boolean；已填問卷、已開後續案或續約完成則不再列入續約提醒 | 否 | 計算欄 | 否 | 低 | 列表／詳情計算 |
+| Application | 續約結果 | renewalOutcome | — | RenewalOutcome；NONE／IN_PROGRESS／COMPLETED／DECLINED；完成後驗證歷程在待續約後顯示已完成續約或未完成續約 | 否 | 計算欄 | 否 | 低 | 列表／詳情計算 |
+| Application | 續約接續效期建議 | consecutiveValidity | — | object；續約案依前案到期隔日＋效期月數預填；非 DB 欄 | 否 | 計算欄 | 否 | 低 | 詳情 API 計算 |
 | Enrollment | 實際時數 | attendedMinutes | attended_minutes | int；0 到課程 durationMinutes；缺席不可為正 | 否 | 否 | 登錄出席時 | 低 | 承辦登錄 |
 | Enrollment | 已看秒數 | watchedSeconds | watched_seconds | int；不可一次跳到結尾；觀看進度僅供參考。一般線上課測驗採信任制，不強制達三分之二才可考 | 否 | 否 | 線上播放時累加 | 中 | 只有本人播放會增加 |
 | CourseQuizInvite | 抽題數 | drawCount | draw_count | int；每位學員隨機出題；及格題數依門檻比例快照 | 否 | 必填 | 寄送時勾選 10 或 20 | 中 | 有 training.manage 的員工可寄 |
@@ -100,39 +105,28 @@
 | RenewalCase | 成效問卷內容 | surveyAnswers | survey_answers | json；各國接待人數、服務、人均消費、停留、旅遊方式 | 是 | 草稿／送出 | 送出必填 | 中 | 業者可改至送出選方案前 |
 | RenewalCase | 上期方案快照 | priorDetails | prior_details | json；選方案帶入與異動比對 | 否 | 建立時寫入 | 否 | 中 | 建立後原則不改 |
 | RenewalCase | 對應付款 | resultingPaymentId | resulting_payment_id | uuid；續約旅程送出後的 QUOTED／PAID 付款 | 是 | 選方案送出寫入 | 否 | 低 | 送出後寫入 |
-| Course | 驗證類別卡 | wizardCardId | wizard_card_id | string；九大卡 slug（kitchen／rest…） | 是 | 建議必填；新建預設 kitchen | 建議必填 | 中 | 基礎／進階線上線下皆掛類別 |
-| Course | 上課方式 | delivery | delivery | CourseDelivery；ONLINE 線上課程；OFFLINE 線下課程 | 否 | 必填 | 必填 | 低 | 線下才填地點；線上須上傳影片 |
-| Course | 課程影片 | videoFileId | video_file_id | uuid；舊上傳相容；新流程改填課程連結 | 是 | 否（舊資料） | 否 | 中 | 不再由管理端上傳 |
-| Course | 影片秒數 | videoDurationSeconds | video_duration_seconds | int；線上通過門檻是秒數的三分之二 | 否 | 上傳時寫入 | 否 | 低 | 上傳時由影片本身讀取 |
+| RenewalCase | 後續申請 | resultingApplicationId | resulting_application_id | uuid；續約旅程開出的申請；有值即不再列續約提醒 | 是 | 開續約申請寫入 | 否 | 低 | 開案寫入；啟動時補連 |
+| RenewalCase | 續約完成時間 | completedAt | completed_at | datetime；後續申請已核定並發證；舊約改為已續約 | 是 | 後續案發證寫入 | 否 | 低 | 發證或啟動補寫 |
+| Course | 上課方式 | delivery | delivery | CourseDelivery；ONLINE 線上課程；OFFLINE 線下課程 | 否 | 必填 | 必填 | 低 | 線下才填地點；線上公開前須填課程連結 |
+| Course | 課程影片 | videoFileId | video_file_id | uuid；已改為連結上課；舊上傳檔保留相容 | 是 | 否（舊資料） | 否 | 中 | 不再由管理端上傳 |
+| Course | 影片秒數 | videoDurationSeconds | video_duration_seconds | int；舊線上觀看門檻用；新連結課不以秒數完課 | 否 | 舊上傳時寫入 | 否 | 低 | 系統寫入 |
 | Course | 課程名稱 | title | title | string；1–200 字 | 否 | 必填 | 必填 | 低 | 尚無出席紀錄前可改 |
-| Course | 名額 | capacity | capacity | int；0＝不限；線上有上限時以廠商報名數佔位，實體以學員人數佔位 | 否 | 必填 | 必填 | 低 | 可改但受已佔名額限制 |
-| Course | 隨到隨學 | selfPaced | self_paced | boolean；線上 true＝不綁固定上課時段；實體 false | 否 | 線上可選 | 是 | 低 | 管理端可改 |
-| Course | 須登入報名 | requireLoginToEnroll | require_login_to_enroll | boolean；false＝訪客一次報一人；true＝須業者登入；分享頁皆可看課訊 | 否 | 可選 | 是 | 低 | 管理端可改 |
-| AuthorizedResource | 標題 | title | title | string；1–200 | 否 | 上傳必填 | 是 | 低 | 有 training.manage 可改 |
-| AuthorizedResource | 說明 | description | description | string；最多 500 | 否 | 否 | 是 | 低 | 有 training.manage 可改 |
-| AuthorizedResource | 檔案 | fileId | file_id | uuid；PDF／JPEG／PNG | 否 | 上傳必填 | 否（回傳 fileName） | 中 | 上傳後不改檔，可刪整筆 |
-| AuthorizedResource | 是否發布 | isPublished | is_published | boolean；發布後業者可下載 | 否 | 預設 true | 是 | 低 | 有 training.manage 可改 |
-| Course | 廠商報名數 | enrollmentCount | （計算欄） | int；已確認 Enrollment 筆數 | 否 | 系統算 | 是 | 低 | 非 DB 欄 |
-| Course | 學員人數 | nomineeCount | （計算欄） | int；已送出 CourseCompletionNominee 數 | 否 | 系統算 | 是 | 低 | 非 DB 欄；後台學員表依此 |
-| Course | 公開報名人數 | publicRegistrationCount | （計算欄） | int；CoursePublicRegistration 筆數；實體名額與 nominee 合計佔位 | 否 | 系統算 | 是 | 低 | 非 DB 欄 |
+| Course | 名額 | capacity | capacity | int；0＝不限；線上有上限以廠商報名佔位，實體以學員佔位 | 否 | 必填 | 必填 | 低 | 可改但受已佔名額限制 |
+| Course | 隨到隨學 | selfPaced | self_paced | boolean；線上 true＝不綁固定上課時段、點連結即可 | 否 | 線上可選 | 是 | 低 | 管理端可改 |
 | Course | 課程分鐘數 | durationMinutes | duration_minutes | int；正整數分鐘 | 否 | 必填 | 必填 | 低 | 有出席後初版不改門檻 |
 | Course | 完課門檻 | requiredAttendanceMinutes | required_attendance_minutes | int；0 到課程分鐘數；示範規則 | 否 | 必填 | 必填 | 低 | 有出席後初版不改 |
 | Course | 課程狀態 | status | status | CourseStatus；DRAFT / PUBLISHED / CANCELLED / COMPLETED | 否 | 必填 | 必填 | 低 | 管理端可改 |
-| Course | 課程連結 | youtubeUrl | youtube_url | string；最多 1000；YouTube 或會議 http(s) 連結；欄名沿用 | 否 | 線上公開前必填 | 否 | 低 | 管理端可改 |
+| Course | 課程連結 | youtubeUrl | youtube_url | string；YouTube 或會議連結（http／https，最多 1000 字）；欄名沿用 youtube_url | 否 | 線上公開前必填 | 否 | 低 | 管理端可改 |
 | Course | 圖片 | imageFileId | image_file_id | uuid；JPEG 或 PNG。前台顯示為 imageUrl | 是 | 否 | 否 | 低 | 管理端可換圖 |
-| Course | 講義 | materialFileId | material_file_id | uuid；PDF、JPEG 或 PNG。線上／線下皆可 | 是 | 否 | 否 | 中 | 有 training.manage 可上傳。已報名業者可下載 |
+| Course | 講義 | materialFileId | material_file_id | uuid；PDF、JPEG 或 PNG。線上／線下皆可上傳 | 是 | 否 | 否 | 中 | 有 training.manage 可上傳。已報名業者可下載 |
+| CourseCompletionNominee | 姓名 | nameZh | name_zh | string；最多 100 字 | 否 | 報名學員必填 | 否 | 中 | 業者送學員名單寫入 |
+| CourseCompletionNominee | 單位 | organizationUnit | organization_unit | string；最多 200 字 | 否 | 報名學員必填 | 否 | 中 | 業者送學員名單寫入 |
+| CourseCompletionNominee | 職稱 | jobTitle | job_title | string；最多 100 字 | 否 | 報名學員必填 | 否 | 中 | 業者送學員名單寫入 |
+| CourseCompletionNominee | 電話 | phone | phone | string；最多 40 字 | 否 | 報名學員必填 | 否 | 中 | 業者送學員名單寫入 |
+| CourseCompletionNominee | Email | email | email | string；最多 320 字 | 否 | 報名學員必填 | 否 | 高 | 課後寄證明／考題 |
 | CourseCompletionNominee | 出席 | attended | attended | boolean；線下學員資料表勾選；已勾不可取消 | 否 | 否 | 否 | 低 | 有 training.manage 可勾 |
 | CourseCompletionNominee | 出席時間 | attendedAt | attended_at | datetime；勾選出席當下寫入 | 是 | 否 | 否 | 低 | 系統寫入 |
 | CourseCompletionNominee | 認可分鐘 | recognizedMinutes | recognized_minutes | int；線下勾選出席時＝課程 durationMinutes | 否 | 否 | 否 | 低 | 系統寫入 |
-| CoursePublicRegistration | 課程 | courseId | course_id | uuid；FK courses；同一課＋Email 唯一 | 否 | 公開報名必填 | 是 | 低 | 訪客不可改 |
-| CoursePublicRegistration | 姓名 | nameZh | name_zh | string；1–100 | 否 | 必填 | 是 | 低 | 訪客報名寫入 |
-| CoursePublicRegistration | 單位 | organizationUnit | organization_unit | string；最多 200 | 否 | 必填 | 是 | 低 | 訪客報名寫入 |
-| CoursePublicRegistration | 職稱 | jobTitle | job_title | string；最多 100 | 否 | 必填 | 是 | 低 | 訪客報名寫入 |
-| CoursePublicRegistration | 電話 | phone | phone | string；最多 40 | 否 | 必填 | 是 | 中 | 訪客報名寫入 |
-| CoursePublicRegistration | Email | email | email | string；最多 320；同課唯一 | 否 | 必填 | 是 | 中 | 訪客報名寫入 |
-| CoursePublicRegistration | 出席 | attended | attended | boolean；線下後台勾選；已勾不可取消；初版不寄證明 | 否 | 否 | 否 | 低 | 有 training.manage 可勾 |
-| CoursePublicRegistration | 出席時間 | attendedAt | attended_at | datetime；勾選出席當下寫入 | 是 | 否 | 否 | 低 | 系統寫入 |
-| CoursePublicRegistration | 認可分鐘 | recognizedMinutes | recognized_minutes | int；線下勾選出席時＝課程 durationMinutes | 否 | 否 | 否 | 低 | 系統寫入 |
 | FileObject | 儲存鍵 | storageKey | storage_key | string；不可覆寫；阻擋路徑穿越 | 否 | server 產生 | 不回傳實體路徑 | 高 | 不可改 |
 | ApplicationAttachment | 附件要求代碼 | requirementKey | requirement_key | string；必須存在於該表單版本 | 否 | 上傳必填 | 依類別版本 | 低 | 移除只標 removedAt |
 | ApplicationAttachment | 現場拍攝 | capturedOnSite | captured_on_site | boolean；現場複審可選上傳存證，掛在同一送件附件項。不取代業者原照，也不能拿來通過送件 | 否 | 否 | 否 | 低 | 現場複審人員或管理員上傳 |
@@ -250,9 +244,9 @@
 | PaymentRecord | 方案名稱快照 | planName | plan_name | string；最多 80 字 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員與驗證類別／項目勾選；未核案件核定與發約帶入 | 是 | 選方案寫入 | 否 | 中 | 寫入後不改 |
 | PaymentRecord | 付款金額 | amount | amount | int；新台幣整數元 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
-| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款。案件表付款欄：QUOTED 顯示 —，其後為未付款／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；會計核帳寫 PAID 並分派承辦；申請仍須承辦確認合約（PREPARED） |
-| PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59；未付款可手動展延 | 是 | 核准時寫入 | 後台可展延 | 低 | 核准時寫入；未付款可由有核帳／報價權限者展延；退回單據不自動延長 |
-| PaymentRecord | 繳費單據 | receiptFileId | receipt_file_id | uuid；PDF、JPEG、PNG；大小依附件上限。只有該業者與有 payments.quote／reconcile／manage 任一者可下載 | 是 | 業者上傳 | 否 | 中 | 退回重傳時換新檔，舊檔保留 |
+| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款；退回單據＝RECEIPT_RETURNED 待補繳費證明。案件表付款欄：QUOTED 顯示 —，其後為未付款／待補繳費證明／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；會計核帳寫 PAID 並分派承辦；申請仍須承辦確認合約（PREPARED） |
+| PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59；未付款或待補繳費證明可手動展延，且必須晚於目前截止日 | 是 | 核准時寫入 | 後台可展延 | 低 | 核准時寫入；未付款或待補繳費證明可由有核帳／報價權限者展延；退回單據時取原期限與退回日起 7 天較晚者 |
+| PaymentRecord | 繳費單據 | receiptFileId | receipt_file_id | uuid；PDF、JPEG、PNG；大小依附件上限。只有該業者與有 payments.quote／reconcile／manage 任一者可下載 | 是 | 業者上傳 | 否 | 中 | 退回重傳時保留原檔與付款時間，新上傳後換檔，舊檔保留 |
 | PaymentRecord | 未成立時間 | voidedAt | voided_at | timestamptz；不核准、逾期或管理員改未成立時寫入 | 是 | server 寫入 | 否 | 低 | 寫入後不改 |
 | PaymentRecord | 未成立原因 | voidReason | void_reason | string；最多 200 字，業者看得到 | 否 | 不核准／改未成立必填 | 否 | 低 | 寫入後不改 |
 | PaymentRecord | 方案選定時間 | quoteConfirmedAt | quote_confirmed_at | timestamptz；無 | 是 | 否 | 業者選方案時寫入 | 低 | 選方案時寫入 |
@@ -276,8 +270,7 @@
 
 - Organization / User：註冊、業者資料、會員管理
 - Application：申請編輯、案件詳情、管理端審查
-- Enrollment / Course / CoursePublicRegistration：課程、業者報名、公開分享報名、出席與學習紀錄
-- AuthorizedResource：授權資源上傳與業者下載
+- Enrollment / Course：課程、報名、出席與學習紀錄
 - Certification：驗證紀錄與核定後人工登錄
 - FileObject / ApplicationAttachment：申請附件
 - SiteContent / EditorialEntry：首頁、關於我們、最新消息、驗證介紹、常見問題。首頁圖庫是頁首與首頁文字之間的輪播。最新消息是一篇篇文章，圖片與 YouTube 在文章上。首頁消息與課程各顯示前五筆

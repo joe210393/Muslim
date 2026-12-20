@@ -389,6 +389,8 @@ model Application {
   fieldReviews               Json               @default("[]") @map("field_reviews")
   sourceSystem               String?            @map("source_system") @db.VarChar(64)
   sourceRecordKey            String?            @map("source_record_key") @db.VarChar(128)
+  /// 續約案連回前一案；一般新案為空。
+  priorApplicationId         String?            @map("prior_application_id") @db.Uuid
   submittedAt                DateTime?          @map("submitted_at") @db.Timestamptz(6)
   decidedAt                  DateTime?          @map("decided_at") @db.Timestamptz(6)
   createdAt                  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -406,10 +408,14 @@ model Application {
   certification       Certification?
   notificationJobs    NotificationJob[]
   contracts           ContractRecord[]
+  priorApplication    Application?        @relation("ApplicationRenewalPrior", fields: [priorApplicationId], references: [id], onDelete: Restrict)
+  renewalApplications Application[]       @relation("ApplicationRenewalPrior")
+  resultingRenewalCase RenewalCase?       @relation("RenewalCaseResultingApplication")
 
   @@unique([sourceSystem, sourceRecordKey])
   @@index([status])
   @@index([organizationId])
+  @@index([priorApplicationId])
   @@index([assignedToId])
   @@index([siteReviewerId])
   @@index([siteReviewScheduledAt])
@@ -931,6 +937,7 @@ model Certification {
 
   application  Application @relation(fields: [applicationId], references: [id], onDelete: Restrict)
   registeredBy User        @relation(fields: [registeredById], references: [id], onDelete: Restrict)
+  renewalCase  RenewalCase?
 
   @@map("certifications")
 }
@@ -1231,11 +1238,12 @@ model SavedReport {
   @@map("saved_reports")
 }
 
-/** QUOTED 未核案件 → PENDING 未付款（已產生匯款單）→ PAID_PENDING 未核付款 → PAID 已核帳；VOID 未成立（不核准或逾期）。 */
+/** QUOTED 未核案件 → PENDING 未付款（已產生匯款單）→ PAID_PENDING 未核付款 → PAID 已核帳；RECEIPT_RETURNED 待補繳費證明；VOID 未成立（不核准或逾期）。 */
 enum PaymentStatus {
   QUOTED
   PENDING
   PAID_PENDING
+  RECEIPT_RETURNED
   PAID
   VOID
 
@@ -1363,7 +1371,7 @@ model PaymentRecord {
   accountingConfirmedAt DateTime? @map("accounting_confirmed_at") @db.Timestamptz(6)
   recordedById     String?       @map("recorded_by_id") @db.Uuid
   note             String        @default("") @db.VarChar(200)
-  /** 管理員核准方案時依設定天數寫入；超過仍未上傳單據即改 VOID。 */
+  /** 管理員核准方案時依設定天數寫入；未付款或待補繳費證明超過期限即改 VOID。退回單據時取原期限與退回日起 7 天較晚者。 */
   dueAt            DateTime?     @map("due_at") @db.Timestamptz(6)
   receiptFileId    String?       @unique @map("receipt_file_id") @db.Uuid
   voidedAt         DateTime?     @map("voided_at") @db.Timestamptz(6)
@@ -1431,16 +1439,23 @@ model RenewalCase {
   surveyAnswers         Json?                @map("survey_answers")
   surveySubmittedAt     DateTime?            @map("survey_submitted_at") @db.Timestamptz(6)
   resultingPaymentId    String?              @map("resulting_payment_id") @db.Uuid
+  /// 續約旅程開出的後續申請；開案後寫入。
+  resultingApplicationId String?             @unique @map("resulting_application_id") @db.Uuid
+  /// 後續申請已核定並發證的時間；有值表示這張舊證的續約已完成。
+  completedAt           DateTime?            @map("completed_at") @db.Timestamptz(6)
   version               Int                  @default(1)
   createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization   Organization           @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  certification  Certification?         @relation(fields: [certificationId], references: [id], onDelete: Restrict)
+  resultingApplication Application?     @relation("RenewalCaseResultingApplication", fields: [resultingApplicationId], references: [id], onDelete: Restrict)
   surveyResponse RenewalSurveyResponse?
 
   @@index([organizationId, intentStatus])
   @@index([organizationId, certificateValidUntil])
   @@index([nextRemindOn])
+  @@index([completedAt])
   @@map("renewal_cases")
 }
 

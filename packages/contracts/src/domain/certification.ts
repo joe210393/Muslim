@@ -77,3 +77,12 @@ export function certificationValidity(input: {
   if (today > input.validUntilDate) return { isCurrent: false, label: "已逾效期" };
   return { isCurrent: true, label: "效期內" };
 }
+
+/** 續約證書起算須在前案效期之後；通過時回傳 null。 */
+export function renewalCertificateStartIssue(issuedOnDate: string, previousEndsOn: string): string | null {
+  if (!DATE_ONLY.test(issuedOnDate) || !DATE_ONLY.test(previousEndsOn)) return null;
+  if (issuedOnDate <= previousEndsOn) {
+    return `續約證書核發日須在前案效期 ${previousEndsOn} 之後`;
+  }
+  return null;
+}

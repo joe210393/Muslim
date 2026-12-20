@@ -20,6 +20,7 @@ import {
   checkFieldReviews,
   reviewTargets,
   resolveApplicationCategoryCode,
+  resolveRenewalOutcome,
   resolveTransition,
   customerNotice,
   sha256Hex,
@@ -36,8 +37,6 @@ import {
   validateCategoryStaffForCode,
   validateDraft,
   validateSubmit,
-  consecutiveValidityFromEnd,
-  contractExpiryDateOnly,
   hasInitialReviewFeature,
   hasSiteReviewFeature,
   type ApplicationPatch,
@@ -185,7 +184,7 @@ const SEED_FORM_KEYS = new Set<string>([
 
 type Tx = Prisma.TransactionClient;
 
-const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, validUntilDate: true, templateKey: true } } } satisfies Prisma.ApplicationInclude;
+const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, validUntilDate: true, templateKey: true, renewalCase: { select: { intentStatus: true, surveyStatus: true, resultingPaymentId: true, resultingApplicationId: true, completedAt: true } } } }, priorApplication: { select: { id: true, applicationNo: true } }, renewalApplications: { select: { id: true, applicationNo: true, certification: { select: { id: true } } }, orderBy: { createdAt: "desc" }, take: 1 }, contracts: { where: { status: { in: ["SIGNED", "RENEWED", "NOT_RENEWED"] } }, select: { status: true }, orderBy: { updatedAt: "desc" }, take: 1 } } satisfies Prisma.ApplicationInclude;
 
 function contractIsSignedStatus(status: ContractStatus) {
   return status === ContractStatus.SIGNED || status === ContractStatus.RENEWED;
@@ -303,7 +302,7 @@ export async function persistContractApplicationLinks(organizationId?: string): 
       ...(organizationId ? { organizationId } : {}),
       applicationId: null,
       paymentId: { not: null },
-      status: { in: [ContractStatus.SIGNED, ContractStatus.RENEWED] },
+      status: { in: [ContractStatus.PREPARED, ContractStatus.ISSUED, ContractStatus.SIGNED, ContractStatus.RENEWED, ContractStatus.NOT_RENEWED] },
     },
     orderBy: { createdAt: "asc" },
     select: { id: true, organizationId: true, paymentId: true },
@@ -488,6 +487,28 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
     updatedAt: app.updatedAt.toISOString(),
     createdAt: app.createdAt.toISOString(),
     sourceSystem: app.sourceSystem ?? null,
+    priorApplicationId: app.priorApplication?.id ?? app.priorApplicationId ?? null,
+    priorApplicationNo: app.priorApplication?.applicationNo ?? null,
+    successorApplicationId: app.renewalApplications[0]?.id ?? null,
+    successorApplicationNo: app.renewalApplications[0]?.applicationNo ?? null,
+    renewalClosed: Boolean(
+      app.renewalApplications[0]
+      || app.certification?.renewalCase?.completedAt
+      || app.certification?.renewalCase?.resultingApplicationId
+      || app.certification?.renewalCase?.resultingPaymentId
+      || app.certification?.renewalCase?.surveyStatus === "SUBMITTED"
+      || app.certification?.renewalCase?.intentStatus === "DECLINED",
+    ),
+    renewalOutcome: resolveRenewalOutcome({
+      intentStatus: app.certification?.renewalCase?.intentStatus,
+      surveyStatus: app.certification?.renewalCase?.surveyStatus,
+      resultingPaymentId: app.certification?.renewalCase?.resultingPaymentId,
+      resultingApplicationId: app.certification?.renewalCase?.resultingApplicationId,
+      completedAt: app.certification?.renewalCase?.completedAt,
+      successorApplicationId: app.renewalApplications[0]?.id ?? null,
+      successorCertified: Boolean(app.renewalApplications[0]?.certification),
+      contractStatus: app.contracts[0]?.status ?? null,
+    }),
   };
 }
 
@@ -547,22 +568,16 @@ export async function listApplications(actor: Actor, query: { q?: string; status
   return { items: rows.map((row) => toListItem(row, actor)), meta: pageMeta(query.page, query.pageSize, total) };
 }
 
-async function consecutiveValidityHint(app: { sourceSystem: string | null; sourceRecordKey: string | null }) {
-  if (app.sourceSystem !== "renewal" || !app.sourceRecordKey) return null;
-  const contract = await prisma.contractRecord.findUnique({
-    where: { id: app.sourceRecordKey },
-    select: { signedAt: true },
-  });
-  if (!contract?.signedAt) return null;
-  const setting = await prisma.operationSetting.findUnique({
-    where: { id: "default" },
-    select: { certificateTermMonths: true },
-  });
-  const months = setting?.certificateTermMonths ?? 12;
-  const previousEndsOn = contractExpiryDateOnly(contract.signedAt.toISOString());
-  const next = consecutiveValidityFromEnd(previousEndsOn, months);
-  if (!next) return null;
-  return { previousEndsOn, ...next };
+async function consecutiveValidityHint(app: {
+  id: string;
+  organizationId: string;
+  priorApplicationId: string | null;
+  sourceSystem: string | null;
+  sourceRecordKey: string | null;
+}) {
+  const { resolveRenewalPriorLink } = await import("./renewal-link");
+  const link = await resolveRenewalPriorLink(app);
+  return link?.consecutiveValidity ?? null;
 }
 
 export async function getApplication(actor: Actor, id: string) {
@@ -589,10 +604,14 @@ export async function getApplication(actor: Actor, id: string) {
     }) ?? app;
   }
   const staff = actor.role !== UserRole.APPLICANT;
-  const consecutiveValidity = await consecutiveValidityHint(app);
+  const { resolveRenewalPriorLink } = await import("./renewal-link");
+  const renewalLink = await resolveRenewalPriorLink(app);
+  const consecutiveValidity = renewalLink?.consecutiveValidity ?? null;
   return {
     ...toListItem(app, actor),
     ...contentOf(app),
+    priorApplicationId: renewalLink?.priorApplicationId ?? app.priorApplicationId ?? null,
+    priorApplicationNo: renewalLink?.priorApplicationNo ?? app.priorApplication?.applicationNo ?? null,
     categoryFormVersionId: app.categoryFormVersionId,
     formVersion: app.categoryFormVersion.version,
     configurationStatus: app.categoryFormVersion.configurationStatus,
@@ -692,6 +711,8 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
     );
   }
   const snap = paymentApplicantSnapshotSchema.safeParse(matchingPaid.applicantSnapshot);
+  const { priorApplicationIdForPayment } = await import("./renewal-link");
+  const priorApplicationId = await priorApplicationIdForPayment(matchingPaid.id, organization.id);
   const fromPayment = formDataFromVerificationChecks(
     category.code,
     snap.success ? snap.data.verificationChecks : {},
@@ -752,6 +773,7 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
         siteAddress: organization.address,
         declarationAccepted: false,
         formData: seeded,
+        priorApplicationId,
       },
       include: listInclude,
     });
@@ -766,6 +788,14 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
     });
     return createdApp;
   });
+  if (matchingPaid.id) {
+    const { linkRenewalResultingApplication } = await import("../platform/renewals");
+    await linkRenewalResultingApplication({
+      paymentId: matchingPaid.id,
+      applicationId: created.id,
+      priorApplicationId,
+    });
+  }
   await ensureOrganizationDocumentAttachments(created.id, organization.id, definition);
   return getApplication(actor, created.id);
 }
@@ -783,14 +813,16 @@ export async function openRenewalDraft(actor: Actor, contractId: string, categor
   await assertServiceUnlocked(actor, "續約已登記。新版申請要先完成方案付款與核帳才能建立");
   const { assertBasicTrainingGate } = await import("../training/basic");
   await assertBasicTrainingGate(actor);
-  const [category, organization, source] = await Promise.all([
+  const [category, organization, source, sourceContract] = await Promise.all([
     prisma.applicationCategory.findUnique({
       where: { id: categoryId },
       include: { versions: { orderBy: { version: "desc" }, take: 1 } },
     }),
     prisma.organization.findUnique({ where: { id: actor.organizationId } }),
     sourceApplicationId ? prisma.application.findUnique({ where: { id: sourceApplicationId } }) : Promise.resolve(null),
+    prisma.contractRecord.findUnique({ where: { id: contractId }, select: { applicationId: true } }),
   ]);
+  const priorApplicationId = source?.id ?? sourceContract?.applicationId ?? null;
   const version = category?.versions[0];
   if (!category || !category.isActive || !version) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到申請類別");
   if (!organization) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者資料");
@@ -823,8 +855,15 @@ export async function openRenewalDraft(actor: Actor, contractId: string, categor
           formData: formDataFromOrganization(definition, organization, copied),
           sourceSystem: "renewal",
           sourceRecordKey: contractId,
+          priorApplicationId,
         },
       });
+    });
+    const { linkRenewalResultingApplication } = await import("../platform/renewals");
+    await linkRenewalResultingApplication({
+      applicationId: created.id,
+      priorApplicationId,
+      contractId,
     });
     return { id: created.id, applicationNo: created.applicationNo };
   } catch (error) {
@@ -1407,17 +1446,18 @@ export async function reviewApplication(
         applicationId: id,
         organizationId: app.organizationId,
         paymentId: linked?.paymentId ?? null,
+        priorApplicationId: app.priorApplicationId,
+        sourceSystem: app.sourceSystem,
+        sourceRecordKey: app.sourceRecordKey,
       });
     }
     if (transition.toStatus === ApplicationStatus.APPROVED) {
       const { promotePreparedContractOnApproval } = await import("../platform/contracts");
       const linked = await tx.contractRecord.findFirst({
         where: {
-          OR: [
-            { applicationId: id },
-            { organizationId: app.organizationId, status: ContractStatus.PREPARED },
-          ],
+          organizationId: app.organizationId,
           status: ContractStatus.PREPARED,
+          applicationId: id,
         },
         select: { paymentId: true },
         orderBy: { createdAt: "asc" },

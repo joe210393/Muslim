@@ -41,6 +41,8 @@ export type MockRenewalCase = {
   surveyAnswers: ReturnType<typeof emptyRenewalSurveyAnswers> | null;
   surveySubmittedAt: string | null;
   resultingPaymentId: string | null;
+  resultingApplicationId: string | null;
+  completedAt: string | null;
   version: number;
   updatedAt: string;
 };
@@ -119,6 +121,8 @@ function present(platform: PlatformState, data: DemoDataset, row: MockRenewalCas
     surveyAnswers: row.surveyAnswers,
     surveySubmittedAt: row.surveySubmittedAt,
     resultingPaymentId: row.resultingPaymentId,
+    resultingApplicationId: row.resultingApplicationId ?? null,
+    completedAt: row.completedAt ?? null,
     version: row.version,
     updatedAt: row.updatedAt,
   };
@@ -137,6 +141,19 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
   for (const cert of certs) {
     const remaining = daysUntilDateOnly(cert.validUntilDate);
     const existing = cases.find((item) => item.certificationId === cert.id);
+    const successor = data.applications.find((item) => item.priorApplicationId === cert.applicationId);
+    if (successor) {
+      if (existing) {
+        existing.resultingApplicationId = successor.id;
+        const successorCert = data.certifications.find((item) => item.applicationId === successor.id);
+        if (successorCert && !existing.completedAt) existing.completedAt = new Date().toISOString();
+        const priorContract = existing.contractId
+          ? platform.contracts.find((item) => item.id === existing.contractId)
+          : platform.contracts.find((item) => item.applicationId === cert.applicationId);
+        if (successorCert && priorContract?.status === "SIGNED") priorContract.status = "RENEWED";
+      }
+      continue;
+    }
     if (!existing && (remaining > windowDays || remaining < 0)) continue;
     const app = data.applications.find((item) => item.id === cert.applicationId);
     const contract = platform.contracts.find((item) => item.applicationId === cert.applicationId && (item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED"))
@@ -163,6 +180,8 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
         surveyAnswers: null,
         surveySubmittedAt: null,
         resultingPaymentId: null,
+        resultingApplicationId: null,
+        completedAt: null,
         version: 1,
         updatedAt: new Date().toISOString(),
       });

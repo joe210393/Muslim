@@ -561,6 +561,12 @@ export async function courseEnrollments(actor: SessionActor, courseId: string, p
   return { items: await Promise.all(rows.map((row) => mapEnrollment(row.id))), meta: pageMeta(page, pageSize, total) };
 }
 
+export async function courseEnrollmentsAll(actor: SessionActor, courseId: string) {
+  if (actor.role === UserRole.APPLICANT) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有名單權限");
+  const rows = await prisma.enrollment.findMany({ where: { courseId }, orderBy: { enrolledAt: "asc" } });
+  return Promise.all(rows.map((row) => mapEnrollment(row.id)));
+}
+
 export async function uploadCourseMaterial(actor: SessionActor, storage: StorageAdapter, id: string, file: { originalname: string; mimetype: string; size: number; buffer: Buffer }) {
   if (actor.role === UserRole.APPLICANT) throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有課程管理權限");
   const current = await prisma.course.findUnique({ where: { id } });

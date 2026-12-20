@@ -753,7 +753,7 @@ async function main() {
       row.step = "awaiting_quote";
       return "wait";
     }
-    if (payment.status === "PENDING") {
+    if (payment.status === "PENDING" || payment.status === "RECEIPT_RETURNED") {
       row.step = "upload_receipt";
       const uploaded = await payments.uploadPaymentReceipt(applicant, storage, payment.id, {
         originalname: `receipt-${row.no}.pdf`,

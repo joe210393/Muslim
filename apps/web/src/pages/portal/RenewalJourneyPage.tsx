@@ -9,6 +9,7 @@ import {
   RENEWAL_SURVEY_TRAVEL,
   daysUntilDateOnly,
   emptyRenewalSurveyAnswers,
+  renewalCaseListedOnReminder,
   renewalIntentStatusLabels,
   type RenewalCaseItem,
   type RenewalSurveyAnswers,
@@ -374,22 +375,26 @@ export function RenewalJourneyPage() {
   const caseId = params.get("case");
   const step = params.get("step");
   const query = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
+  const reminderRows = useMemo(
+    () => (query.data ?? []).filter((item) => renewalCaseListedOnReminder(item)),
+    [query.data],
+  );
   const certs = useQuery({ queryKey: ["certifications"], queryFn: () => services.certifications() });
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const [active, setActive] = useState<RenewalCaseItem | null>(null);
 
   useEffect(() => {
-    if (!query.data?.length) {
+    if (!reminderRows.length) {
       setActive(null);
       return;
     }
     if (caseId) {
-      setActive(query.data.find((item) => item.id === caseId) ?? query.data[0] ?? null);
-    } else if (!active) {
-      setActive(query.data[0] ?? null);
+      setActive(reminderRows.find((item) => item.id === caseId) ?? reminderRows[0] ?? null);
+    } else if (!active || !reminderRows.some((item) => item.id === active.id)) {
+      setActive(reminderRows[0] ?? null);
     }
-  }, [query.data, caseId]);
+  }, [reminderRows, caseId, active]);
 
   const showSurvey = useMemo(() => {
     if (!active) return false;
@@ -413,7 +418,7 @@ export function RenewalJourneyPage() {
         lede="選擇是否續約；要續約需先填成效追蹤問卷，再進入選方案（帶入上期、鎖定續約身分）。合約到期日與證書效期相同，可在核發證書時調整。"
       />
       {query.isLoading ? <p>載入中…</p> : null}
-      {!query.isLoading && (query.data?.length ?? 0) === 0 ? (
+      {!query.isLoading && reminderRows.length === 0 ? (
         <div className="space-y-4">
           <Empty
             title="目前沒有進入續約提醒窗的證書"
@@ -441,9 +446,9 @@ export function RenewalJourneyPage() {
         </div>
       ) : null}
 
-      {(query.data?.length ?? 0) > 1 ? (
+      {reminderRows.length > 1 ? (
         <div className="flex flex-wrap gap-2">
-          {query.data!.map((item) => (
+          {reminderRows.map((item) => (
             <button
               key={item.id}
               type="button"

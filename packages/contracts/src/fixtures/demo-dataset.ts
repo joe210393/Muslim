@@ -113,6 +113,7 @@ export type DemoApplication = {
   fieldReviews?: Array<{ key: string; needsSupplement: boolean; publicComment: string; internalNote: string }>;
   sourceSystem: string | null;
   sourceRecordKey: string | null;
+  priorApplicationId: string | null;
   submittedAt: string | null;
   decidedAt: string | null;
   createdAt: string;
@@ -707,6 +708,7 @@ export function buildDemoDataset(): DemoDataset {
       formData,
       sourceSystem: DEMO_SOURCE_SYSTEM,
       sourceRecordKey: `demo-app-${String(index).padStart(2, "0")}`,
+      priorApplicationId: null,
       submittedAt: status === ApplicationStatus.DRAFT ? null : isoDaysBefore(12),
       decidedAt:
         status === ApplicationStatus.APPROVED || status === ApplicationStatus.REJECTED ? isoDaysBefore(2) : null,
@@ -1223,6 +1225,7 @@ export function buildDemoDataset(): DemoDataset {
       formData,
       sourceSystem: DEMO_SOURCE_SYSTEM,
       sourceRecordKey: `demo-cert-ready-${String(n).padStart(2, "0")}`,
+      priorApplicationId: null,
       submittedAt: isoDaysBefore(20),
       decidedAt: isoDaysBefore(1),
       createdAt: isoDaysBefore(25),

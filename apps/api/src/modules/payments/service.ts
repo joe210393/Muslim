@@ -11,9 +11,12 @@ import {
   issueTrainingPaymentSchema,
   normalizeCategoryStaffMap,
   paymentActionSchema,
+  isLaterPaymentDueOn,
+  paymentAwaitsReceipt,
   paymentDueAt,
   paymentDueAtOnDate,
   paymentExtendDueSchema,
+  receiptReturnDueAt,
   paymentRecordWriteSchema,
   paymentReviewSchema,
   taipeiDateString,
@@ -276,19 +279,20 @@ async function assignOfficerToPayment(
   return officer;
 }
 
-const OPEN_STATUSES: PaymentStatusValue[] = ["QUOTED", "PENDING", "PAID_PENDING", "PAID"];
+const OPEN_STATUSES: PaymentStatusValue[] = ["QUOTED", "PENDING", "RECEIPT_RETURNED", "PAID_PENDING", "PAID"];
 const OVERDUE_REASON = "逾期未上傳繳費單據";
+const AWAITING_RECEIPT_STATUSES: PaymentStatusValue[] = ["PENDING", "RECEIPT_RETURNED"];
 
-/** 未付款且過了繳費期限的單改為未成立。讀取付款清單與上傳前都會先跑，避免依賴排程才鎖住上傳。 */
+/** 未付款或待補繳費證明且過了繳費期限的單改為未成立。讀取付款清單與上傳前都會先跑，避免依賴排程才鎖住上傳。 */
 export async function expireOverduePayments(now = new Date()) {
   const rows = await prisma.paymentRecord.findMany({
-    where: { status: "PENDING", dueAt: { lt: now } },
-    select: { id: true, planName: true, amount: true, dueAt: true },
+    where: { status: { in: AWAITING_RECEIPT_STATUSES }, dueAt: { lt: now } },
+    select: { id: true, planName: true, amount: true, dueAt: true, status: true },
   });
   for (const row of rows) {
     await prisma.$transaction(async (tx) => {
       const changed = await tx.paymentRecord.updateMany({
-        where: { id: row.id, status: "PENDING", dueAt: { lt: now } },
+        where: { id: row.id, status: row.status, dueAt: { lt: now } },
         data: { status: "VOID", voidedAt: now, voidReason: OVERDUE_REASON },
       });
       if (changed.count !== 1) return;
@@ -399,7 +403,7 @@ export async function paymentDesk(actor: SessionActor): Promise<PaymentDesk> {
     // 案件總覽／側欄要用完整 PAID／VOID 對方案；本月統計仍用 month（dealCount／paidAmount）。
     payments: paid.map(withLinks),
     awaitingQuote: verificationPayments.filter((row) => row.status === "QUOTED").map(withLinks),
-    awaitingPayment: verificationPayments.filter((row) => row.status === "PENDING").map(withLinks),
+    awaitingPayment: verificationPayments.filter((row) => paymentAwaitsReceipt(row.status)).map(withLinks),
     awaitingReconciliation: verificationPayments.filter((row) => row.status === "PAID_PENDING").map(withLinks),
     recentVoid: verificationPayments.filter((row) => row.status === "VOID").map(withLinks),
     plans: verificationPlans.map(planItem),
@@ -954,7 +958,7 @@ export async function uploadPaymentReceipt(
   const row = await prisma.paymentRecord.findFirst({ where: { id: paymentId, organizationId: actor.organizationId } });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到匯款單");
   if (row.status === "VOID") throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "此繳費已未成立，上傳已鎖定；請重新選擇方案申請");
-  if (row.status !== "PENDING") throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, row.status === "QUOTED" ? "管理員尚未核准方案，還沒有匯款單" : "這筆已上傳單據或已核帳");
+  if (!paymentAwaitsReceipt(row.status)) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, row.status === "QUOTED" ? "管理員尚未核准方案，還沒有匯款單" : "這筆已上傳單據或已核帳");
   const setting = await prisma.operationSetting.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
   if (file.size > setting.attachmentMaxBytes) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `單據檔案不可超過 ${Math.round(setting.attachmentMaxBytes / (1024 * 1024))} MB`);
@@ -979,7 +983,7 @@ export async function uploadPaymentReceipt(
         },
       });
       const changed = await tx.paymentRecord.updateMany({
-        where: { id: row.id, status: "PENDING", OR: [{ dueAt: null }, { dueAt: { gte: new Date() } }] },
+        where: { id: row.id, status: { in: AWAITING_RECEIPT_STATUSES }, OR: [{ dueAt: null }, { dueAt: { gte: new Date() } }] },
         data: { status: "PAID_PENDING", receiptFileId: fileId, paidAt: new Date(), paymentMethod: "TRANSFER" },
       });
       if (changed.count !== 1) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "匯款單狀態已變更，請重新整理");
@@ -1026,7 +1030,7 @@ export async function reviewPayment(actor: SessionActor, input: unknown) {
     APPROVE_QUOTE: ["QUOTED"],
     REJECT_QUOTE: ["QUOTED"],
     RETURN_RECEIPT: ["PAID_PENDING"],
-    VOID: ["PENDING", "PAID_PENDING"],
+    VOID: ["PENDING", "RECEIPT_RETURNED", "PAID_PENDING"],
   };
   if (!allowed[parsed.decision].includes(parsed.expectedStatus)) {
     throw new ApiError(400, ErrorCodes.INVALID_TRANSITION, "這個狀態不能做這個處理");
@@ -1062,7 +1066,11 @@ export async function reviewPayment(actor: SessionActor, input: unknown) {
       case "VOID":
         return { status: "VOID" as const, voidedAt: now, voidReason: parsed.note };
       case "RETURN_RECEIPT":
-        return { status: "PENDING" as const, receiptFileId: null, paidAt: null, paymentMethod: "", note: `單據退回：${parsed.note}`.slice(0, 200) };
+        return {
+          status: "RECEIPT_RETURNED" as const,
+          dueAt: receiptReturnDueAt(row.dueAt, now),
+          note: `單據退回：${parsed.note}`.slice(0, 200),
+        };
     }
   })();
   const saved = await prisma.$transaction(async (tx) => {
@@ -1092,7 +1100,7 @@ export async function reviewPayment(actor: SessionActor, input: unknown) {
   return paymentItem(saved);
 }
 
-/** 未付款匯款單手動展延繳費期限；不可早於今天（台北）。 */
+/** 未付款或待補繳費證明的匯款單手動展延繳費期限；必須晚於目前截止日，且不可早於今天（台北）。 */
 export async function extendPaymentDue(actor: SessionActor, input: unknown) {
   await assertAnyFeature(actor, ["payments.reconcile", "payments.quote", "payments.manage"]);
   const parsed = paymentExtendDueSchema.parse(input);
@@ -1103,15 +1111,18 @@ export async function extendPaymentDue(actor: SessionActor, input: unknown) {
   const row = await prisma.paymentRecord.findUnique({ where: { id: parsed.paymentId } });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到付款紀錄");
   if (row.kind === PlanKind.TRAINING) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "教育訓練繳費請到教育訓練核帳");
-  if (row.status !== "PENDING" || parsed.expectedStatus !== "PENDING") {
-    throw new ApiError(400, ErrorCodes.INVALID_TRANSITION, "只有未付款的匯款單可以展延期限");
+  if (!paymentAwaitsReceipt(row.status) || parsed.expectedStatus !== row.status) {
+    throw new ApiError(400, ErrorCodes.INVALID_TRANSITION, "只有未付款或待補繳費證明的匯款單可以展延期限");
+  }
+  if (!isLaterPaymentDueOn(parsed.dueOn, row.dueAt, today)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "展延日必須晚於目前繳費期限");
   }
   const nextDue = paymentDueAtOnDate(parsed.dueOn);
   const note = parsed.note.trim();
   const saved = await prisma.$transaction(async (tx) => {
     const previousDue = row.dueAt?.toISOString() ?? null;
     const changed = await tx.paymentRecord.updateMany({
-      where: { id: row.id, status: "PENDING" },
+      where: { id: row.id, status: row.status },
       data: {
         dueAt: nextDue,
         ...(note ? { note: `期限展延至 ${parsed.dueOn}：${note}`.slice(0, 200) } : {}),
@@ -1259,7 +1270,7 @@ export async function myPayments(actor: SessionActor) {
       amount: 0,
       description: redactCatalogPriceText(plan.description),
     }));
-  const activeOrder = items.find((item) => item.status === "PENDING" || item.status === "PAID_PENDING" || item.status === "QUOTED") ?? null;
+  const activeOrder = items.find((item) => paymentAwaitsReceipt(item.status) || item.status === "PAID_PENDING" || item.status === "QUOTED") ?? null;
   return {
     payments: items,
     plans: visiblePlans,
@@ -1281,7 +1292,7 @@ export async function issueTrainingPayment(actor: SessionActor, body: unknown) {
       where: {
         organizationId: parsed.organizationId,
         planId: parsed.planId,
-        status: { in: ["QUOTED", "PENDING", "PAID_PENDING"] },
+        status: { in: ["QUOTED", "PENDING", "RECEIPT_RETURNED", "PAID_PENDING"] },
       },
     }),
   ]);
@@ -1349,7 +1360,7 @@ export async function trainingPaymentDesk(actor: SessionActor) {
   ]);
   return {
     plans: plans.map(planItem),
-    awaitingPayment: payments.filter((row) => row.status === "PENDING").map((row) => paymentItem(row)),
+    awaitingPayment: payments.filter((row) => paymentAwaitsReceipt(row.status)).map((row) => paymentItem(row)),
     awaitingReconciliation: payments.filter((row) => row.status === "PAID_PENDING").map((row) => paymentItem(row)),
     paid: payments.filter((row) => row.status === "PAID").slice(0, 50).map((row) => paymentItem(row)),
     recentVoid: payments.filter((row) => row.status === "VOID").slice(0, 30).map((row) => paymentItem(row)),
@@ -1411,7 +1422,7 @@ export async function applyEcpayNotification(env: Env, body: unknown) {
   if (params.MerchantID !== settings.merchantId) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "商店代號不符");
   const row = await prisma.paymentRecord.findUnique({ where: { merchantTradeNo: params.MerchantTradeNo ?? "" } });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到訂單");
-  if (params.SimulatePaid === "1" || params.RtnCode !== "1" || row.status !== "PENDING") return;
+  if (params.SimulatePaid === "1" || params.RtnCode !== "1" || !paymentAwaitsReceipt(row.status)) return;
   if (Number(params.TradeAmt) !== row.amount) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "付款金額與方案不符");
   await prisma.paymentRecord.update({
     where: { id: row.id },

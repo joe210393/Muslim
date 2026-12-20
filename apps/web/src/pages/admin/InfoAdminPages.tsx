@@ -53,7 +53,7 @@ import { ContractBodyViewWithSeals, ContractPdfViewer, formatSignedDate } from "
 import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Modal, PasswordInput, SectionHeader, SectionNav, SelectInput, StatCard, TextArea, TextInput, confirmDelete, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
 import { ClientError, type ContractTemplateItem, type Services } from "../../services/types";
 import { formatTaipei } from "../../lib/format";
-import { paymentHasPreparedContract } from "../../lib/desk-counts";
+import { paymentHasOpenContract } from "../../lib/desk-counts";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 
 export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, extraMain, extraJumps = [] }: { item: ApplicationDetail; onChanged: () => Promise<void>; onFlash?: (message: string) => void; embedded?: boolean; extraMain?: ReactNode; extraJumps?: CaseJump[] }) {
@@ -1097,8 +1097,7 @@ export function IssueContractPage() {
     const contracts = adminContracts.data ?? [];
     return (paymentDesk.data?.payments ?? []).filter((item) => {
       if (item.status !== "PAID" || (item.kind ?? "VERIFICATION") !== "VERIFICATION") return false;
-      if (paymentHasPreparedContract(item.id, contracts, item)) return false;
-      return !contracts.some((row) => row.paymentId === item.id && row.status !== "VOID");
+      return !paymentHasOpenContract(item.id, contracts, item);
     });
   }, [paymentDesk.data?.payments, adminContracts.data]);
   // 確認合約：只認已核帳（PAID）且尚未有有效合約的付款。
@@ -1258,6 +1257,7 @@ export function IssueContractPage() {
     setBodySnapshot(autoRenderedBody);
   }, [autoRenderedBody, bodyDirty]);
   const loading = paymentDesk.isLoading || adminContracts.isLoading;
+  const loadError = paymentDesk.error ?? adminContracts.error;
   const prepareAlreadyDone = fromPayment
     && paymentDesk.isFetched
     && adminContracts.isFetched
@@ -1274,14 +1274,17 @@ export function IssueContractPage() {
           description="下列為會計已核帳、尚未確認合約內容的廠商。點進去後會依選方案資料帶入類別、方案與相關欄位。"
         />
         {loading ? <p>載入中…</p> : null}
-        {!loading && pendingPreparePayments.length === 0 ? (
+        {!loading && loadError ? (
+          <ErrorText message={loadError instanceof ClientError ? loadError.message : "無法載入待確認合約，請重新整理。"} />
+        ) : null}
+        {!loading && !loadError && pendingPreparePayments.length === 0 ? (
           <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
             <p className="font-medium text-[var(--ink)]">目前沒有待確認合約的業者</p>
             <p className="leading-6 text-[var(--muted)]">請先完成會計核帳；核帳後會出現在此，供承辦確認合約內容。</p>
             <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/payments/reconciliation">去報價與核帳</Link>
           </div>
         ) : null}
-        {!loading && pendingPreparePayments.length > 0 ? (
+        {!loading && !loadError && pendingPreparePayments.length > 0 ? (
           <Card>
             <DataTable columns={["業者", "方案／類別", "金額", "核帳時間", "承辦", "操作"]}>
               {pendingPreparePayments.map((row) => (
@@ -1314,7 +1317,10 @@ export function IssueContractPage() {
         </div>
       ) : null}
       {loading ? <p>載入中…</p> : null}
-      {!loading && pendingPayment && selectedOrg ? (
+      {!loading && loadError ? (
+        <ErrorText message={loadError instanceof ClientError ? loadError.message : "無法載入待確認合約，請重新整理。"} />
+      ) : null}
+      {!loading && !loadError && pendingPayment && selectedOrg ? (
       <>
       <Card>
         <SectionHeader

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { categoryDefinitionSchema } from "../domain/category-definition";
+import { renewalOutcomeSchema } from "../domain/renewal-journey";
 import { fieldReviewsSchema } from "../domain/field-reviews";
 import {
   applicationActionSchema,
@@ -59,6 +60,16 @@ export const applicationListItemSchema = z.object({
   createdAt: z.string().datetime(),
   /** 匯入／續約來源；列表需帶出以便 desk 排除續約 DRAFT 佔名額。 */
   sourceSystem: z.string().nullable(),
+  /** 續約前案件；一般新案為 null。 */
+  priorApplicationId: z.string().uuid().nullable(),
+  priorApplicationNo: z.string().nullable(),
+  /** 這張舊案已開出的續約案件；尚未開案為 null。 */
+  successorApplicationId: z.string().uuid().nullable(),
+  successorApplicationNo: z.string().nullable(),
+  /** 已填問卷、已開後續案或續約完成後，舊案不再列入續約提醒。 */
+  renewalClosed: z.boolean(),
+  /** 舊案續約結果；完成後驗證歷程在待續約後顯示已完成續約或未完成續約。 */
+  renewalOutcome: renewalOutcomeSchema,
 });
 
 export const attachmentSchema = z.object({
@@ -151,8 +162,8 @@ export const applicationDetailSchema = applicationListItemSchema.merge(applicati
   sourceRecordKey: z.string().nullable(),
   decidedAt: z.string().datetime().nullable(),
   /**
-   * 續約案建議效期（舊約到期隔日接一年）。非續約或找不到舊約為 null。
-   * 僅建議預填；管理員仍可改。
+   * 續約案建議效期（前案到期隔日接一年）。非續約或找不到前案為 null。
+   * 核發日須在前案效期之後；到期日仍可依月數調整。
    */
   consecutiveValidity: z
     .object({
