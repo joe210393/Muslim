@@ -718,6 +718,15 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
     snap.success ? snap.data.verificationChecks : {},
     { meals: snap.success ? snap.data.meals : undefined },
   );
+  const productNames: Record<string, string> = {};
+  if (category.code === "CAT_02" && snap.success) {
+    (snap.data.productItems ?? []).slice(0, 7).forEach((item, index) => {
+      const zh = `productNameZh${index + 1}`;
+      const en = `productNameEn${index + 1}`;
+      if (allowed.has(zh)) productNames[zh] = item.zh;
+      if (allowed.has(en)) productNames[en] = item.en;
+    });
+  }
   const lockedApplyType = applyTypeForWizardCard(category.wizardCardId)
     ?? applyTypeForWizardCard(snap.success ? snap.data.wizardCardId : null);
   const productKind = productApplyTypeFromPlanName(matchingPaid.planName ?? matchingPaid.plan?.name);
@@ -731,6 +740,7 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
       ...Object.fromEntries(
         Object.entries(fromPayment).filter(([key]) => SEED_FORM_KEYS.has(key) || allowed.has(key)),
       ),
+      ...productNames,
       ...(lockedApplyType && allowed.has("applyType") ? { applyType: lockedApplyType } : {}),
       ...(productKind && allowed.has("applyType") && !lockedApplyType ? { applyType: productKind } : {}),
     },

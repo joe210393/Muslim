@@ -1552,6 +1552,8 @@ export function ApplicationDetailPage() {
   const application = useQuery({ queryKey: ["application", applicationId], queryFn: () => services.application(applicationId) });
   const events = useQuery({ queryKey: ["events", applicationId], queryFn: () => services.events(applicationId) });
   const justSubmitted = searchParams.get("submitted") === "1";
+  const latestSubmission = events.data?.filter((event) => event.action === "SUBMIT" || event.action === "RESUBMIT")
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   useEffect(() => {
     if (!application.data) return;
     if (window.location.hash !== "#site-review-record") return;
@@ -1572,7 +1574,7 @@ export function ApplicationDetailPage() {
           <p className="font-medium">您的申請已成功送出</p>
           <p className="text-sm">案件編號：{item.applicationNo}</p>
           <p className="text-sm">目前進度：{applicationStatusLabels[item.status].label}</p>
-          <p className="text-sm">送件時間：{formatTaipei(item.submittedAt ?? item.updatedAt)}</p>
+          <p className="text-sm">{latestSubmission?.action === "RESUBMIT" ? "補件送出時間" : "送件時間"}：{formatTaipei(latestSubmission?.createdAt ?? item.submittedAt ?? item.updatedAt)}</p>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>查看申請內容</Button>
             <Button variant="secondary" onClick={() => window.print()}>下載申請表</Button>

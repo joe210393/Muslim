@@ -491,9 +491,14 @@ export function refillContractBodyFields(bodyHtml: string, values: ContractFillV
     touched = true;
   }
   let out = container.innerHTML;
+  if (values.contractNo) {
+    out = out.replace(/(合約編號[：:]\s*)（確認後產生）/gu, (_, label: string) => label + escapeHtml(values.contractNo));
+  }
   if (values.issuedOn) {
     // 舊快照槽位已變純文字時：補「發出日期：」與立約頁民國年月日。
-    out = out.replace(/(發出日期[：:]\s*)(?:<[^>]+>\s*<\/[^>]+>|(?:&nbsp;|\s|　)*)/u, `$1${values.issuedOn}`);
+    // 僅補空欄，保留既有日期。重複執行時不可再插入一次。
+    out = out.replace(/(發出日期[：:])(?:&nbsp;|\s|　)*(?:<span\b[^>]*>(?:&nbsp;|\s|　)*<\/span>)?(?=<\/p>|<br\s*\/?>|$)/giu,
+      (_, label: string) => label + escapeHtml(values.issuedOn));
     const partiesDate = partiesDateLineFromIssuedOn(values.issuedOn);
     if (partiesDate) {
       if (/contract-parties-date/i.test(out)) {
