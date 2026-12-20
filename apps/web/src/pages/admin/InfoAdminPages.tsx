@@ -1688,7 +1688,7 @@ function PreparePaymentRow({ row }: { row: PaymentItem }) {
   );
 }
 
-export function ContractSealsPage() {
+function ContractSealUploadCard({ onMessage }: { onMessage?: (message: Notice) => void }) {
   const services = useServices();
   const client = useQueryClient();
   const seals = useQuery({ queryKey: ["contract-seals"], queryFn: () => services.contractSeals() });
@@ -1697,63 +1697,74 @@ export function ContractSealsPage() {
     if (!file) return;
     try {
       await services.uploadContractSeal(kind, file);
-      setMessage(kind === "company" ? "公司大章已儲存" : "負責人小章已儲存");
+      const next = kind === "company" ? "公司大章已儲存" : "負責人小章已儲存";
+      setMessage(next);
+      onMessage?.(next);
       await client.invalidateQueries({ queryKey: ["contract-seals"] });
     } catch (error) {
-      setMessage(failNotice(error instanceof ClientError ? error.message : "上傳失敗"));
+      const next = failNotice(error instanceof ClientError ? error.message : "上傳失敗");
+      setMessage(next);
+      onMessage?.(next);
     }
   };
   return (
+    <Card>
+      <p className="mb-4 text-sm text-[var(--muted)]">上傳甲方公司大章與負責人小章電子檔（JPEG／PNG）。蓋章位置請到「合約範本 → 內文排版」的立約方甲方欄拖曳調整，放開後會同步到預覽與下載 PDF。</p>
+      {seals.isLoading ? <p>載入中…</p> : null}
+      <div className="grid gap-6 md:grid-cols-2">
+        <div>
+          <h2 className="text-lg font-medium">公司大章</h2>
+          {seals.data?.companySealUrl ? (
+            <img src={seals.data.companySealUrl} alt="公司大章" className="mt-3 h-36 w-36 object-contain" />
+          ) : (
+            <p className="mt-3 text-sm text-[var(--muted)]">尚未上傳</p>
+          )}
+          <label className="btn mt-3 inline-flex cursor-pointer rounded-md px-3.5 py-2 text-sm font-medium">
+            上傳大章
+            <input
+              className="hidden"
+              type="file"
+              accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                void upload("company", file);
+              }}
+            />
+          </label>
+        </div>
+        <div>
+          <h2 className="text-lg font-medium">負責人小章</h2>
+          {seals.data?.personSealUrl ? (
+            <img src={seals.data.personSealUrl} alt="負責人小章" className="mt-3 h-28 w-28 object-contain" />
+          ) : (
+            <p className="mt-3 text-sm text-[var(--muted)]">尚未上傳</p>
+          )}
+          <label className="btn mt-3 inline-flex cursor-pointer rounded-md px-3.5 py-2 text-sm font-medium">
+            上傳小章
+            <input
+              className="hidden"
+              type="file"
+              accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                void upload("person", file);
+              }}
+            />
+          </label>
+        </div>
+      </div>
+      <NoticeText notice={message} />
+    </Card>
+  );
+}
+
+export function ContractSealsPage() {
+  return (
     <div className="space-y-4">
       <AdminPageHeader title="大小章" description="上傳甲方公司大章與負責人小章電子檔（JPEG／PNG）。蓋章位置請到「合約範本 → 內文排版」的立約方甲方欄拖曳調整，放開後會同步到預覽與下載 PDF。" />
-      <Card>
-        {seals.isLoading ? <p>載入中…</p> : null}
-        <div className="grid gap-6 md:grid-cols-2">
-          <div>
-            <h2 className="text-lg font-medium">公司大章</h2>
-            {seals.data?.companySealUrl ? (
-              <img src={seals.data.companySealUrl} alt="公司大章" className="mt-3 h-36 w-36 object-contain" />
-            ) : (
-              <p className="mt-3 text-sm text-[var(--muted)]">尚未上傳</p>
-            )}
-            <label className="btn mt-3 inline-flex cursor-pointer rounded-md px-3.5 py-2 text-sm font-medium">
-              上傳大章
-              <input
-                className="hidden"
-                type="file"
-                accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = "";
-                  void upload("company", file);
-                }}
-              />
-            </label>
-          </div>
-          <div>
-            <h2 className="text-lg font-medium">負責人小章</h2>
-            {seals.data?.personSealUrl ? (
-              <img src={seals.data.personSealUrl} alt="負責人小章" className="mt-3 h-28 w-28 object-contain" />
-            ) : (
-              <p className="mt-3 text-sm text-[var(--muted)]">尚未上傳</p>
-            )}
-            <label className="btn mt-3 inline-flex cursor-pointer rounded-md px-3.5 py-2 text-sm font-medium">
-              上傳小章
-              <input
-                className="hidden"
-                type="file"
-                accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = "";
-                  void upload("person", file);
-                }}
-              />
-            </label>
-          </div>
-        </div>
-        <NoticeText notice={message} />
-      </Card>
+      <ContractSealUploadCard />
     </div>
   );
 }
@@ -1764,6 +1775,7 @@ export function ContractTemplatesPage() {
   const templates = useQuery({ queryKey: ["contract-templates"], queryFn: () => services.contractTemplates() });
   const [editor, setEditor] = useState<ContractTemplateItem | null>(null);
   const [historyCode, setHistoryCode] = useState<string | null>(null);
+  const [sealsOpen, setSealsOpen] = useState(false);
   const [message, setMessage] = useState<Notice>(null);
   const rows = [...(templates.data ?? [])].sort((left, right) => left.title.localeCompare(right.title, "zh-Hant") || right.revision - left.revision);
   useEffect(() => {
@@ -1776,8 +1788,12 @@ export function ContractTemplatesPage() {
   };
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="合約範本" description="用視覺編輯器排版、畫表格，可填欄位用工具列插入。已發出的合約不會跟著改。" />
+      <AdminPageHeader
+        title="合約範本"
+        description="用視覺編輯器排版、畫表格，可填欄位用工具列插入。已發出的合約不會跟著改。大小章也可在各範本列上傳。"
+      />
       <NoticeText notice={message} />
+      {sealsOpen ? <ContractSealUploadCard onMessage={setMessage} /> : null}
       <div>
         <h2 className="text-lg font-medium">範本管理</h2>
         <p className="text-sm text-[var(--muted)]">固定三種合約。新增版本會沿用原本類型；已發出的合約保留當時內容。</p>
@@ -1800,6 +1816,7 @@ export function ContractTemplatesPage() {
                   <Button type="button" disabled={!active} onClick={() => active && setEditor(active)}>預覽範本</Button>
                   <Button type="button" disabled={!active} onClick={() => active && setEditor(active)}>新增版本</Button>
                   <Button type="button" disabled={versions.length === 0} onClick={() => setHistoryCode(historyCode === code ? null : code)}>歷史版本</Button>
+                  <Button type="button" onClick={() => setSealsOpen((open) => !open)}>{sealsOpen ? "收起大小章" : "大小章上傳"}</Button>
                 </div>
               </div>
               {historyCode === code ? (

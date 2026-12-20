@@ -1,7 +1,6 @@
 /**
  * 業者「驗證歷程」主頁（原進度總覽試用內容）。
- * 整頁結構／樣式對齊廠商示意：
- * Downloads/系統示意/案件表示意/穆斯林友善驗證歷程.html
+ * 手機／平板對齊膠囊示意；電腦版對齊寬版雙欄示意，並可收合。
  * 申請類別顯示具體方案文案（Halal廚房／Halal餐廳分開），不再合併成「餐廳／廚房」。
  */
 import {
@@ -470,7 +469,13 @@ function CaseOverviewCard({
       </div>
 
       <div className="co-card">
-        <div className="co-heading">重要資訊</div>
+        <div className="co-heading-row">
+          <div className="co-heading">案件資訊</div>
+          <button type="button" className="co-toggle co-toggle-inline" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            <span>{open ? "收合" : "展開"}</span>
+            <span>{open ? "▲" : "▼"}</span>
+          </button>
+        </div>
 
         <div className="co-row">
           <span className="co-label">案件日期</span>
@@ -541,6 +546,7 @@ function CaseOverviewCard({
         </div>
 
         <div className={`co-details${open ? "" : " is-collapsed"}`}>
+          <div className="co-pair">
           <div className="co-sub">
             <div className="co-sub-hdr">
               <span className="co-sub-title">單位資訊</span>
@@ -590,7 +596,9 @@ function CaseOverviewCard({
               <span className="co-value">{staff?.supervisorEmail || "—"}</span>
             </div>
           </div>
+          </div>
 
+          <div className="co-pair">
           <div className="co-sub">
             <div className="co-sub-hdr">
               <span className="co-sub-title">驗證費用</span>
@@ -606,6 +614,44 @@ function CaseOverviewCard({
             ) : null}
           </div>
 
+          <div className="co-sub">
+            <div className="co-sub-hdr">
+              <span className="co-sub-title">合約</span>
+            </div>
+            <div className="co-row">
+              <span className="co-label">簽約日期</span>
+              <span className="co-value">
+                {signed
+                  ? dashDate(contract!.signedAt)
+                  : pendingSeal
+                    ? "待承辦確認用印"
+                    : auditPassed
+                      ? (hasContract ? "待簽約" : "等候發約")
+                      : "申請通過後辦理"}
+              </span>
+            </div>
+            <div className="co-btns">
+              <MiniBtn to={contractHref} disabled={!auditPassed || signed || !hasContract}>
+                {pendingSeal ? "查看合約" : hasContract && !signed ? "立即簽約" : "編輯"}
+              </MiniBtn>
+              <MiniBtn
+                disabled={!signed || !contract || busyKey === `contract-preview-${contract?.id}`}
+                onClick={() => contract && onPreviewContract(contract.id, contract.contractNo)}
+              >
+                {busyKey === `contract-preview-${contract?.id}` ? "開啟中…" : "預覽"}
+              </MiniBtn>
+              <MiniBtn
+                primary
+                disabled={!signed || !contract || busyKey === `contract-dl-${contract?.id}`}
+                onClick={() => contract && onDownloadContract(contract.id, contract.contractNo)}
+              >
+                {busyKey === `contract-dl-${contract?.id}` ? "下載中…" : "下載"}
+              </MiniBtn>
+            </div>
+          </div>
+          </div>
+
+          <div className="co-pair">
           <div className="co-sub">
             <div className="co-sub-hdr">
               <span className="co-sub-title">申請表</span>
@@ -702,7 +748,9 @@ function CaseOverviewCard({
               </MiniBtn>
             </div>
           </div>
+          </div>
 
+          <div className="co-pair">
           <div className="co-sub">
             <div className="co-sub-hdr">
               <span className="co-sub-title">教育訓練</span>
@@ -749,42 +797,6 @@ function CaseOverviewCard({
 
           <div className="co-sub">
             <div className="co-sub-hdr">
-              <span className="co-sub-title">合約</span>
-            </div>
-            <div className="co-row">
-              <span className="co-label">簽約日期</span>
-              <span className="co-value">
-                {signed
-                  ? dashDate(contract!.signedAt)
-                  : pendingSeal
-                    ? "待承辦確認用印"
-                    : auditPassed
-                      ? (hasContract ? "待簽約" : "等候發約")
-                      : "申請通過後辦理"}
-              </span>
-            </div>
-            <div className="co-btns">
-              <MiniBtn to={contractHref} disabled={!auditPassed || signed || !hasContract}>
-                {pendingSeal ? "查看合約" : hasContract && !signed ? "立即簽約" : "編輯"}
-              </MiniBtn>
-              <MiniBtn
-                disabled={!signed || !contract || busyKey === `contract-preview-${contract?.id}`}
-                onClick={() => contract && onPreviewContract(contract.id, contract.contractNo)}
-              >
-                {busyKey === `contract-preview-${contract?.id}` ? "開啟中…" : "預覽"}
-              </MiniBtn>
-              <MiniBtn
-                primary
-                disabled={!signed || !contract || busyKey === `contract-dl-${contract?.id}`}
-                onClick={() => contract && onDownloadContract(contract.id, contract.contractNo)}
-              >
-                {busyKey === `contract-dl-${contract?.id}` ? "下載中…" : "下載"}
-              </MiniBtn>
-            </div>
-          </div>
-
-          <div className="co-sub">
-            <div className="co-sub-hdr">
               <span className="co-sub-title">證書資訊</span>
             </div>
             <div className="co-row">
@@ -813,6 +825,7 @@ function CaseOverviewCard({
                 {busyKey === `cert-dl-${application?.id}` ? "下載中…" : "下載"}
               </MiniBtn>
             </div>
+          </div>
           </div>
         </div>
 

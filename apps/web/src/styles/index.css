@@ -290,6 +290,9 @@ a {
   .app-workspace.has-aside {
     grid-template-columns: 230px minmax(0, 1fr);
   }
+  .app-workspace.has-aside.is-aside-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .app-aside {
@@ -298,6 +301,37 @@ a {
   border-radius: 16px;
   padding: 12px;
   align-self: start;
+}
+
+.app-aside-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.app-aside-collapse,
+.app-aside-expand {
+  flex-shrink: 0;
+}
+
+.app-main-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.app-aside-desktop {
+  display: flex;
+}
+
+@media (min-width: 860px) {
+  .app-aside-menu-toggle {
+    display: none;
+  }
 }
 
 @media (min-width: 860px) {
@@ -581,16 +615,25 @@ a {
   font-size: 13px;
   font-weight: 700;
   color: var(--pri);
-  margin-bottom: 8px;
+  margin-bottom: 0;
   text-decoration: none;
 }
 
 @media (max-width: 859px) {
+  .app-aside-menu-toggle {
+    display: flex;
+  }
   .app-aside-desktop {
     display: none;
   }
+  .app-aside-desktop.is-open {
+    display: flex;
+  }
   .app-back {
     display: inline-block;
+  }
+  .nav-item {
+    white-space: normal;
   }
 }
 
@@ -1040,4 +1083,84 @@ html.modal-open {
 .form-data-table tbody tr:last-child th,
 .form-data-table tbody tr:last-child td {
   border-bottom: 0;
+}
+
+/* 全站響應式：表格內容完整可讀，窄螢幕可橫向捲動 */
+html,
+body,
+#root {
+  max-width: 100%;
+}
+
+.app-area,
+.app-workspace,
+.app-area main {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-area img,
+.app-area video,
+.app-area canvas,
+.app-area iframe {
+  max-width: 100%;
+}
+
+.app-area input,
+.app-area select,
+.app-area textarea {
+  max-width: 100%;
+}
+
+.data-table-scroll,
+.app-area .overflow-x-auto {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+
+.app-area table.data-table,
+.app-area .data-table-scroll table,
+.app-area .overflow-x-auto table {
+  width: 100%;
+  min-width: 40rem;
+}
+
+.app-area .case-desk-table:not(.case-desk-table--admin) table {
+  min-width: 960px;
+}
+
+.app-area .case-desk-table--admin table {
+  min-width: 56rem;
+}
+
+.app-area table th,
+.app-area table td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.app-area table th {
+  white-space: normal;
+}
+
+.app-area .app-top-bar,
+.app-area .app-identity-inner {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 859px) {
+  .app-workspace {
+    padding: 12px 10px 24px;
+  }
+  .app-top-bar {
+    padding: 8px 10px;
+  }
+  .app-brand-name {
+    font-size: 16px;
+  }
+  .mod-grid {
+    grid-template-columns: 1fr;
+  }
 }

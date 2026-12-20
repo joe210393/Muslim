@@ -258,8 +258,8 @@ export const tableRowClass = "border-t border-[var(--line)]";
 
 export function DataTable({ columns, children }: { columns: ReactNode[]; children: ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
-      <table className="min-w-full text-left text-sm">
+    <div className="data-table-scroll rounded-lg border border-[var(--line)] bg-[var(--surface)]">
+      <table className="data-table w-full min-w-[40rem] text-left text-sm">
         <thead className="border-b border-[var(--line)] text-[var(--muted)]">
           <tr>{columns.map((column, index) => <th key={index} className="p-3 font-medium">{column}</th>)}</tr>
         </thead>

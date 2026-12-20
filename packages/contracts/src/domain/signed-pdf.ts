@@ -261,21 +261,24 @@ export function paintContract(
     y = Math.max(endA, endB, startY + blockHeight);
 
     if (painter.drawSeal && partyA.length) {
+      // 與範本疊加層同一套座標：甲方欄左上角為原點，X／Y 是欄寬／欄高百分比。
       const companySize = 168;
       const personSize = 118;
-      const stampAreaTop = y + 28;
-      const stampAreaHeight = Math.max(companySize, personSize) + 24;
-      const dateReserve = 72;
-      const maxStampBottom = CONTRACT_PAGE_HEIGHT - margin - dateReserve;
-      const stampTop = Math.min(stampAreaTop, Math.max(y + 12, maxStampBottom - stampAreaHeight));
-      const companyX = leftX + (colWidth - companySize) * (sealLayout.companySealX / 100);
-      const companyY = stampTop + Math.max(0, stampAreaHeight - companySize) * (sealLayout.companySealY / 100);
-      let personX = leftX + (colWidth - personSize) * (sealLayout.personSealX / 100);
-      const personY = stampTop + Math.max(0, stampAreaHeight - personSize) * (sealLayout.personSealY / 100);
-      if (personX < companyX + companySize + 12) personX = Math.min(leftX + colWidth - personSize, companyX + companySize + 12);
-      painter.drawSeal(companyX, Math.min(companyY, maxStampBottom - companySize), companySize, "company");
-      painter.drawSeal(personX, Math.min(personY, maxStampBottom - personSize), personSize, "person");
-      y = Math.max(y, stampTop + stampAreaHeight);
+      const hostTop = startY - lineSize;
+      const hostHeight = Math.max(endA - hostTop, lineSize);
+      const dateTop = CONTRACT_PAGE_HEIGHT - margin - 26;
+      const placeSeal = (xPct: number, yPct: number, size: number) => {
+        const rawX = leftX + (colWidth * xPct) / 100;
+        const rawY = hostTop + (hostHeight * yPct) / 100;
+        const x = Math.min(Math.max(0, rawX), CONTRACT_PAGE_WIDTH - size);
+        const yPos = Math.min(Math.max(0, rawY), Math.max(0, dateTop - size));
+        return { x, y: yPos };
+      };
+      const company = placeSeal(sealLayout.companySealX, sealLayout.companySealY, companySize);
+      const person = placeSeal(sealLayout.personSealX, sealLayout.personSealY, personSize);
+      painter.drawSeal(company.x, company.y, companySize, "company");
+      painter.drawSeal(person.x, person.y, personSize, "person");
+      y = Math.max(y, company.y + companySize, person.y + personSize);
     }
 
     const dateSize = 26;

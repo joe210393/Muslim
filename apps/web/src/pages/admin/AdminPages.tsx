@@ -101,6 +101,8 @@ export function AdminHome() {
         }
       : null,
     canDecide ? { label: "申請單管理", to: "/admin/application-forms" } : null,
+    canContract ? { label: "合約範本", to: "/admin/contracts/templates" } : null,
+    canContract ? { label: "大小章", to: "/admin/contracts/seals" } : null,
     canManagePay ? { label: "方案管理", to: "/admin/payments/plans" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   const learning = canTraining ? [

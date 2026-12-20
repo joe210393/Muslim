@@ -535,8 +535,8 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
           ) : null}
 
           {pageRows.length > 0 ? (
-            <div className={`case-desk-table rounded-lg border border-[var(--line)] bg-[var(--surface)] ${area === "admin" ? "case-desk-table--admin overflow-x-hidden" : "overflow-x-auto"}`}>
-              <table className={`w-full table-fixed text-left text-[15px] leading-6 ${area === "admin" ? "min-w-0 max-w-full" : "min-w-[960px]"}`}>
+            <div className={`case-desk-table data-table-scroll rounded-lg border border-[var(--line)] bg-[var(--surface)] ${area === "admin" ? "case-desk-table--admin" : ""}`}>
+              <table className={`data-table w-full text-left text-[15px] leading-6 ${area === "admin" ? "min-w-[56rem]" : "min-w-[960px]"}`}>
                 <thead className="border-b border-[var(--line)] text-[var(--muted)]">
                   <tr>
                     {columns.map((column) => (

@@ -163,12 +163,14 @@ const adminSections: NavSection[] = [
           "/admin/templates",
           "/admin/application-forms",
           "/admin/contracts/templates",
+          "/admin/contracts/seals",
           "/admin/certificates/templates",
           "/admin/payments/plans",
         ],
         children: [
           { href: "/admin/application-forms", label: "申請單管理", anyOf: ["applications.decide"] },
           { href: "/admin/contracts/templates", label: "合約範本", anyOf: ["contracts.issue"] },
+          { href: "/admin/contracts/seals", label: "大小章", anyOf: ["contracts.issue"] },
           { href: "/admin/certificates/templates", label: "證書範本", anyOf: ["applications.decide"] },
           { href: "/admin/payments/plans", label: "方案管理", anyOf: ["payments.manage"] },
         ],
@@ -479,6 +481,13 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
   const navSearch = location.search;
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => activeGroups(sections, navPath, navSearch));
   const [menuOpen, setMenuOpen] = useState(false);
+  const [asideCollapsed, setAsideCollapsed] = useState(() => {
+    try {
+      return sessionStorage.getItem("mf-aside-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const allowed = new Set(session.user?.featureKeys ?? []);
   const visible = (items: NavItem[]) => filterNav(items, allowed);
   useEffect(() => {
@@ -601,20 +610,34 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
         </div>
       </header>
       <DemoSwitchBar />
-      <div className={`app-workspace ${showAside ? "has-aside" : ""}`}>
-        {showAside ? (
+      <div className={`app-workspace ${showAside ? "has-aside" : ""}${showAside && asideCollapsed ? " is-aside-collapsed" : ""}`}>
+        {showAside && !asideCollapsed ? (
           <aside className="app-aside no-print">
-            <button
-              className="btn mb-2 flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-sm md:hidden"
-              type="button"
-              aria-expanded={menuOpen}
-              aria-controls="area-menu"
-              onClick={() => setMenuOpen((open) => !open)}
-            >
-              <span>選單：{currentNavLabel(navGroups, navPath, navSearch) ?? "工作總覽"}</span>
-              <span aria-hidden="true">{menuOpen ? "▴" : "▾"}</span>
-            </button>
-            <nav id="area-menu" className={`${menuOpen ? "flex" : "hidden"} app-aside-desktop flex-col gap-1 md:flex`} aria-label={area === "portal" ? "業者專區選單" : "內部後臺選單"}>
+            <div className="app-aside-toolbar">
+              <button
+                className="btn flex min-w-0 flex-1 items-center justify-between rounded-[10px] px-3 py-2 text-left text-sm app-aside-menu-toggle"
+                type="button"
+                aria-expanded={menuOpen}
+                aria-controls="area-menu"
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                <span className="truncate">選單：{currentNavLabel(navGroups, navPath, navSearch) ?? "工作總覽"}</span>
+                <span aria-hidden="true">{menuOpen ? "▴" : "▾"}</span>
+              </button>
+              <button
+                className="btn app-aside-collapse rounded-[10px] px-3 py-2 text-sm"
+                type="button"
+                aria-expanded="true"
+                onClick={() => {
+                  setAsideCollapsed(true);
+                  setMenuOpen(false);
+                  try { sessionStorage.setItem("mf-aside-collapsed", "1"); } catch { /* ignore */ }
+                }}
+              >
+                收起總覽
+              </button>
+            </div>
+            <nav id="area-menu" className={`app-aside-desktop flex-col gap-1${menuOpen ? " is-open" : ""}`} aria-label={area === "portal" ? "業者專區選單" : "內部後臺選單"}>
               {navGroups.map((section, index) => (
                 <div key={section.title ?? index} className="flex flex-col gap-0.5">
                   {section.title ? <p className="app-nav-group">{section.title}</p> : null}
@@ -635,7 +658,24 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
           </aside>
         ) : null}
         <main className="min-w-0">
-          {showAside ? <Link className="app-back" to={homeHref}>‹ 工作總覽</Link> : null}
+          {showAside ? (
+            <div className="app-main-toolbar no-print">
+              {asideCollapsed ? (
+                <button
+                  className="btn app-aside-expand rounded-[10px] px-3 py-2 text-sm"
+                  type="button"
+                  aria-expanded="false"
+                  onClick={() => {
+                    setAsideCollapsed(false);
+                    try { sessionStorage.setItem("mf-aside-collapsed", "0"); } catch { /* ignore */ }
+                  }}
+                >
+                  展開總覽
+                </button>
+              ) : null}
+              <Link className="app-back" to={homeHref}>‹ 工作總覽</Link>
+            </div>
+          ) : null}
           <Outlet />
         </main>
       </div>
