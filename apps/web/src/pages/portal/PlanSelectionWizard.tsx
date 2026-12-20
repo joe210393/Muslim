@@ -35,6 +35,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useServices } from "../../app/session";
 import { CategoryStaffFields } from "../../components/CategoryStaffFields";
+import { formatTaipei } from "../../lib/format";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 import "../../styles/plan-wizard.css";
@@ -477,7 +478,7 @@ export function PlanSelectionWizard() {
         id: saved.id,
         summary: saved.applicantSnapshot?.planSummaryLabel ?? planWizardSummaryLabel(cardId, details),
         identity: saved.applicantSnapshot?.identityLabel ?? planWizardIdentityLabel(identityKind),
-        at: new Date().toISOString().slice(0, 16).replace("T", " "),
+        at: formatTaipei(saved.createdAt),
         projectFree: identitySkipsPayment(identityKind) || saved.status === "PAID",
       });
       go(4);

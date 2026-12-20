@@ -2,6 +2,7 @@ import {
   applyContractCheckToggle,
   CONTRACT_CHECKBOX_GROUPS,
   CONTRACT_RENEWAL_WINDOW_DAYS,
+  CONTRACT_TEMPLATE_CODE,
   CONTRACT_TEMPLATE_CODE_PRODUCT,
   CONTRACT_TEMPLATE_CODE_TRAVEL,
   contractChecksFromRecord,
@@ -1128,24 +1129,15 @@ export function IssueContractPage() {
   const issueCategoryCode = pendingPayment?.applicantSnapshot?.categoryCode ?? null;
   const isProductIssue = issueCategoryCode === "CAT_02";
   const isTravelIssue = issueCategoryCode === "CAT_05";
+  const issueCode = isProductIssue ? CONTRACT_TEMPLATE_CODE_PRODUCT
+    : isTravelIssue ? CONTRACT_TEMPLATE_CODE_TRAVEL : CONTRACT_TEMPLATE_CODE;
+  const issueTemplates = useMemo(
+    () => templates.data?.filter((item) => item.code === issueCode) ?? [],
+    [templates.data, issueCode],
+  );
   useEffect(() => {
-    if (!templates.data?.length) return;
-    if (isProductIssue) {
-      const productTpl = templates.data.find((item) => item.code === CONTRACT_TEMPLATE_CODE_PRODUCT);
-      if (productTpl) {
-        setIssueTemplateId(productTpl.id);
-        return;
-      }
-    }
-    if (isTravelIssue) {
-      const travelTpl = templates.data.find((item) => item.code === CONTRACT_TEMPLATE_CODE_TRAVEL);
-      if (travelTpl) {
-        setIssueTemplateId(travelTpl.id);
-        return;
-      }
-    }
-    if (!issueTemplateId) setIssueTemplateId(templates.data[0]!.id);
-  }, [issueTemplateId, templates.data, pendingPayment?.id, isProductIssue, isTravelIssue]);
+    setIssueTemplateId(issueTemplates[0]?.id ?? "");
+  }, [pendingPayment?.id, issueTemplates]);
   useEffect(() => {
     if (!pendingPayment) return;
     const snap = pendingPayment.applicantSnapshot;
@@ -1176,7 +1168,7 @@ export function IssueContractPage() {
   const setCheck = (key: string, checked: boolean) => setCategoryChecks((current) => applyContractCheckToggle(current, key, checked));
   const productCount = productCountFromChecks(categoryChecks);
   const checksFromApplicant = Object.values(categoryChecks).some(Boolean);
-  const selectedTemplate = templates.data?.find((item) => item.id === issueTemplateId) ?? null;
+  const selectedTemplate = issueTemplates.find((item) => item.id === issueTemplateId) ?? null;
   const autoRenderedBody = useMemo(() => {
     if (!selectedTemplate || !selectedOrg) return "";
     return renderContractBody(selectedTemplate.body, {
@@ -1409,8 +1401,9 @@ export function IssueContractPage() {
             <Field label="範本版本">
               <select className="rounded-md border border-[var(--line)] bg-white px-3 py-2" value={issueTemplateId} onChange={(event) => setIssueTemplateId(event.target.value)} required>
                 <option value="">選擇版本</option>
-                {templates.data?.map((item) => <option key={item.id} value={item.id}>{item.title} · 第 {item.revision} 版</option>)}
+                {issueTemplates.map((item) => <option key={item.id} value={item.id}>{item.title} · 第 {item.revision} 版</option>)}
               </select>
+              {templates.isSuccess && !issueTemplates.length ? <ErrorText message="找不到此類別的合約範本，請先確認範本設定。" /> : null}
             </Field>
           </div>
           <p className="text-sm text-[var(--muted)]">
@@ -1525,7 +1518,7 @@ export function IssueContractPage() {
             確認後寫入內部確認狀態，業者看不到。須等申請複審已核定，系統才會自動把此內容送出給業者簽署。
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={submitting || !organizationId || !issueTemplateId || !siteName.trim() || !feeAmount.trim() || !resolvedPaymentId || bodySnapshot.trim().length < 20}>
+            <Button type="submit" disabled={submitting || !organizationId || !selectedTemplate || !siteName.trim() || !feeAmount.trim() || !resolvedPaymentId || bodySnapshot.trim().length < 20}>
               {submitting ? "處理中…" : "確認合約內容"}
             </Button>
             <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/contracts/issue">取消，回列表</Link>

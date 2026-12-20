@@ -499,7 +499,7 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
       ? (
           <>
             <div>業者名稱：{organization.data?.organizationName ?? session.user?.displayName ?? "—"}</div>
-            <div>會員編號：{organization.data?.taxId ?? "—"}</div>
+            <div>會員編號：{organization.data?.id ? `MEM-${organization.data.id.slice(0, 8).toUpperCase()}` : "—"}</div>
           </>
         )
       : area === "admin"

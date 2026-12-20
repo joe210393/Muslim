@@ -1122,7 +1122,7 @@ export async function extendPaymentDue(actor: SessionActor, input: unknown) {
   const saved = await prisma.$transaction(async (tx) => {
     const previousDue = row.dueAt?.toISOString() ?? null;
     const changed = await tx.paymentRecord.updateMany({
-      where: { id: row.id, status: row.status },
+      where: { id: row.id, status: row.status, dueAt: row.dueAt },
       data: {
         dueAt: nextDue,
         ...(note ? { note: `期限展延至 ${parsed.dueOn}：${note}`.slice(0, 200) } : {}),
