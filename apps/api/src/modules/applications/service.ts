@@ -920,26 +920,11 @@ export async function updateDraft(actor: Actor, id: string, patch: ApplicationPa
     if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
     if (!canEditApplicationContent(actor, app)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "目前狀態不能修改申請內容");
     if (app.version !== patch.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
-    let categoryFormVersionId = app.categoryFormVersionId;
-    let definition = parseCategoryDefinition(app.categoryFormVersion.definition);
-    let formData = patch.formData ?? asFormData(app.formData);
+    const categoryFormVersionId = app.categoryFormVersionId;
+    const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
+    const formData = patch.formData ?? asFormData(app.formData);
     if (patch.categoryId && patch.categoryId !== app.categoryId) {
-      if (app.status !== ApplicationStatus.DRAFT) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "送件後不能變更類別");
-      const category = await tx.applicationCategory.findUnique({
-        where: { id: patch.categoryId },
-        include: { versions: { orderBy: { version: "desc" }, take: 1 } },
-      });
-      const version = category?.versions[0];
-      if (!category || !version) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到申請類別");
-      categoryFormVersionId = version.id;
-      definition = parseCategoryDefinition(version.definition);
-      const allowed = new Set(definition.fields.map((field) => field.key));
-      formData = Object.fromEntries(Object.entries(formData).filter(([key]) => allowed.has(key)));
-      const allowedFiles = new Set(definition.attachmentRequirements.map((item) => item.key));
-      await tx.applicationAttachment.updateMany({
-        where: { applicationId: id, removedAt: null, requirementKey: { notIn: [...allowedFiles] } },
-        data: { removedAt: new Date() },
-      });
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "申請類別依選方案綁定，不能變更");
     }
     const next = {
       ...contentOf(app),
@@ -962,7 +947,7 @@ export async function updateDraft(actor: Actor, id: string, patch: ApplicationPa
     const updated = await tx.application.updateMany({
       where: { id, version: patch.expectedVersion },
       data: {
-        categoryId: patch.categoryId ?? app.categoryId,
+        categoryId: app.categoryId,
         categoryFormVersionId,
         organizationNameSnapshot: next.organizationName,
         taxIdSnapshot: next.taxId,

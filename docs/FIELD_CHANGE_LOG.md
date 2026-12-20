@@ -4,6 +4,7 @@
 
 | 日期 | 變更 | 處理 |
 |---|---|---|
+| 2026-12-21 | 申請類別建立後不可改 | 無新 DB 欄。`Application.categoryId` 依選方案綁定；草稿與補件都拒絕改類別。審查不能把申請類別勾成要求補件 |
 | 2026-12-20 | 合約填寫快照增加生效日與到期日 | 無新 DB 欄。寫入既有 `fill_snapshot` 的 `startsOn`、`expiresOn`；`issuedOn` 仍為發出日。尚未簽約可改，儲存時同步全文發出日期。已簽約不回寫 |
 | 2026-12-20 | 合約狀態新增未核簽約；證書新增產品附件快照 | migration `20261220230000_pending_seal_and_product_annex`。`PENDING_SEAL`、`product_annex`。業者上傳後先未核簽約，承辦確認用印才已簽約。既有已簽約不回寫。產品證書發證時保存中英文品項清單 |
 | 2026-12-20 | 合約新增內容版次與已下載版次；範本啟用改為同一代碼一版使用中 | migration `20261220220000_contract_content_revision`。`content_revision`、`downloaded_content_revision`。既有已發出／已簽署合約視為已下載目前版次。同一範本代碼只保留最新版為使用中。已簽署快照不回寫 |

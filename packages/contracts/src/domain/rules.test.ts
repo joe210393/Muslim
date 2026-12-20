@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { validateDraft, validateSubmit } from "./application-validation";
 import { resolveTransition } from "./application-workflow";
 import { customerNotice } from "./application-mail";
+import { checkFieldReviews, reviewTargets } from "./field-reviews";
 import {
   certificateDefaultUntil,
   certificationValidity,
@@ -745,5 +746,20 @@ describe("示範資料", () => {
     expect(data.users.filter((user) => user.role === UserRole.CASE_OFFICER)).toHaveLength(3);
     expect(Object.keys(applicationStatusLabels).length).toBe(Object.values(ApplicationStatus).length);
     expect(Object.keys(userRoleLabels).length).toBe(Object.values(UserRole).length);
+  });
+});
+
+describe("補件勾選", () => {
+  it("申請類別不能要求補件", () => {
+    const targets = reviewTargets(cat01DefinitionV1);
+    const blocked = checkFieldReviews(ApplicationAction.REQUEST_SUPPLEMENT, targets, [
+      { key: "category", needsSupplement: true, publicComment: "請改類別", internalNote: "" },
+    ]);
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.message).toBe("申請類別不能要求補件");
+    const allowed = checkFieldReviews(ApplicationAction.REQUEST_SUPPLEMENT, targets, [
+      { key: "organizationName", needsSupplement: true, publicComment: "請補單位名稱", internalNote: "" },
+    ]);
+    expect(allowed.ok).toBe(true);
   });
 });

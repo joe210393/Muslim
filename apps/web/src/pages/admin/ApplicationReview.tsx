@@ -81,7 +81,7 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
   function currentReviews(): FieldReview[] {
     return targets.map((target) => ({
       key: target.key,
-      needsSupplement: marks[target.key]?.needsSupplement ?? false,
+      needsSupplement: target.key === "category" ? false : (marks[target.key]?.needsSupplement ?? false),
       publicComment: marks[target.key]?.publicComment ?? "",
       internalNote: marks[target.key]?.internalNote ?? "",
     }));
@@ -249,7 +249,9 @@ export function ApplicationReview({ item, onChanged, onFlash, leadMain, leadJump
                 {files.map((file) => <button key={file.id} className="block text-sm text-[var(--link)]" type="button" onClick={async () => { const downloaded = await services.download(file.fileId); const url = URL.createObjectURL(downloaded.blob); const link = document.createElement("a"); link.href = url; link.download = downloaded.name; link.click(); }}>下載 {file.originalName}</button>)}
                 {canMark ? (
                   <>
-                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={mark.needsSupplement} onChange={(event) => { update(target.key, { needsSupplement: event.target.checked }); if (event.target.checked) setOpenNotes((current) => ({ ...current, [target.key]: true })); }} />要求補件</label>
+                    {target.key === "category" ? null : (
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={mark.needsSupplement} onChange={(event) => { update(target.key, { needsSupplement: event.target.checked }); if (event.target.checked) setOpenNotes((current) => ({ ...current, [target.key]: true })); }} />要求補件</label>
+                    )}
                     <Button variant="secondary" onClick={() => setOpenNotes((current) => ({ ...current, [target.key]: !current[target.key] }))}>{openNotes[target.key] ? "收合意見" : "填寫公開意見與內部註記"}</Button>
                     {openNotes[target.key] ? (
                       <>

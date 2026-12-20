@@ -71,6 +71,9 @@ export function supplementPublicComment(targets: ReviewTarget[], reviews: FieldR
 export function checkFieldReviews(action: ApplicationAction, targets: ReviewTarget[], reviews: FieldReview[]): { ok: true; publicComment: string | null } | { ok: false; message: string } {
   const allowed = new Set(targets.map((item) => item.key));
   if (reviews.some((item) => !allowed.has(item.key))) return { ok: false, message: "有不屬於這份表單的審查項目" };
+  if (reviews.some((item) => item.key === "category" && item.needsSupplement)) {
+    return { ok: false, message: "申請類別不能要求補件" };
+  }
   if (action !== ApplicationAction.REQUEST_SUPPLEMENT) return { ok: true, publicComment: null };
   const picked = reviews.filter((item) => item.needsSupplement);
   if (picked.length === 0) return { ok: false, message: "請勾選要補件的項目" };

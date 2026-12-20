@@ -1679,13 +1679,7 @@ export async function createMockServices(): Promise<Services> {
       if (!canEditApplicationContent(actor, app)) throw new ClientError("目前狀態不能修改申請內容", { status: 403 });
       if (app.version !== patch.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
       if (patch.categoryId && patch.categoryId !== app.categoryId) {
-        if (app.status !== ApplicationStatus.DRAFT) throw new ClientError("送件後不能變更類別");
-        const latest = state.data.formVersions.filter((item) => item.categoryId === patch.categoryId).sort((a, b) => b.version - a.version)[0];
-        if (!latest) throw new ClientError("找不到申請類別");
-        app.categoryId = patch.categoryId;
-        app.categoryFormVersionId = latest.id;
-        const allowed = new Set(parseCategoryDefinition(latest.definition).fields.map((field) => field.key));
-        app.formData = Object.fromEntries(Object.entries(app.formData).filter(([key]) => allowed.has(key)));
+        throw new ClientError("申請類別依選方案綁定，不能變更");
       }
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId)!;
       const next = { ...content(app), ...patch, formData: patch.formData ?? app.formData };

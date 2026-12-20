@@ -28,7 +28,7 @@
 | User | 是否啟用 | isActive | is_active | boolean；停用後拒絕後續請求 | 否 | 否 | 否 | 中 | 管理員可改；最後一位管理員不可停用 |
 | User | 密碼雜湊 | passwordHash | password_hash | string；只存雜湊，API 不回傳 | 否 | 必填 | 不回傳 | 高 | 僅經改密碼流程 |
 | Application | 案件編號 | applicationNo | application_no | string；unique，格式 MF-西元年-序號 | 否 | server 產生 | 不可由 client 指定 | 低 | 不可改 |
-| Application | 申請類別 | categoryId | category_id | uuid；外鍵；草稿可改類別 | 否 | 建立必填 | 必填 | 低 | 未送件草稿可改 |
+| Application | 申請類別 | categoryId | category_id | uuid；外鍵；依選方案綁定 | 否 | 建立必填 | 必填 | 低 | 建立後不可改 |
 | Application | 表單版本 | categoryFormVersionId | category_form_version_id | uuid；送件後不自動改版 | 否 | 建立時綁定 | 必填 | 低 | 建立時決定 |
 | Application | 案件狀態 | status | status | ApplicationStatus；禁止魔法數字與任意下拉改狀態 | 否 | 是 | 僅 workflow | 低 | 只經動作 |
 | Application | 補件返回階段 | resumeStatus | resume_status | ApplicationStatus；只允許三種審查階段 | 是 | 否 | 補件時寫入 | 低 | 補件結束清空 |
@@ -50,7 +50,7 @@
 | Application | 申請說明 | applicationDescription | application_description | string；最多 4000 字 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 資料聲明 | declarationAccepted | declaration_accepted | boolean；未勾選不能送件 | 否 | 否 | 送件必須 true | 低 | 草稿／補件可改 |
 | Application | 類別額外欄位 | formData | form_data | json；不可含保留 key 或未知欄位 | 否 | 否 | 依類別版本 | 中 | 草稿／補件可改 |
-| Application | 欄位審查 | fieldReviews | field_reviews | json；每項含是否補件、公開意見、內部註記。業者看不到內部註記 | 否 | 否 | 審查時寫入 | 中 | 初審由指派承辦勾選。現場複審的附件結果另記在 siteChecks |
+| Application | 欄位審查 | fieldReviews | field_reviews | json；每項含是否補件、公開意見、內部註記。業者看不到內部註記。申請類別不能勾成要求補件 | 否 | 否 | 審查時寫入 | 中 | 初審由指派承辦勾選，申請類別不可要求補件。現場複審的附件結果另記在 siteChecks |
 | Application | 外部來源 | sourceSystem | source_system | string；與 sourceRecordKey 聯合唯一 | 與 sourceRecordKey 同空或同有 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 外部鍵 | sourceRecordKey | source_record_key | string；不可只用公司名稱去重 | 與 sourceSystem 成對 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 續約前案件 | priorApplicationId | prior_application_id | uuid；續約案連回前一申請；效期依前案證書到期日判斷 | 是 | 否 | 否 | 低 | 開續約申請時寫入；既有續約案啟動時補連 |

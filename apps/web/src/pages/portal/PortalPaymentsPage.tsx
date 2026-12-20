@@ -174,6 +174,9 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
               }}
             />
           </label>
+          <button type="button" className="btn btn-secondary inline-flex items-center justify-center rounded-md px-3.5 py-2 text-sm font-medium">
+            線上付款
+          </button>
           <span className="text-sm text-[var(--muted)]">PDF、JPEG 或 PNG</span>
         </div>
       ) : null}

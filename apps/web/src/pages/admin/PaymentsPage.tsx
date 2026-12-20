@@ -116,14 +116,7 @@ export function PaymentsPage() {
   );
 }
 
-type DeskTab = "QUOTED" | "PENDING" | "PAID_PENDING" | "VOID";
-
-const deskTabHints: Record<DeskTab, string> = {
-  QUOTED: "業者已選方案並送出申請資料。請先檢視單位／人員後再填實際報價核准；匯款單依你填的金額產生。",
-  PENDING: "已發繳費單，等候業者繳費並上傳單據。單據退回後會列在這裡，狀態為待補繳費證明。期限將到時可手動展延，且必須晚於目前截止日。",
-  PAID_PENDING: "業者已上傳繳費單據。此頁只做核帳；核帳後分派承辦，由承辦另頁確認合約內容後，業者才可申請。",
-  VOID: "未成立紀錄。業者可重新選方案申請。",
-};
+type DeskSection = "QUOTED" | "PENDING" | "PAID_PENDING";
 
 function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; onMessage: (message: Notice) => void; onSaved: () => Promise<void> }) {
   const services = useServices();
@@ -133,21 +126,15 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
   const canReconcile = features.has("payments.reconcile");
   const client = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const lists: Record<DeskTab, PaymentItem[]> = {
+  const lists: Record<DeskSection, PaymentItem[]> = {
     QUOTED: canQuote ? data.awaitingQuote : [],
     PENDING: canReconcile ? data.awaitingPayment : [],
     PAID_PENDING: canReconcile ? data.awaitingReconciliation : [],
-    VOID: canReconcile || canQuote ? data.recentVoid : [],
   };
+  const sections = (["QUOTED", "PENDING", "PAID_PENDING"] as DeskSection[]).filter((key) => (
+    key === "QUOTED" ? canQuote : canReconcile
+  ));
   const quotePaymentId = searchParams.get("quotePaymentId");
-  const [tab, setTab] = useState<DeskTab>(() => {
-    if (quotePaymentId && lists.QUOTED.some((row) => row.id === quotePaymentId)) return "QUOTED";
-    const preferred = (["PAID_PENDING", "PENDING", "QUOTED", "VOID"] as DeskTab[]).find((key) => lists[key].length > 0);
-    if (preferred) return preferred;
-    if (canReconcile) return "PAID_PENDING";
-    if (canQuote) return "QUOTED";
-    return "VOID";
-  });
   const [pending, setPending] = useState<{ row: PaymentItem; decision: PaymentDecision } | null>(null);
   const [extendRow, setExtendRow] = useState<PaymentItem | null>(null);
   const [quoteRow, setQuoteRow] = useState<PaymentItem | null>(() => (
@@ -157,14 +144,10 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
   const [viewing, setViewing] = useState<PaymentItem | null>(null);
   const [reconcileRow, setReconcileRow] = useState<PaymentItem | null>(null);
   const [remitNote, setRemitNote] = useState("");
-  const rows = lists[tab];
   useEffect(() => {
     if (!quotePaymentId) return;
     const row = data.awaitingQuote.find((item) => item.id === quotePaymentId);
-    if (row) {
-      setTab("QUOTED");
-      setQuoteRow(row);
-    }
+    if (row) setQuoteRow(row);
   }, [quotePaymentId, data.awaitingQuote]);
   async function submitReconcile() {
     if (!reconcileRow) return;
@@ -186,70 +169,54 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
     }
   }
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="付款階段">
-        {(Object.keys(lists) as DeskTab[]).map((key) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={tab === key}
-            className={`rounded-md border px-3 py-1.5 text-sm ${tab === key ? "border-[var(--accent-deep)] bg-[var(--accent-deep)]" : "border-[var(--line)] bg-[var(--surface)]"}`}
-            style={tab === key ? { color: "#fffaf3" } : undefined}
-            onClick={() => setTab(key)}
-          >
-            {paymentDeskTabLabels[key]}（{lists[key].length}）
-          </button>
-        ))}
-      </div>
-      <p className="text-sm text-[var(--muted)]">{deskTabHints[tab]}</p>
-      {rows.length === 0 ? <Empty title={`沒有${paymentDeskTabLabels[tab]}`} body="有新資料時會出現在這裡。" /> : (
-        <DataTable columns={tab === "VOID" ? ["業者", "方案", "金額", "未成立時間", "原因"] : ["業者", "方案", tab === "QUOTED" ? "目錄參考價" : "金額", tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間", "匯款單號", "操作"]}>
-          {rows.map((row) => (
-            <tr key={row.id} className={tableRowClass}>
-              <td className="min-w-[10rem] p-3 font-medium"><OrgLink name={row.organizationName} organizationId={row.organizationId} /></td>
-              <td className="min-w-[8rem] p-3">{row.planName}</td>
-              <td className="p-3 whitespace-nowrap">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</td>
-              {tab === "VOID" ? (
-                <>
-                  <td className="p-3 whitespace-nowrap">{formatTaipei(row.voidedAt)}</td>
-                  <td className="p-3">{row.voidReason || "—"}</td>
-                </>
-              ) : (
-                <>
-                  <td className="p-3 whitespace-nowrap">{formatTaipei(tab === "QUOTED" ? row.createdAt : tab === "PENDING" ? row.dueAt : row.paidAt)}</td>
-                  <td className="p-3 whitespace-nowrap">{row.slipNo ?? "—"}</td>
-                  <td className="p-3">
-                    <div className="flex flex-wrap gap-2">
-                      {tab === "QUOTED" && canQuote ? (
-                        <>
-                          <Button disabled={busyId === row.id} onClick={() => setQuoteRow(row)}>查看申請並報價</Button>
-                          <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "REJECT_QUOTE" })}>不核准</Button>
-                        </>
-                      ) : null}
-                      {tab === "PENDING" && canReconcile ? (
-                        <>
-                          {row.status === "RECEIPT_RETURNED" ? <span className="text-sm text-[var(--muted)]">待補繳費證明</span> : null}
-                          {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看原單據</Button> : null}
-                          <Button variant="secondary" disabled={busyId === row.id} onClick={() => setExtendRow(row)}>展延期限</Button>
-                          <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button>
-                        </>
-                      ) : null}
-                      {tab === "PAID_PENDING" && canReconcile ? (
-                        <>
-                          {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看單據</Button> : null}
-                          <Button disabled={busyId === row.id} onClick={() => { setReconcileRow(row); setRemitNote(""); }}>核帳</Button>
-                          {row.receiptUploaded ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "RETURN_RECEIPT" })}>退回重傳</Button> : null}
-                        </>
-                      ) : null}
-                    </div>
-                  </td>
-                </>
-              )}
-            </tr>
-          ))}
-        </DataTable>
-      )}
+    <div className="space-y-6">
+      {sections.length === 0 ? <Empty title="沒有可處理的付款" body="這個帳號沒有報價或核帳權限。" /> : null}
+      {sections.map((tab) => {
+        const rows = lists[tab];
+        return (
+          <section key={tab} className="space-y-3">
+            <h2 className="text-base font-semibold">{paymentDeskTabLabels[tab]}（{rows.length}）</h2>
+            {rows.length === 0 ? <Empty title={`沒有${paymentDeskTabLabels[tab]}`} body="有新資料時會出現在這裡。" /> : (
+              <DataTable columns={["業者", "方案", tab === "QUOTED" ? "目錄參考價" : "金額", tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間", "匯款單號", "操作"]}>
+                {rows.map((row) => (
+                  <tr key={row.id} className={tableRowClass}>
+                    <td className="min-w-[10rem] p-3 font-medium"><OrgLink name={row.organizationName} organizationId={row.organizationId} /></td>
+                    <td className="min-w-[8rem] p-3">{row.planName}</td>
+                    <td className="p-3 whitespace-nowrap">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</td>
+                    <td className="p-3 whitespace-nowrap">{formatTaipei(tab === "QUOTED" ? row.createdAt : tab === "PENDING" ? row.dueAt : row.paidAt)}</td>
+                    <td className="p-3 whitespace-nowrap">{row.slipNo ?? "—"}</td>
+                    <td className="p-3">
+                      <div className="flex flex-wrap gap-2">
+                        {tab === "QUOTED" && canQuote ? (
+                          <>
+                            <Button disabled={busyId === row.id} onClick={() => setQuoteRow(row)}>查看申請並報價</Button>
+                            <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "REJECT_QUOTE" })}>不核准</Button>
+                          </>
+                        ) : null}
+                        {tab === "PENDING" && canReconcile ? (
+                          <>
+                            {row.status === "RECEIPT_RETURNED" ? <span className="text-sm text-[var(--muted)]">待補繳費證明</span> : null}
+                            {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看原單據</Button> : null}
+                            <Button variant="secondary" disabled={busyId === row.id} onClick={() => setExtendRow(row)}>展延期限</Button>
+                            <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button>
+                          </>
+                        ) : null}
+                        {tab === "PAID_PENDING" && canReconcile ? (
+                          <>
+                            {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看單據</Button> : null}
+                            <Button disabled={busyId === row.id} onClick={() => { setReconcileRow(row); setRemitNote(""); }}>核帳</Button>
+                            {row.receiptUploaded ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "RETURN_RECEIPT" })}>退回重傳</Button> : null}
+                          </>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </DataTable>
+            )}
+          </section>
+        );
+      })}
       {viewing ? <ReceiptPreview paymentId={viewing.id} title={`繳費單據：${viewing.organizationName} · ${viewing.planName}`} onClose={() => setViewing(null)} /> : null}
       {reconcileRow ? (
         <Modal title={`核帳：${reconcileRow.organizationName}`} onClose={() => { setReconcileRow(null); setRemitNote(""); }}>

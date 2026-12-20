@@ -625,7 +625,12 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                       ) : null}
                       <td className="px-3 py-3">
                         {row.actionHref && row.actionLabel ? (
-                          <Link className="text-[var(--link)] underline" to={row.actionHref}>{row.actionLabel}</Link>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link className="text-[var(--link)] underline" to={row.actionHref}>{row.actionLabel}</Link>
+                            {area === "portal" && row.actionLabel === "上傳單據" ? (
+                              <button type="button" className="btn btn-secondary rounded-md px-2.5 py-1 text-sm">線上付款</button>
+                            ) : null}
+                          </div>
                         ) : row.actionLabel ? (
                           <span className="text-sm text-[var(--muted)]">{row.actionLabel}</span>
                         ) : (

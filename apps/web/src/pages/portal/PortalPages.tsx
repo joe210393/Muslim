@@ -600,11 +600,12 @@ export function NewApplicationPage() {
     if (selectedCode && !eligibleCategoryCodes.includes(selectedCode)) setCategoryId("");
   }, [categoryId, categories.data, eligibleCategoryCodes]);
   const selected = categories.data?.find((item) => item.id === categoryId);
+  const boundCategory = selected ?? (selectableCategories.length === 1 ? selectableCategories[0] : undefined);
   const staffMap = normalizeCategoryStaffMap(organization.data?.categoryStaff);
-  const savedStaff = selected
-    ? categoryStaffLookupKeys(selected.code).map((key) => staffMap[key]).find(Boolean)
+  const savedStaff = boundCategory
+    ? categoryStaffLookupKeys(boundCategory.code).map((key) => staffMap[key]).find(Boolean)
     : undefined;
-  const matchingPaidForCategory = selected
+  const matchingPaidForCategory = boundCategory
     ? paidPayments.find((item) => {
         const plan = (payments.data?.plans ?? []).find((row) => row.id === item.planId);
         const resolved = resolveApplicationCategoryCode({
@@ -612,9 +613,9 @@ export function NewApplicationPage() {
           wizardCardId: item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId,
           verificationChecks: item.applicantSnapshot?.verificationChecks,
         });
-        return resolved === selected.code
-          || (selected.wizardCardId
-            && (item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId) === selected.wizardCardId);
+        return resolved === boundCategory.code
+          || (boundCategory.wizardCardId
+            && (item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId) === boundCategory.wizardCardId);
       })
     : undefined;
   const previewVenueName = matchingPaidForCategory?.applicantSnapshot?.venueName?.trim()
@@ -645,45 +646,49 @@ export function NewApplicationPage() {
         </div>
       ) : (
         <>
-          <Field
-            label="申請類別"
-            hint={
-              eligibleCategoryCodes.length
-                ? "只列出已付款且尚未建立案件的方案類別。建立草稿後會預勾選方案時的驗證項目。"
-                : "建立後會取得案件編號。未確認的類別在正式環境不能送件。"
-            }
-          >
-            <SelectInput value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
-              <option value="">請選擇</option>
-              {selectableCategories.map((category) => {
-                const paid = paidPayments.find((item) => {
-                  const plan = (payments.data?.plans ?? []).find((row) => row.id === item.planId);
-                  const resolved = resolveApplicationCategoryCode({
-                    categoryCode: item.applicantSnapshot?.categoryCode ?? plan?.categoryCode,
-                    wizardCardId: item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId,
-                    verificationChecks: item.applicantSnapshot?.verificationChecks,
+          <Field label="申請類別">
+            {selectableCategories.length === 1 && boundCategory ? (
+              <p className="text-base font-semibold">{boundCategory.name || verificationSubtypeLabel({
+                categoryCode: boundCategory.code,
+                categoryName: boundCategory.name,
+                wizardCardId: boundCategory.wizardCardId ?? matchingPaidForCategory?.applicantSnapshot?.wizardCardId,
+                planSummaryLabel: matchingPaidForCategory?.applicantSnapshot?.planSummaryLabel,
+                planName: matchingPaidForCategory?.planName,
+                verificationChecks: matchingPaidForCategory?.applicantSnapshot?.verificationChecks,
+              })}</p>
+            ) : (
+              <SelectInput value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+                <option value="">請選擇</option>
+                {selectableCategories.map((category) => {
+                  const paid = paidPayments.find((item) => {
+                    const plan = (payments.data?.plans ?? []).find((row) => row.id === item.planId);
+                    const resolved = resolveApplicationCategoryCode({
+                      categoryCode: item.applicantSnapshot?.categoryCode ?? plan?.categoryCode,
+                      wizardCardId: item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId,
+                      verificationChecks: item.applicantSnapshot?.verificationChecks,
+                    });
+                    return resolved === category.code
+                      || (category.wizardCardId
+                        && (item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId) === category.wizardCardId);
                   });
-                  return resolved === category.code
-                    || (category.wizardCardId
-                      && (item.applicantSnapshot?.wizardCardId ?? plan?.wizardCardId) === category.wizardCardId);
-                });
-                const label = category.name || verificationSubtypeLabel({
-                  categoryCode: category.code,
-                  categoryName: category.name,
-                  wizardCardId: category.wizardCardId ?? paid?.applicantSnapshot?.wizardCardId,
-                  planSummaryLabel: paid?.applicantSnapshot?.planSummaryLabel,
-                  planName: paid?.planName,
-                  verificationChecks: paid?.applicantSnapshot?.verificationChecks,
-                });
-                return <option key={category.id} value={category.id}>{label}</option>;
-              })}
-            </SelectInput>
+                  const label = category.name || verificationSubtypeLabel({
+                    categoryCode: category.code,
+                    categoryName: category.name,
+                    wizardCardId: category.wizardCardId ?? paid?.applicantSnapshot?.wizardCardId,
+                    planSummaryLabel: paid?.applicantSnapshot?.planSummaryLabel,
+                    planName: paid?.planName,
+                    verificationChecks: paid?.applicantSnapshot?.verificationChecks,
+                  });
+                  return <option key={category.id} value={category.id}>{label}</option>;
+                })}
+              </SelectInput>
+            )}
           </Field>
-          {selected ? (
+          {boundCategory ? (
             savedStaff ? (
               <div className="space-y-2 rounded-[12px] border border-[var(--line)] p-4 text-sm">
                 <h2 className="font-semibold">將帶入的資料</h2>
-                <p className="text-[var(--muted)]">{selected.code} {selected.name}（選方案快照；草稿建立後仍可改）</p>
+                <p className="text-[var(--muted)]">{boundCategory.code} {boundCategory.name}（選方案快照；申請類別建立後不可改）</p>
                 <dl className="grid gap-2 sm:grid-cols-2">
                   <div><dt className="text-[var(--muted)]">驗證場域／單位名稱</dt><dd>{previewVenueName || "—"}</dd></div>
                   <div><dt className="text-[var(--muted)]">員工規模</dt><dd>{savedStaff.companyScale || "—"}</dd></div>
@@ -700,13 +705,13 @@ export function NewApplicationPage() {
           ) : null}
           {error ? <ErrorText message={error} /> : null}
           <Button
-            disabled={!categoryId || busy || !savedStaff}
+            disabled={!boundCategory || busy || !savedStaff}
             onClick={async () => {
-              if (!selected || !savedStaff) return;
+              if (!boundCategory || !savedStaff) return;
               setBusy(true);
               setError(null);
               try {
-                const created = await services.createApplication(categoryId);
+                const created = await services.createApplication(boundCategory.id);
                 await client.invalidateQueries({ queryKey: ["organization"] });
                 navigate(`/portal/applications/${created.id}/edit`);
               } catch (reason) {
@@ -941,7 +946,6 @@ export function ApplicationEditPage() {
     try {
       const saved = await services.updateApplication(draft.id, {
         expectedVersion: draft.version,
-        categoryId: draft.categoryId,
         organizationName: draft.organizationName,
         taxId: draft.taxId,
         contactName: draft.contactName,
@@ -1063,15 +1067,10 @@ export function ApplicationEditPage() {
       ) : null}
       {step === 0 ? (
         <div className="space-y-3">
-          <Field id={issueAnchorId("categoryId")} label="驗證類別" hint="依選方案帶入。Halal廚房／Halal餐廳／友善餐廳同屬一張申請表，細項請到「申請內容」的申請項目確認。">
+          <Field id={issueAnchorId("categoryId")} label="驗證類別">
             <p className="text-base font-semibold">{categoryName}</p>
             {supplementFor("category") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("category")?.publicComment}</p> : null}
           </Field>
-          {draft.status === "DRAFT" ? (
-            <Field label="申請表分類" hint="只有未送件草稿可改；改到不相容的表會清掉額外欄位。一般請維持選方案對應的分類。">
-              <CategorySelect value={draft.categoryId} onChange={(categoryId) => { setDraft({ ...draft, categoryId }); markDirty(true); }} />
-            </Field>
-          ) : null}
         </div>
       ) : null}
       {step === 1 ? (
@@ -1536,12 +1535,6 @@ export function ApplicationPreview({ item, categoryName }: { item: ApplicationDe
       })()}
     </div>
   );
-}
-
-function CategorySelect({ value, onChange, disabled }: { value: string; onChange: (value: string) => void; disabled?: boolean }) {
-  const services = useServices();
-  const categories = useQuery({ queryKey: ["categories"], queryFn: () => services.categories() });
-  return <SelectInput disabled={disabled} value={value} onChange={(event) => onChange(event.target.value)}>{categories.data?.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</SelectInput>;
 }
 
 export function ApplicationDetailPage() {
