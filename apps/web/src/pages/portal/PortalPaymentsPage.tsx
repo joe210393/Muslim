@@ -28,6 +28,7 @@ export function PortalUnpaidPaymentsPage() {
   const [message, setMessage] = useState("");
   const query = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
   if (query.isLoading) return <p>載入中…</p>;
+  if (query.isError) return <p>無法載入付款資料</p>;
   if (!query.data) return <p>無法載入付款資料</p>;
   const unpaidRows = query.data.payments.filter((row) => paymentAwaitsReceipt(row.status) || row.status === "PAID_PENDING");
   const remittance = query.data.remittance;
@@ -39,6 +40,7 @@ export function PortalUnpaidPaymentsPage() {
     <div className="space-y-6">
       <PageHeader eyebrow="業者會員區" title="未付款" />
       <p className="text-sm text-[var(--muted)]">下載匯款單、上傳繳費單據。選方案請到「選方案」頁。</p>
+      {query.isFetching ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
       {message ? <p className="text-sm" role="status">{message}</p> : null}
       {unpaidRows.length === 0 ? (
         <Empty
@@ -87,7 +89,8 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
   const [error, setError] = useState("");
   const [viewing, setViewing] = useState(false);
   const overdue = paymentAwaitsReceipt(row.status) && row.dueAt !== null && new Date(row.dueAt).getTime() < Date.now();
-  const accountReady = Boolean(remittance.bankName && remittance.accountNo && remittance.accountName);
+  const account = row.remittance ?? remittance;
+  const accountReady = Boolean(account.bankName && account.accountNo && account.accountName);
   async function upload(file: File) {
     setBusy(true);
     setError("");
@@ -113,9 +116,9 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
           planName: row.planName,
           amountLabel: formatTwd(row.amount),
           dueAtLabel: formatTaipei(row.dueAt),
-          bankName: remittance.bankName,
-          accountNo: remittance.accountNo,
-          accountName: remittance.accountName,
+          bankName: [account.bankName, account.branchName, account.bankCode ? `代碼 ${account.bankCode}` : ""].filter(Boolean).join(" "),
+          accountNo: account.accountNo,
+          accountName: account.accountName,
         },
         `匯款單-${slip}.pdf`,
       );
@@ -150,9 +153,9 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
             <div><dt className="text-[var(--muted)]">方案</dt><dd>{row.planName}</dd></div>
             <div><dt className="text-[var(--muted)]">應繳金額（未稅）</dt><dd className="text-base font-semibold">{formatTwd(row.amount)}</dd></div>
             <div><dt className="text-[var(--muted)]">繳費期限</dt><dd className={overdue ? "text-[var(--danger)]" : ""}>{formatTaipei(row.dueAt)}</dd></div>
-            <div><dt className="text-[var(--muted)]">收款銀行</dt><dd>{remittance.bankName || "待管理員設定"}</dd></div>
-            <div><dt className="text-[var(--muted)]">帳號</dt><dd className="tabular-nums">{remittance.accountNo || "待管理員設定"}</dd></div>
-            <div className="sm:col-span-2"><dt className="text-[var(--muted)]">戶名</dt><dd>{remittance.accountName || "待管理員設定"}</dd></div>
+            <div><dt className="text-[var(--muted)]">收款銀行</dt><dd>{[account.bankName, account.branchName, account.bankCode ? `代碼 ${account.bankCode}` : ""].filter(Boolean).join(" ") || "待管理員設定"}</dd></div>
+            <div><dt className="text-[var(--muted)]">帳號</dt><dd className="tabular-nums">{account.accountNo || "待管理員設定"}</dd></div>
+            <div className="sm:col-span-2"><dt className="text-[var(--muted)]">戶名</dt><dd>{account.accountName || "待管理員設定"}</dd></div>
           </dl>
           {!accountReady ? <p className="mt-3 text-sm text-[var(--warning,#8a5a00)]">收款帳戶尚未設定，請先聯絡窗口確認後再匯款。</p> : null}
           {row.note.startsWith("單據退回") ? <p className="mt-3 text-sm text-[var(--danger)]">{row.note}</p> : null}

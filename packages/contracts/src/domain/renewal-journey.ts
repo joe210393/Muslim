@@ -216,6 +216,10 @@ export const renewalCaseItemSchema = z.object({
   resultingPaymentId: z.string().uuid().nullable(),
   resultingApplicationId: z.string().uuid().nullable(),
   completedAt: z.string().datetime().nullable(),
+  /** 證書效期已調出提醒窗，但續約已開始，需承辦確認。 */
+  needsStaffConfirm: z.boolean().optional().default(false),
+  /** 找不到原證書對應付款關聯，不可自動帶入上期方案。 */
+  needsManualConfirm: z.boolean().optional().default(false),
   version: z.number().int(),
   updatedAt: z.string().datetime(),
 });
@@ -260,20 +264,44 @@ export function renewalCaseClosed(
   return false;
 }
 
-/** 續約提醒頁仍要處理的案件：待決定、到期的暫不決定、要續約但問卷尚未送出。 */
-export function renewalCaseListedOnReminder(
-  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">,
-  today = new Date(),
+/** 尚未決定或暫不決定，且剩餘天數已超出提醒窗。 */
+export function renewalPendingOutsideWindow(
+  item: Pick<RenewalCaseItem, "intentStatus" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number },
+  windowDays = CONTRACT_RENEWAL_WINDOW_DAYS,
 ): boolean {
   if (renewalCaseClosed(item)) return false;
+  if (item.intentStatus !== "PENDING_REMIND" && item.intentStatus !== "DEFERRED") return false;
+  return (item.daysRemaining ?? 0) > windowDays;
+}
+
+/** 業者目前可否決定意向、填問卷或建立續約付款。效期調出窗外時保留資料，但不能繼續操作。 */
+export function renewalApplicantCanContinue(
+  item: Pick<RenewalCaseItem, "intentStatus" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number },
+  windowDays = CONTRACT_RENEWAL_WINDOW_DAYS,
+): boolean {
+  if (renewalCaseClosed(item)) return false;
+  if ((item.daysRemaining ?? 0) > windowDays) return false;
+  return true;
+}
+
+/** 續約提醒頁仍要處理的案件：待決定、到期的暫不決定、要續約但問卷尚未送出。 */
+export function renewalCaseListedOnReminder(
+  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number },
+  today = new Date(),
+  windowDays = CONTRACT_RENEWAL_WINDOW_DAYS,
+): boolean {
+  if (renewalPendingOutsideWindow(item, windowDays)) return false;
+  if (renewalCaseClosed(item)) return false;
   if (item.intentStatus === "WILL_RENEW") return item.surveyStatus !== "SUBMITTED";
-  return renewalCaseNeedsReminder(item, today);
+  return renewalCaseNeedsReminder(item, today, windowDays);
 }
 
 export function renewalCaseNeedsReminder(
-  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">,
+  item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number },
   today = new Date(),
+  windowDays = CONTRACT_RENEWAL_WINDOW_DAYS,
 ): boolean {
+  if (renewalPendingOutsideWindow(item, windowDays)) return false;
   if (renewalCaseClosed(item)) return false;
   if (item.intentStatus === "DECLINED" || item.intentStatus === "WILL_RENEW") return false;
   if (item.intentStatus === "PENDING_REMIND") return true;
@@ -299,7 +327,7 @@ export function contractNeedsRenewalReminder(
     certificateValidUntil?: string | null;
     expiresOn?: string | null;
   },
-  renewalCases: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">>,
+  renewalCases: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number }>,
   now = new Date(),
   reminderDays = CONTRACT_RENEWAL_WINDOW_DAYS,
 ): boolean {
@@ -312,7 +340,7 @@ export function contractNeedsRenewalReminder(
     return false;
   }
   const linked = renewalCases.filter((item) => item.contractId === contract.id);
-  if (linked.some((item) => !renewalCaseNeedsReminder(item, now))) return false;
+  if (linked.some((item) => !renewalCaseNeedsReminder(item, now, reminderDays))) return false;
   return true;
 }
 

@@ -21,7 +21,9 @@ import {
   paymentApplicantSnapshotSchema,
   resolveContractCategoryCode,
   refillContractBodyFields,
-  applyContractIssuedOnToBody,
+  applyContractRemittanceToBody,
+  applyContractTermDatesToBody,
+  returnContractSealSchema,
   contractTermDateIssue,
   plannedExpiresOnFromFill,
   renderContractBody,
@@ -361,16 +363,89 @@ async function loadReadable(actor: SessionActor, id: string) {
   return row;
 }
 
+async function remittanceForContract(paymentId: string | null | undefined) {
+  if (paymentId) {
+    const payment = await prisma.paymentRecord.findUnique({
+      where: { id: paymentId },
+      select: { remittanceSnapshot: true },
+    });
+    const snap = payment?.remittanceSnapshot;
+    if (snap && typeof snap === "object" && !Array.isArray(snap)) {
+      const row = snap as Record<string, unknown>;
+      return {
+        bankName: String(row.bankName ?? ""),
+        branchName: String(row.branchName ?? ""),
+        bankCode: String(row.bankCode ?? ""),
+        accountNo: String(row.accountNo ?? ""),
+        accountName: String(row.accountName ?? ""),
+      };
+    }
+  }
+  const setting = await prisma.operationSetting.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
+  return {
+    bankName: setting.remitBankName,
+    branchName: setting.remitBranchName,
+    bankCode: setting.remitBankCode,
+    accountNo: setting.remitAccountNo,
+    accountName: setting.remitAccountName,
+  };
+}
+
+function contractBodyFrozen(status: ContractStatus) {
+  return status === ContractStatus.SIGNED
+    || status === ContractStatus.RENEWED
+    || status === ContractStatus.NOT_RENEWED
+    || status === ContractStatus.PENDING_SEAL;
+}
+
+async function presentContractBody(row: {
+  status: ContractStatus;
+  bodySnapshot: string;
+  fillSnapshot?: unknown;
+  paymentId?: string | null;
+}) {
+  let body = ensureContractHtml(row.bodySnapshot);
+  if (contractBodyFrozen(row.status)) return body;
+  const fill = contractFillSnapshotSchema.safeParse(row.fillSnapshot);
+  if (fill.success) {
+    body = applyContractTermDatesToBody(body, fill.data);
+  }
+  body = applyContractRemittanceToBody(body, await remittanceForContract(row.paymentId));
+  return body;
+}
+
 export async function getContract(actor: SessionActor, id: string) {
   const row = await loadReadable(actor, id);
-  const body = ensureContractHtml(row.bodySnapshot);
-  if (body !== row.bodySnapshot) {
-    await prisma.contractRecord.update({ where: { id: row.id }, data: { bodySnapshot: body } }).catch(() => undefined);
+  const stored = ensureContractHtml(row.bodySnapshot);
+  if (stored !== row.bodySnapshot && !contractBodyFrozen(row.status)) {
+    await prisma.contractRecord.update({ where: { id: row.id }, data: { bodySnapshot: stored } }).catch(() => undefined);
   }
+  const body = await presentContractBody({ ...row, bodySnapshot: stored });
   const fill = contractFillSnapshotSchema.safeParse(row.fillSnapshot);
   const certMap = await certificateUntilByApplicationIds([row.applicationId]);
   const certificateValidUntil = row.applicationId ? certMap.get(row.applicationId) ?? null : null;
-  return { ...summary(row, certificateValidUntil), body, templateId: row.templateId, fill: fill.success ? fill.data : null };
+  const sealReturns = await prisma.contractSealReturn.findMany({
+    where: { contractId: row.id },
+    include: { returnedBy: { select: { displayName: true } } },
+    orderBy: { returnedAt: "desc" },
+  });
+  return {
+    ...summary(row, certificateValidUntil),
+    body,
+    templateId: row.templateId,
+    fill: fill.success ? fill.data : null,
+    sealReturns: sealReturns.map((item) => ({
+      id: item.id,
+      pdfFileId: item.pdfFileId,
+      contentRevision: item.contentRevision,
+      uploadedAt: item.uploadedAt?.toISOString() ?? null,
+      returnedAt: item.returnedAt.toISOString(),
+      returnedById: item.returnedById,
+      returnedByName: item.returnedBy.displayName,
+      reasonCode: item.reasonCode,
+      reasonNote: item.reasonNote,
+    })),
+  };
 }
 
 function fillOf(
@@ -470,9 +545,13 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
     partyBTaxId: input.partyBTaxId || organization.taxId || "",
   }, { issuedOn: "" });
   // 有 bodySnapshot＝本合約微調後全文；否則依範本代換。皆不寫回範本。
-  const bodySnapshot = input.bodySnapshot?.trim()
+  const drafted = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
     : renderedBody(template.body, organization, contractNo, fill);
+  const bodySnapshot = applyContractRemittanceToBody(
+    applyContractTermDatesToBody(drafted, fill),
+    await remittanceForContract(paymentId),
+  );
   const created = await prisma.$transaction(async (tx) => {
     const row = await tx.contractRecord.create({
       data: {
@@ -568,7 +647,7 @@ export async function applyContractStartAfterSecondReview(
     startsOn: previous.data.startsOn || issuedOn,
     expiresOn: previous.data.expiresOn || certificateDefaultUntil(issuedOn, months),
   };
-  const bodySnapshot = alreadyIssued
+  const drafted = alreadyIssued
     ? contract.bodySnapshot
     : refillContractBodyFields(contract.bodySnapshot, {
       organizationName: contract.organization.organizationName,
@@ -576,6 +655,8 @@ export async function applyContractStartAfterSecondReview(
       contractNo: contract.contractNo,
       ...fill,
     });
+  const remittance = await remittanceForContract(contract.paymentId);
+  const bodySnapshot = applyContractRemittanceToBody(applyContractTermDatesToBody(drafted, fill), remittance);
   const updated = await tx.contractRecord.update({
     where: { id: contract.id },
     data: {
@@ -708,7 +789,8 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
   const draftedBody = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
     : renderedBody(template.body, contract.organization, contract.contractNo, fill);
-  const bodySnapshot = fill.issuedOn ? applyContractIssuedOnToBody(draftedBody, fill.issuedOn) : draftedBody;
+  const datedBody = applyContractTermDatesToBody(draftedBody, fill);
+  const bodySnapshot = applyContractRemittanceToBody(datedBody, await remittanceForContract(contract.paymentId));
   await prisma.$transaction(async (tx) => {
     const result = await tx.contractRecord.updateMany({
       where: {
@@ -846,10 +928,7 @@ export async function readContractPdf(actor: SessionActor, storage: StorageAdapt
   if (contract.status !== ContractStatus.ISSUED && contract.status !== ContractStatus.PENDING_SEAL && contract.status !== ContractStatus.VOID) {
     throw new ApiError(404, ErrorCodes.NOT_FOUND, "這份合約還沒有 PDF");
   }
-  const body = ensureContractHtml(contract.bodySnapshot);
-  if (body !== contract.bodySnapshot) {
-    await prisma.contractRecord.update({ where: { id: contract.id }, data: { bodySnapshot: body } }).catch(() => undefined);
-  }
+  const body = await presentContractBody(contract);
   const { loadSealBytes } = await import("./contract-seals");
   const seals = await loadSealBytes(storage);
   const bytes = await renderIssuedContractPdf(
@@ -962,26 +1041,40 @@ export async function confirmContractSeal(actor: SessionActor, id: string, expec
 }
 
 /** 用印不合格時退回待上傳，業者須重新下載後再上傳。 */
-export async function returnContractSeal(actor: SessionActor, id: string, expectedVersion: number) {
+export async function returnContractSeal(actor: SessionActor, id: string, input: unknown) {
   await assertFeature(actor, "contracts.issue");
   assertContractId(id);
+  const parsed = returnContractSealSchema.parse(input);
   const contract = await prisma.contractRecord.findUnique({ where: { id } });
   if (!contract) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
   if (contract.status !== ContractStatus.PENDING_SEAL) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這份合約目前不是未核簽約");
-  const result = await prisma.contractRecord.updateMany({
-    where: { id, status: ContractStatus.PENDING_SEAL, version: expectedVersion },
-    data: {
-      status: ContractStatus.ISSUED,
-      pdfFileId: null,
-      signedById: null,
-      signedAt: null,
-      signerName: null,
-      signerTitle: null,
-      downloadedContentRevision: 0,
-      version: { increment: 1 },
-    },
+  await prisma.$transaction(async (tx) => {
+    const result = await tx.contractRecord.updateMany({
+      where: { id, status: ContractStatus.PENDING_SEAL, version: parsed.expectedVersion },
+      data: {
+        status: ContractStatus.ISSUED,
+        pdfFileId: null,
+        signedById: null,
+        signedAt: null,
+        signerName: null,
+        signerTitle: null,
+        downloadedContentRevision: 0,
+        version: { increment: 1 },
+      },
+    });
+    if (result.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "合約已被更新，請重新載入");
+    await tx.contractSealReturn.create({
+      data: {
+        contractId: id,
+        pdfFileId: contract.pdfFileId,
+        contentRevision: contract.contentRevision,
+        uploadedAt: contract.signedAt,
+        returnedById: actor.id,
+        reasonCode: parsed.reasonCode,
+        reasonNote: parsed.reasonNote,
+      },
+    });
   });
-  if (result.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "合約已被更新，請重新載入");
   await prisma.auditLog.create({
     data: {
       actorId: actor.id,
@@ -989,7 +1082,7 @@ export async function returnContractSeal(actor: SessionActor, id: string, expect
       entityType: "ContractRecord",
       entityId: id,
       requestId: crypto.randomUUID(),
-      safeChanges: { contractNo: contract.contractNo, status: ContractStatus.ISSUED },
+      safeChanges: { contractNo: contract.contractNo, status: ContractStatus.ISSUED, reasonCode: parsed.reasonCode, reasonNote: parsed.reasonNote },
     },
   });
   return getContract(actor, id);

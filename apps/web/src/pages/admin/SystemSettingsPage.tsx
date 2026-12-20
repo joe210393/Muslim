@@ -36,6 +36,8 @@ export function SystemSettingsPage() {
 
   const [dueDays, setDueDays] = useState("14");
   const [bankName, setBankName] = useState("");
+  const [branchName, setBranchName] = useState("");
+  const [bankCode, setBankCode] = useState("");
   const [accountNo, setAccountNo] = useState("");
   const [accountName, setAccountName] = useState("");
   const [renewalDiscountPercent, setRenewalDiscountPercent] = useState("0");
@@ -45,6 +47,8 @@ export function SystemSettingsPage() {
     setMb(String(setting.data.attachmentMaxMb));
     setDueDays(String(setting.data.paymentDueDays));
     setBankName(setting.data.remitBankName);
+    setBranchName(setting.data.remitBranchName ?? "");
+    setBankCode(setting.data.remitBankCode ?? "");
     setAccountNo(setting.data.remitAccountNo);
     setAccountName(setting.data.remitAccountName);
     setRenewalDiscountPercent(String(setting.data.renewalDiscountPercent ?? 0));
@@ -72,7 +76,7 @@ export function SystemSettingsPage() {
     <div className="space-y-6">
       <AdminPageHeader
         title="設定"
-        description="可隨時重新設定收款銀行、帳號與戶名。儲存後，業者端尚未繳清的匯款單會顯示最新帳戶。附件、客服、郵件與金鑰依權限顯示。"
+        description="可隨時重新設定收款銀行、分行、代碼、帳號與戶名。儲存後只影響之後新開的匯款單；已開立的匯款單保留當時快照。附件、客服、郵件與金鑰依權限顯示。"
       />
       <NoticeText notice={notice} />
       {canPayments ? (
@@ -93,7 +97,7 @@ export function SystemSettingsPage() {
         <Card>
           <h2 className="text-lg font-semibold">收款帳戶（可重新設定）</h2>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            核准方案時產生的匯款單會帶這裡的銀行／帳號／戶名。可隨時修改後再按儲存；清空並儲存則業者端顯示「待管理員設定」。繳費期限變更不回寫已產生單據的到期日。
+            核准方案時產生的匯款單會保存當下銀行／分行／代碼／帳號／戶名。之後修改設定不回寫已開立匯款單，也不改已簽約合約。清空並儲存則新單顯示「待管理員設定」。繳費期限變更不回寫已產生單據的到期日。
           </p>
           {setting.data.remitBankName || setting.data.remitAccountNo || setting.data.remitAccountName ? (
             <p className="mt-3 rounded-md bg-[var(--panel)] px-3 py-2 text-sm text-[var(--muted)]">
@@ -106,8 +110,14 @@ export function SystemSettingsPage() {
             <Field label="繳費期限（天）" required hint="核准當天起算，到第 N 天台北時間 23:59 為止。可填 1 到 90。">
               <TextInput inputMode="numeric" value={dueDays} onChange={(event) => setDueDays(event.target.value)} />
             </Field>
-            <Field label="收款銀行" hint="含分行與銀行代碼，例如「○○銀行 ○○分行（代碼 000）」。">
+            <Field label="收款銀行" hint="銀行名稱。既有資料若已把分行寫在這一欄，可維持原值。">
               <TextInput value={bankName} onChange={(event) => setBankName(event.target.value)} placeholder="可重新輸入覆蓋" />
+            </Field>
+            <Field label="分行">
+              <TextInput value={branchName} onChange={(event) => setBranchName(event.target.value)} placeholder="可空白" />
+            </Field>
+            <Field label="銀行代碼">
+              <TextInput value={bankCode} onChange={(event) => setBankCode(event.target.value)} placeholder="可空白" />
             </Field>
             <Field label="帳號" hint="只填數字與 -。">
               <TextInput inputMode="numeric" value={accountNo} onChange={(event) => setAccountNo(event.target.value)} placeholder="可重新輸入覆蓋" />
@@ -123,6 +133,8 @@ export function SystemSettingsPage() {
               variant="secondary"
               onClick={() => {
                 setBankName("");
+                setBranchName("");
+                setBankCode("");
                 setAccountNo("");
                 setAccountName("");
                 setNotice(null);
@@ -234,6 +246,8 @@ export function SystemSettingsPage() {
     const fresh = await client.fetchQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
     setDueDays(String(fresh.paymentDueDays));
     setBankName(fresh.remitBankName);
+    setBranchName(fresh.remitBranchName ?? "");
+    setBankCode(fresh.remitBankCode ?? "");
     setAccountNo(fresh.remitAccountNo);
     setAccountName(fresh.remitAccountName);
     setNotice("已還原為目前已儲存的收款帳戶");
@@ -296,6 +310,8 @@ export function SystemSettingsPage() {
       await services.saveOperationSetting({
         paymentDueDays: days,
         remitBankName: bankName.trim(),
+        remitBranchName: branchName.trim(),
+        remitBankCode: bankCode.trim(),
         remitAccountNo: accountNo.trim(),
         remitAccountName: accountName.trim(),
         expectedVersion: latest.version,

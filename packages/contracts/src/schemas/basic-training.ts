@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidDateOnly } from "../domain/certification";
 import { companyTrainingRequestStatusSchema, courseDeliverySchema, trainingTrackSchema } from "./common";
 import { youtubeVideoId } from "../domain/platform-defaults";
 import { planWizardCardIdSchema } from "../domain/plan-selection-wizard";
@@ -164,8 +165,8 @@ export const companyTrainingRequestSchema = z.object({
 
 export const companyTrainingRequestWriteSchema = z.object({
   headcount: z.number().int().positive(),
-  preferredStartsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  preferredEndsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  preferredStartsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "希望開始日不是有效的日曆日期"),
+  preferredEndsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "希望結束日不是有效的日曆日期"),
   delivery: courseDeliverySchema.default("OFFLINE"),
   location: z.string().trim().max(200).default(""),
   note: z.string().trim().max(2000).default(""),
@@ -195,8 +196,8 @@ export const trainingCertificateSchema = z.object({
 export const trainingCertificateWriteSchema = z.object({
   enrollmentId: z.string().uuid(),
   certificateNo: z.string().trim().min(1).max(64),
-  issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "核發日不是有效的日曆日期"),
+  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "到期日不是有效的日曆日期"),
 });
 
 export type TrainingPolicy = z.infer<typeof trainingPolicySchema>;

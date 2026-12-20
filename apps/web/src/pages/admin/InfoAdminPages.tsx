@@ -24,9 +24,10 @@ import {
   isExpiryDateRenewalDue,
   daysUntilDateOnly,
   renderContractBody,
-  applyContractIssuedOnToBody,
+  applyContractTermDatesToBody,
   defaultContractDateFields,
   contractTermDateIssue,
+  CONTRACT_SEAL_RETURN_REASONS,
   reportFieldId,
   siteCheckAcknowledged,
   siteReviewDateSlotFromAt,
@@ -674,6 +675,9 @@ export function IssuedContractDetailPage() {
   const [editing, setEditing] = useState(params.get("edit") === "1");
   const [notice, setNotice] = useState<Notice>(null);
   const [recalling, setRecalling] = useState(false);
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [reasonCode, setReasonCode] = useState<(typeof CONTRACT_SEAL_RETURN_REASONS)[number]["code"]>("MISSING_COMPANY_SEAL");
+  const [reasonNote, setReasonNote] = useState("");
   useEffect(() => {
     if (item && item.status !== "ISSUED" && item.status !== "PREPARED") setEditing(false);
   }, [item]);
@@ -715,7 +719,7 @@ export function IssuedContractDetailPage() {
                 ? "（與證書效期相同，可於核發證書調整）"
                 : item.fill?.expiresOn
                   ? "（尚無證書，暫依合約到期日）"
-                  : "（尚無證書，暫依簽署日＋一年）"}
+                  : "（尚無證書，尚未寫入合約到期日）"}
             </p>
           ) : null}
           {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays) ? (
@@ -760,18 +764,10 @@ export function IssuedContractDetailPage() {
                 <Button
                   type="button"
                   variant="secondary"
-                  onClick={async () => {
-                    if (!window.confirm("確定退回這份上傳檔？業者須重新下載後再上傳。")) return;
-                    setNotice(null);
-                    try {
-                      await services.returnContractSeal(item.id, { expectedVersion: item.version });
-                      await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
-                      await client.invalidateQueries({ queryKey: ["admin-contracts"] });
-                      await invalidateWorkspaceDesk(client);
-                      setNotice("已退回，業者須重新下載並上傳。");
-                    } catch (error) {
-                      setNotice(failNotice(error instanceof ClientError ? error.message : "退回失敗"));
-                    }
+                  onClick={() => {
+                    setReasonCode("MISSING_COMPANY_SEAL");
+                    setReasonNote("");
+                    setReturnOpen(true);
                   }}
                 >
                   退回重傳
@@ -825,7 +821,58 @@ export function IssuedContractDetailPage() {
           ) : (
             <ContractBodyViewWithSeals body={item.body} />
           )}
+          {(item.sealReturns ?? []).length > 0 ? (
+            <div className="mt-4 space-y-2">
+              <h3 className="font-medium">退回歷程</h3>
+              {(item.sealReturns ?? []).map((row) => (
+                <p key={row.id} className="text-sm text-[var(--muted)]">
+                  {formatTaipei(row.returnedAt)} · {row.returnedByName} · 第 {row.contentRevision} 版
+                  {row.uploadedAt ? ` · 原上傳 ${formatTaipei(row.uploadedAt)}` : ""}
+                  · {CONTRACT_SEAL_RETURN_REASONS.find((reason) => reason.code === row.reasonCode)?.label ?? row.reasonCode}
+                  {row.reasonNote ? `：${row.reasonNote}` : ""}
+                </p>
+              ))}
+            </div>
+          ) : null}
         </Card>
+      ) : null}
+      {returnOpen && item ? (
+        <Modal title="退回重傳" onClose={() => setReturnOpen(false)}>
+          <div className="space-y-3">
+            <Field label="退回原因" required>
+              <SelectInput value={reasonCode} onChange={(event) => setReasonCode(event.target.value as typeof reasonCode)}>
+                {CONTRACT_SEAL_RETURN_REASONS.map((reason) => (
+                  <option key={reason.code} value={reason.code}>{reason.label}</option>
+                ))}
+              </SelectInput>
+            </Field>
+            <Field label="補充說明" hint="選擇其他原因時必填。">
+              <TextArea value={reasonNote} onChange={(event) => setReasonNote(event.target.value)} />
+            </Field>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                onClick={async () => {
+                  setNotice(null);
+                  try {
+                    await services.returnContractSeal(item.id, { expectedVersion: item.version, reasonCode, reasonNote });
+                    await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
+                    await client.invalidateQueries({ queryKey: ["admin-contracts"] });
+                    await client.invalidateQueries({ queryKey: ["contracts"] });
+                    await invalidateWorkspaceDesk(client);
+                    setReturnOpen(false);
+                    setNotice("已退回，業者須重新下載並上傳。");
+                  } catch (error) {
+                    setNotice(failNotice(error instanceof ClientError ? error.message : "退回失敗"));
+                  }
+                }}
+              >
+                確認退回
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setReturnOpen(false)}>取消</Button>
+            </div>
+          </div>
+        </Modal>
       ) : null}
     </div>
   );
@@ -976,10 +1023,10 @@ function ContractReviseForm({
     setBodySnapshot(autoRenderedBody);
   }, [autoRenderedBody, bodyDirty]);
   useEffect(() => {
-    if (!issuedOn) return;
-    setBodySnapshot((current) => applyContractIssuedOnToBody(current, issuedOn));
+    if (!issuedOn && !startsOn && !expiresOn) return;
+    setBodySnapshot((current) => applyContractTermDatesToBody(current, { issuedOn, startsOn, expiresOn }));
     setBodyEditorKey((key) => key + 1);
-  }, [issuedOn]);
+  }, [issuedOn, startsOn, expiresOn]);
   return (
     <form
       className="mt-4 space-y-4 rounded-md border border-amber-200 bg-amber-50 p-3"
@@ -1090,7 +1137,7 @@ function ContractReviseForm({
         </Field>
       </div>
       <p className="text-sm text-[var(--muted)]">
-        儲存後會同步寫入系統日期、合約全文與待蓋章 PDF。正式條文如何分開寫發出日、生效日與到期日，仍待業務方定案；目前全文的發出日期欄會跟發出日期一致。
+        儲存後會同步寫入系統日期、合約全文與待蓋章 PDF。有效期間依生效日與到期日寫入民國年月日；發出日期欄與立約頁日期跟發出日期一致。
         {item.status === "ISSUED" ? " 若業者已下載舊版，修改後須重新下載最新版。" : ""}
       </p>
       <div className="space-y-4 text-sm">

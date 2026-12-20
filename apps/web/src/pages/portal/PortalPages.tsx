@@ -829,7 +829,11 @@ export function ApplicationEditPage() {
   const categories = useQuery({ queryKey: ["categories"], queryFn: () => services.categories() });
   function markDirty(value: boolean) {
     setDirty(value);
-    if (value) setPreviewed(false);
+    if (value) {
+      setPreviewed(false);
+      setDraft((current) => (current?.declarationAccepted ? { ...current, declarationAccepted: false } : current));
+      setMessage(null);
+    }
   }
   const uploadLimit = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const maxFileLabel = `${uploadLimit.data?.attachmentMaxMb ?? 10} MB`;
@@ -869,11 +873,13 @@ export function ApplicationEditPage() {
           || next.contactPhone !== app.contactPhone
           || next.businessRegistrationName !== app.businessRegistrationName
           || next.businessRegistrationAddress !== app.businessRegistrationAddress;
-        setDraft(next);
-        if (changed) markDirty(true);
+        const seeded = app.status === "NEED_SUPPLEMENT" ? { ...next, declarationAccepted: false } : next;
+        setDraft(seeded);
+        if (changed || app.status === "NEED_SUPPLEMENT") markDirty(changed || app.declarationAccepted);
         return;
       }
-      setDraft(app);
+      setDraft(app.status === "NEED_SUPPLEMENT" ? { ...app, declarationAccepted: false } : app);
+      if (app.status === "NEED_SUPPLEMENT" && app.declarationAccepted) markDirty(true);
       return;
     }
 
@@ -889,7 +895,8 @@ export function ApplicationEditPage() {
         setConflictServer(app);
         return;
       }
-      setDraft(app);
+      setDraft({ ...app, declarationAccepted: false });
+      setMessage(`已載入最新資料。版本 ${app.version}，時間 ${formatTaipei(app.updatedAt)}`);
       return;
     }
     const sameAttachments = draft.attachments.length === app.attachments.length
@@ -1047,14 +1054,17 @@ export function ApplicationEditPage() {
           {keepLocalEdit ? <p className="text-sm">已保留本次編輯內容，供你對照後人工合併。儲存前請先重新載入最新資料，或把要保留的欄位抄到最新版本。</p> : null}
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => {
-              setDraft(conflictServer);
+              const latest = { ...conflictServer, declarationAccepted: false };
+              setDraft(latest);
               setStep(0);
               setDirty(false);
               setPreviewed(false);
+              setConfirm(false);
               setConflictServer(null);
               setConflictCompare(false);
               setKeepLocalEdit(false);
               setError(null);
+              setMessage(`已載入最新資料。版本 ${latest.version}，時間 ${formatTaipei(latest.updatedAt)}`);
               void client.setQueryData(["application", applicationId], conflictServer);
             }}>重新載入最新資料</Button>
             <Button variant="secondary" onClick={() => setConflictCompare(true)}>比較修改內容</Button>
@@ -1107,7 +1117,7 @@ export function ApplicationEditPage() {
                   <div key={file.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                     {file.mimeType === "application/pdf" ? <OpenPdfButton fileId={file.fileId} name={file.originalName} /> : <span>{file.originalName}</span>}
                     <span className="text-[var(--muted)]">{formatBytes(file.sizeBytes)}</span>
-                    <button className="text-[var(--link)]" type="button" onClick={async () => { await services.removeAttachment(draft.id, file.id); setPreviewed(false); await client.invalidateQueries({ queryKey: ["application", applicationId] }); }}>移除</button>
+                    <button className="text-[var(--link)]" type="button" onClick={async () => { await services.removeAttachment(draft.id, file.id); setPreviewed(false); setDraft((current) => current ? { ...current, declarationAccepted: false } : current); setMessage(null); await client.invalidateQueries({ queryKey: ["application", applicationId] }); }}>移除</button>
                   </div>
                 ))}
                 <AttachmentImages files={files} />
@@ -1135,6 +1145,7 @@ export function ApplicationEditPage() {
                       }
                       setMessage("附件已上傳");
                       setPreviewed(false);
+                      setDraft((current) => current ? { ...current, declarationAccepted: false } : current);
                       await client.invalidateQueries({ queryKey: ["application", applicationId] });
                     } catch (reason) {
                       setError(reason instanceof ClientError ? reason.message : "上傳失敗");
@@ -1203,6 +1214,7 @@ export function ApplicationEditPage() {
           onUse={async (file) => {
             await services.upload(draft.id, adjust.key, file);
             setPreviewed(false);
+            setDraft((current) => current ? { ...current, declarationAccepted: false } : current);
             setMessage("照片已上傳，可以在下方查看。");
             // 對話框還沒關完前不重抓列表，避免附件預覽 blob 邊換邊 revoke。
           }}

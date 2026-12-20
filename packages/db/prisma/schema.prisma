@@ -216,6 +216,7 @@ model User {
   editedContractTemplates ContractTemplate[] @relation("TemplateEditor")
   issuedContracts         ContractRecord[]   @relation("ContractIssuer")
   signedContracts         ContractRecord[]   @relation("ContractSigner")
+  contractSealReturns     ContractSealReturn[] @relation("ContractSealReturnActor")
   features                UserFeature[]
   savedReports            SavedReport[]
   recordedPayments        PaymentRecord[] @relation("PaymentRecorder")
@@ -490,6 +491,7 @@ model FileObject {
   contractFaces        ContractRecord[]        @relation("ContractFace")
   contractSignatures   ContractRecord[]        @relation("ContractSignature")
   contractDocuments    ContractRecord[]        @relation("ContractPdf")
+  contractSealReturnPdfs ContractSealReturn[]  @relation("ContractSealReturnPdf")
   contractCompanySeal  ContractSealSetting?    @relation("ContractCompanySeal")
   contractPersonSeal   ContractSealSetting?    @relation("ContractPersonSeal")
   basicModuleMaterials BasicTrainingModule[]   @relation("BasicModuleMaterial")
@@ -1155,6 +1157,8 @@ model OperationSetting {
   /** 匯款單繳費期限（核准後幾天）與收款帳戶；帳戶未填時匯款單顯示「待設定」。 */
   paymentDueDays        Int      @default(14) @map("payment_due_days")
   remitBankName         String   @default("") @map("remit_bank_name") @db.VarChar(120)
+  remitBranchName       String   @default("") @map("remit_branch_name") @db.VarChar(80)
+  remitBankCode         String   @default("") @map("remit_bank_code") @db.VarChar(16)
   remitAccountNo        String   @default("") @map("remit_account_no") @db.VarChar(40)
   remitAccountName      String   @default("") @map("remit_account_name") @db.VarChar(120)
   /** 核帳後依序分派承辦的游標（對啟用中 CASE_OFFICER 名單取模）。 */
@@ -1223,11 +1227,32 @@ model ContractRecord {
   pdfFile       FileObject?      @relation("ContractPdf", fields: [pdfFileId], references: [id], onDelete: Restrict)
   issuedBy      User             @relation("ContractIssuer", fields: [issuedById], references: [id], onDelete: Restrict)
   signedBy      User?            @relation("ContractSigner", fields: [signedById], references: [id], onDelete: Restrict)
+  sealReturns   ContractSealReturn[]
 
   @@index([organizationId, status])
   @@index([applicationId])
   @@index([paymentId])
   @@map("contracts")
+}
+
+/** 用印退回歷程。退回後合約回到待上傳，原始上傳檔仍保留在這筆紀錄。 */
+model ContractSealReturn {
+  id                 String   @id @default(uuid()) @db.Uuid
+  contractId         String   @map("contract_id") @db.Uuid
+  pdfFileId          String?  @map("pdf_file_id") @db.Uuid
+  contentRevision    Int      @map("content_revision")
+  uploadedAt         DateTime? @map("uploaded_at") @db.Timestamptz(6)
+  returnedAt         DateTime @default(now()) @map("returned_at") @db.Timestamptz(6)
+  returnedById       String   @map("returned_by_id") @db.Uuid
+  reasonCode         String   @map("reason_code") @db.VarChar(40)
+  reasonNote         String   @default("") @map("reason_note") @db.VarChar(300)
+
+  contract   ContractRecord @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  pdfFile    FileObject?    @relation("ContractSealReturnPdf", fields: [pdfFileId], references: [id], onDelete: Restrict)
+  returnedBy User           @relation("ContractSealReturnActor", fields: [returnedById], references: [id], onDelete: Restrict)
+
+  @@index([contractId, returnedAt])
+  @@map("contract_seal_returns")
 }
 
 model SavedReport {
@@ -1386,6 +1411,8 @@ model PaymentRecord {
   voidReason       String        @default("") @map("void_reason") @db.VarChar(200)
   /** 選方案時業者填的人員／驗證勾選快照；報價與發約可沿用。 */
   applicantSnapshot Json?        @map("applicant_snapshot")
+  /** 開立匯款單當下的收款銀行、分行、代碼、帳號、戶名。之後改全域設定不回寫。 */
+  remittanceSnapshot Json?       @map("remittance_snapshot")
   /** 會計核帳後依序分派的承辦；確認合約與建申請時沿用。 */
   assignedOfficerId String?      @map("assigned_officer_id") @db.Uuid
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)

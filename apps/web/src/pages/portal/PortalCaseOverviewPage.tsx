@@ -935,10 +935,14 @@ export function PortalCaseOverviewPage() {
   );
 
   if (loading) return <p>載入中…</p>;
+  if (payments.isError || contracts.isError || applications.isError || organization.isError) {
+    return <p>無法載入驗證歷程，請稍後再試。</p>;
+  }
 
   return (
     <div className="co-page space-y-4">
       <PageHeader eyebrow="業者會員區" title="驗證歷程" />
+      {payments.isFetching || contracts.isFetching || applications.isFetching ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
 
       {bundles.length === 0 ? (
         <Empty title="還沒有進行中的案件" body="請先到選方案送出方案。" />

@@ -183,6 +183,14 @@
 | ContractRecord | 人像檔 | faceFileId | face_file_id | uuid；JPEG 或 PNG，最短邊 120 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 手寫簽名檔 | signatureFileId | signature_file_id | uuid；PNG，需有筆畫 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 合約 PDF | pdfFileId | pdf_file_id | uuid；內含簽名與人像 | 是 | 否 | 簽署後產生 | 高 | 簽署時產生 |
+| ContractSealReturn | 退回合約 | contractId | contract_id | uuid；指向被退回的合約 | 否 | 退回時寫入 | 否 | 中 | 寫入後不改 |
+| ContractSealReturn | 原始上傳檔 | pdfFileId | pdf_file_id | uuid；退回前業者上傳的蓋章 PDF | 是 | 退回時保留 | 否 | 高 | 寫入後不改 |
+| ContractSealReturn | 文件版次 | contentRevision | content_revision | int；退回當時的內容版次 | 否 | 退回時寫入 | 否 | 低 | 寫入後不改 |
+| ContractSealReturn | 上傳時間 | uploadedAt | uploaded_at | timestamptz；業者上傳該份 PDF 的時間 | 是 | 退回時保留 | 否 | 低 | 寫入後不改 |
+| ContractSealReturn | 退回時間 | returnedAt | returned_at | timestamptz；無 | 否 | server 寫入 | 否 | 低 | 寫入後不改 |
+| ContractSealReturn | 退回人員 | returnedById | returned_by_id | uuid；承辦或管理員 | 否 | 退回時寫入 | 否 | 中 | 寫入後不改 |
+| ContractSealReturn | 退回原因 | reasonCode | reason_code | string；缺章、錯版、內容不完整、掃描不清、缺頁、日期錯誤或其他 | 否 | 退回必填 | 否 | 低 | 寫入後不改 |
+| ContractSealReturn | 退回補充 | reasonNote | reason_note | string；最多 300 字；選其他原因時必填 | 否 | 否 | 否 | 低 | 寫入後不改 |
 | ContractSealSetting | 公司大章檔 | companySealFileId | company_seal_file_id | uuid；JPEG 或 PNG | 是 | 否 | 管理員上傳 | 中 | 合約管理／大小章上傳 |
 | ContractSealSetting | 負責人小章檔 | personSealFileId | person_seal_file_id | uuid；JPEG 或 PNG | 是 | 否 | 管理員上傳 | 中 | 合約管理／大小章上傳 |
 | ContractSealSetting | 公司大章 X | companySealX | company_seal_x | float；甲方欄位寬度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
@@ -194,7 +202,9 @@
 | OperationSetting | 證書預設月數 | certificateTermMonths | certificate_term_months | int；1–36。只在新發證書時帶出到期日，已核發證書不回寫 | 否 | 必填 | 否 | 低 | 有 applications.decide 可改 |
 | OperationSetting | 附件大小 | attachmentMaxBytes | attachment_max_bytes | int；1–200 MB。申請附件單檔上限，文件欄可含 PDF、JPEG、PNG、MP4、WebM。照片欄仍只收 JPEG、PNG | 否 | 必填 | 否 | 低 | 有 users.manage，在管理／設定修改 |
 | OperationSetting | 繳費期限天數 | paymentDueDays | payment_due_days | int；1–90。管理員核准方案當天起算，截止於台北時間第 N 天 23:59:59；預設天數待業主確認 | 否 | 必填 | 否 | 低 | 有 payments.manage（方案與收款設定）可改；不回寫已產生的匯款單 |
-| OperationSetting | 收款銀行 | remitBankName | remit_bank_name | string；最多 120 字，含分行與銀行代碼；未填時匯款單顯示待設定 | 否 | 否 | 否 | 低 | 有 payments.manage 可改 |
+| OperationSetting | 收款銀行 | remitBankName | remit_bank_name | string；最多 120 字；未填時匯款單顯示待設定。既有資料可能仍含分行與代碼 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
+| OperationSetting | 收款分行 | remitBranchName | remit_branch_name | string；最多 80 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
+| OperationSetting | 收款銀行代碼 | remitBankCode | remit_bank_code | string；最多 16 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
 | OperationSetting | 收款帳號 | remitAccountNo | remit_account_no | string；最多 40 字，只能數字與 - | 否 | 否 | 否 | 中 | 有 payments.manage 可改 |
 | OperationSetting | 收款戶名 | remitAccountName | remit_account_name | string；最多 120 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改 |
 | OperationSetting | 承辦輪派索引 | officerRoundRobinIndex | officer_round_robin_index | int；啟用中 CASE_OFFICER ≥2 人時，核帳成功遞增取下一位 | 否 | server 寫入 | 否 | 低 | 核帳交易內更新；單人時不依賴此欄 |
@@ -247,6 +257,7 @@
 | PaymentRecord | 方案 | planId | plan_id | uuid；必須是既有方案 | 否 | 登錄必填 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 方案名稱快照 | planName | plan_name | string；最多 80 字 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員與驗證類別／項目勾選；未核案件核定與發約帶入 | 是 | 選方案寫入 | 否 | 中 | 寫入後不改 |
+| PaymentRecord | 收款資料快照 | remittance | remittance_snapshot | json；銀行、分行、代碼、帳號、戶名；之後改全域設定不回寫 | 是 | 開立匯款單時寫入 | 否 | 中 | 開單時寫入後不改 |
 | PaymentRecord | 付款金額 | amount | amount | int；新台幣整數元 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款；退回單據＝RECEIPT_RETURNED 待補繳費證明。案件表付款欄：QUOTED 顯示 —，其後為未付款／待補繳費證明／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；會計核帳寫 PAID 並分派承辦；申請仍須承辦確認合約（PREPARED） |
 | PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59；未付款或待補繳費證明可手動展延，且必須晚於目前截止日 | 是 | 核准時寫入 | 後台可展延 | 低 | 核准時寫入；未付款或待補繳費證明可由有核帳／報價權限者展延；退回單據時取原期限與退回日起 7 天較晚者 |

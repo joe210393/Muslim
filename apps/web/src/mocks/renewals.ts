@@ -7,6 +7,8 @@ import {
   emptyRenewalSurveyAnswers,
   nextRenewalRemindOn,
   paymentApplicantSnapshotSchema,
+  renewalApplicantCanContinue,
+  renewalPendingOutsideWindow,
   renewalPriorDetailsSchema,
   renewalSurveyAnswersSchema,
   renewalSurveyDraftSchema,
@@ -56,14 +58,15 @@ function priorFromPayment(
   platform: PlatformState,
   data: DemoDataset,
   organizationId: string,
+  applicationId: string,
   categoryCode?: string | null,
-): { prior: RenewalPriorDetails; paymentId: string | null; label: string } {
+): { prior: RenewalPriorDetails; paymentId: string | null; label: string; contractId: string | null; needsManualConfirm: boolean } {
   const org = data.organizations.find((item) => item.id === organizationId);
-  const paid = platform.payments
-    .filter((item) => item.organizationId === organizationId && (item.status ?? "PENDING") === "PAID" && (item.kind ?? "VERIFICATION") === "VERIFICATION")
-    .slice()
-    .sort((a, b) => String(b.paidAt ?? "").localeCompare(String(a.paidAt ?? "")));
-  const payment = paid[0] ?? null;
+  const contract = platform.contracts.find((item) => item.applicationId === applicationId && item.status !== "VOID") ?? null;
+  const payment = contract?.paymentId
+    ? platform.payments.find((item) => item.id === contract.paymentId && item.organizationId === organizationId) ?? null
+    : null;
+  const needsManualConfirm = !payment;
   const snap = payment?.applicantSnapshot
     ? paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot)
     : null;
@@ -96,11 +99,18 @@ function priorFromPayment(
     companyScale: s?.companyScale ?? org?.companyScale ?? "",
     staff,
   });
-  return { prior, paymentId: payment?.id ?? null, label: prior.planSummaryLabel || payment?.planName || "" };
+  return {
+    prior,
+    paymentId: payment?.id ?? null,
+    label: needsManualConfirm ? "" : (prior.planSummaryLabel || payment?.planName || ""),
+    contractId: contract?.id ?? null,
+    needsManualConfirm,
+  };
 }
 
-function present(platform: PlatformState, data: DemoDataset, row: MockRenewalCase): RenewalCaseItem {
+function present(platform: PlatformState, data: DemoDataset, row: MockRenewalCase, windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): RenewalCaseItem {
   const org = data.organizations.find((item) => item.id === row.organizationId);
+  const daysRemaining = daysUntilDateOnly(row.certificateValidUntil);
   return {
     id: row.id,
     organizationId: row.organizationId,
@@ -111,7 +121,9 @@ function present(platform: PlatformState, data: DemoDataset, row: MockRenewalCas
     certificateNo: row.certificateNo,
     certificateIssuedOn: row.certificateIssuedOn,
     certificateValidUntil: row.certificateValidUntil,
-    daysRemaining: daysUntilDateOnly(row.certificateValidUntil),
+    daysRemaining,
+    needsStaffConfirm: daysRemaining > windowDays && (row.intentStatus === "WILL_RENEW" || row.surveyStatus !== "NONE" || Boolean(row.resultingPaymentId)) && !row.completedAt,
+    needsManualConfirm: !row.priorPaymentId,
     planSummaryLabel: row.planSummaryLabel,
     priorDetails: row.priorDetails,
     intentStatus: row.intentStatus,
@@ -156,17 +168,14 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
     }
     if (!existing && (remaining > windowDays || remaining < 0)) continue;
     const app = data.applications.find((item) => item.id === cert.applicationId);
-    const contract = platform.contracts.find((item) => item.applicationId === cert.applicationId && (item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED"))
-      ?? platform.contracts.find((item) => item.organizationId === organizationId && item.status === "SIGNED")
-      ?? null;
     const category = data.categories.find((item) => item.id === app?.categoryId);
-    const built = priorFromPayment(platform, data, organizationId, category?.code);
+    const built = priorFromPayment(platform, data, organizationId, cert.applicationId, category?.code);
     if (!existing) {
       cases.push({
         id: crypto.randomUUID(),
         organizationId,
         certificationId: cert.id,
-        contractId: contract?.id ?? null,
+        contractId: built.contractId,
         priorPaymentId: built.paymentId,
         certificateNo: cert.certificateNo,
         certificateIssuedOn: cert.issuedOnDate,
@@ -185,30 +194,39 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
         version: 1,
         updatedAt: new Date().toISOString(),
       });
-    } else if (!existing.resultingPaymentId && existing.intentStatus !== "DECLINED") {
+    } else {
       existing.certificateNo = cert.certificateNo;
       existing.certificateIssuedOn = cert.issuedOnDate;
       existing.certificateValidUntil = cert.validUntilDate;
-      existing.contractId = existing.contractId ?? contract?.id ?? null;
-      existing.priorPaymentId = existing.priorPaymentId ?? built.paymentId;
-      existing.planSummaryLabel = existing.planSummaryLabel || built.label;
+      existing.contractId = existing.contractId ?? built.contractId;
+      existing.priorPaymentId = built.paymentId;
+      existing.planSummaryLabel = built.needsManualConfirm ? "" : (built.label || existing.planSummaryLabel);
+      if (!built.needsManualConfirm) existing.priorDetails = built.prior;
+      if (existing.intentStatus === "DEFERRED") existing.nextRemindOn = nextRenewalRemindOn(cert.validUntilDate);
     }
   }
 
   return cases
     .filter((item) => item.organizationId === organizationId)
     .sort((a, b) => a.certificateValidUntil.localeCompare(b.certificateValidUntil))
-    .map((item) => present(platform, data, item));
+    .map((item) => present(platform, data, item, windowDays))
+    .filter((item) => !renewalPendingOutsideWindow(item, windowDays) || item.intentStatus === "WILL_RENEW" || Boolean(item.resultingPaymentId) || Boolean(item.completedAt) || item.intentStatus === "DECLINED");
 }
 
 export function getRenewalCase(platform: PlatformState, actor: Actor, data: DemoDataset, id: string): RenewalCaseItem {
   listRenewalCases(platform, actor, data);
   const row = ensureRenewalCases(platform).find((item) => item.id === id && item.organizationId === actor.organizationId);
   if (!row) throw new ClientError("找不到續約案件", { status: 404, code: "NOT_FOUND" });
-  return present(platform, data, row);
+  const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+  const item = present(platform, data, row, windowDays);
+  if (renewalPendingOutsideWindow(item, windowDays)) {
+    throw new ClientError("證書效期已調整，目前不在續約提醒期間", { status: 404, code: "NOT_FOUND" });
+  }
+  return item;
 }
 
 export function decideRenewalIntent(platform: PlatformState, actor: Actor, data: DemoDataset, id: string, input: unknown): RenewalCaseItem {
+  listRenewalCases(platform, actor, data);
   const parsed = decideRenewalIntentSchema.parse(input);
   const row = ensureRenewalCases(platform).find((item) => item.id === id && item.organizationId === actor.organizationId);
   if (!row) throw new ClientError("找不到續約案件", { status: 404, code: "NOT_FOUND" });
@@ -216,6 +234,11 @@ export function decideRenewalIntent(platform: PlatformState, actor: Actor, data:
     throw new ClientError("資料已被更新，請重新整理後再試", { status: 409, code: "VERSION_CONFLICT" });
   }
   if (row.resultingPaymentId) throw new ClientError("此續約已送出選方案，不可再改意向", { status: 400, code: "VALIDATION_ERROR" });
+  const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+  const current = present(platform, data, row, windowDays);
+  if (!renewalApplicantCanContinue(current, windowDays) || current.needsStaffConfirm) {
+    throw new ClientError("證書效期已調整，目前不在續約提醒期間，不能決定續約意願", { status: 400, code: "VALIDATION_ERROR" });
+  }
 
   if (parsed.decision === "will_renew") {
     row.intentStatus = "WILL_RENEW";
@@ -239,6 +262,7 @@ export function decideRenewalIntent(platform: PlatformState, actor: Actor, data:
 }
 
 export function saveRenewalSurvey(platform: PlatformState, actor: Actor, data: DemoDataset, id: string, input: unknown): RenewalCaseItem {
+  listRenewalCases(platform, actor, data);
   const parsed = saveRenewalSurveySchema.parse(input);
   const row = ensureRenewalCases(platform).find((item) => item.id === id && item.organizationId === actor.organizationId);
   if (!row) throw new ClientError("找不到續約案件", { status: 404, code: "NOT_FOUND" });
@@ -247,6 +271,11 @@ export function saveRenewalSurvey(platform: PlatformState, actor: Actor, data: D
   }
   if (row.intentStatus !== "WILL_RENEW") throw new ClientError("請先選擇要續約", { status: 400, code: "VALIDATION_ERROR" });
   if (row.resultingPaymentId) throw new ClientError("此續約已送出選方案", { status: 400, code: "VALIDATION_ERROR" });
+  const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+  const current = present(platform, data, row, windowDays);
+  if (!renewalApplicantCanContinue(current, windowDays) || current.needsStaffConfirm) {
+    throw new ClientError("證書效期已調整，目前不在續約提醒期間，不能填寫問卷", { status: 400, code: "VALIDATION_ERROR" });
+  }
 
   if (parsed.submit) {
     row.surveyAnswers = renewalSurveyAnswersSchema.parse(parsed.answers);
@@ -279,10 +308,11 @@ export function adminGetRenewalCase(platform: PlatformState, data: DemoDataset, 
 }
 
 export function listAdminRenewalCases(platform: PlatformState, data: DemoDataset): RenewalCaseItem[] {
+  const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   return ensureRenewalCases(platform)
     .slice()
     .sort((a, b) => a.certificateValidUntil.localeCompare(b.certificateValidUntil))
-    .map((item) => present(platform, data, item));
+    .map((item) => present(platform, data, item, windowDays));
 }
 
 export function prepareRenewalPaymentMeta(
@@ -296,6 +326,7 @@ export function prepareRenewalPaymentMeta(
   if (!row) throw new ClientError("找不到續約案件", { status: 404, code: "NOT_FOUND" });
   if (row.surveyStatus !== "SUBMITTED") throw new ClientError("請先完成成效追蹤問卷再選方案", { status: 400, code: "VALIDATION_ERROR" });
   if (row.resultingPaymentId) throw new ClientError("此續約已送出選方案", { status: 400, code: "VALIDATION_ERROR" });
+  if (!row.priorPaymentId) throw new ClientError("找不到這張證書對應的上期付款方案，請先由承辦確認", { status: 400, code: "VALIDATION_ERROR" });
   const diff = computeRenewalDiff({
     priorCardId: row.priorDetails.wizardCardId || "",
     priorDetails: row.priorDetails,

@@ -1,3 +1,5 @@
+import { isValidDateOnly } from "./certification";
+
 export type TrainingPolicyInput = {
   requireBasicBeforeApply: boolean;
   quizDrawCount: number;
@@ -86,16 +88,11 @@ export function requiredModulesComplete(input: {
 }
 
 /**
- * 驗證須知通過要看的模組：
- * - 有勾「必做」→ 只看必做；
- * - 全都沒勾必做但有影片 → 改看全部有影片的（避免管理者漏勾必做時永遠過不了）。
+ * 驗證須知申請門檻只看「啟用＋必做」。
+ * 選做、停用、全部選做或全部停用都不限制申請。
  */
 export function basicGateModuleIds(modules: Array<{ id: string; isRequired: boolean; youtubeUrl?: string | null }>): string[] {
-  const required = modules.filter((item) => item.isRequired).map((item) => item.id);
-  if (required.length > 0) return required;
-  return modules
-    .filter((item) => Boolean(item.youtubeUrl?.trim()))
-    .map((item) => item.id);
+  return modules.filter((item) => item.isRequired).map((item) => item.id);
 }
 
 export function validateCompanyTrainingRequest(input: {
@@ -113,8 +110,8 @@ export function validateCompanyTrainingRequest(input: {
   } else if (input.headcount < input.minHeadcount) {
     issues.push({ path: "headcount", message: `專班申請至少需要 ${input.minHeadcount} 人` });
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.preferredStartsOn)) issues.push({ path: "preferredStartsOn", message: "請填希望開始日" });
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.preferredEndsOn)) issues.push({ path: "preferredEndsOn", message: "請填希望結束日" });
+  if (!isValidDateOnly(input.preferredStartsOn)) issues.push({ path: "preferredStartsOn", message: "請填有效的希望開始日" });
+  if (!isValidDateOnly(input.preferredEndsOn)) issues.push({ path: "preferredEndsOn", message: "請填有效的希望結束日" });
   if (input.preferredStartsOn && input.preferredEndsOn && input.preferredEndsOn < input.preferredStartsOn) {
     issues.push({ path: "preferredEndsOn", message: "結束日不可早於開始日" });
   }

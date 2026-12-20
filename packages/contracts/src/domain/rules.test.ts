@@ -632,7 +632,7 @@ describe("基礎教育訓練與專班", () => {
   it("必做模組與測驗分數", () => {
     expect(requiredModulesComplete({ requiredModuleIds: ["a", "b"], completedModuleIds: ["a"] })).toBe(false);
     expect(requiredModulesComplete({ requiredModuleIds: ["a", "b"], completedModuleIds: ["b", "a"] })).toBe(true);
-    // every([]) 語意為 true；basicGateModuleIds 會在無必做時改看有影片的模組
+    // every([]) 語意為 true；沒有必做教材時不限制申請
     expect(requiredModulesComplete({ requiredModuleIds: [], completedModuleIds: [] })).toBe(true);
     expect(basicGateModuleIds([
       { id: "a", isRequired: false, youtubeUrl: "https://youtu.be/x" },
@@ -641,7 +641,7 @@ describe("基礎教育訓練與專班", () => {
     expect(basicGateModuleIds([
       { id: "a", isRequired: false, youtubeUrl: "https://youtu.be/x" },
       { id: "b", isRequired: false, youtubeUrl: "" },
-    ])).toEqual(["a"]);
+    ])).toEqual([]);
     // 無門檻模組 → 空陣列；呼叫端應視為 requiredComplete（不永久卡住）
     expect(basicGateModuleIds([])).toEqual([]);
     expect(basicGateModuleIds([

@@ -1,5 +1,11 @@
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** 真正的日曆日期：格式正確，且不是 2 月 30 日這類不存在的日子。 */
+export function isValidDateOnly(value: string): boolean {
+  if (!DATE_ONLY.test(value)) return false;
+  return addDaysDateOnly(value, 0) === value;
+}
+
 export function taipeiDateString(date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Taipei",
@@ -11,7 +17,7 @@ export function taipeiDateString(date = new Date()): string {
 
 /** 以台北日曆計算日差，今天為 0，昨天為 -1。日期無效時回傳 NaN。 */
 export function taipeiDaysUntil(date: string, now = new Date()): number {
-  if (!DATE_ONLY.test(date) || !Number.isFinite(now.getTime()) || addDaysDateOnly(date, 0) !== date) return Number.NaN;
+  if (!isValidDateOnly(date) || !Number.isFinite(now.getTime())) return Number.NaN;
   return (Date.parse(date) - Date.parse(taipeiDateString(now))) / 86_400_000;
 }
 
@@ -65,9 +71,9 @@ export function certificateDefaultUntil(issuedOnDate: string, months: number): s
 
 export function validateCertificationDates(issuedOnDate: string, validUntilDate: string): { path: string; message: string }[] {
   const issues: { path: string; message: string }[] = [];
-  if (!DATE_ONLY.test(issuedOnDate)) issues.push({ path: "issuedOnDate", message: "核發日需為 YYYY-MM-DD" });
-  if (!DATE_ONLY.test(validUntilDate)) issues.push({ path: "validUntilDate", message: "到期日需為 YYYY-MM-DD" });
-  if (DATE_ONLY.test(issuedOnDate) && DATE_ONLY.test(validUntilDate) && issuedOnDate > validUntilDate) {
+  if (!isValidDateOnly(issuedOnDate)) issues.push({ path: "issuedOnDate", message: "核發日需為有效的 YYYY-MM-DD" });
+  if (!isValidDateOnly(validUntilDate)) issues.push({ path: "validUntilDate", message: "到期日需為有效的 YYYY-MM-DD" });
+  if (isValidDateOnly(issuedOnDate) && isValidDateOnly(validUntilDate) && issuedOnDate > validUntilDate) {
     issues.push({ path: "validUntilDate", message: "到期日不可早於核發日" });
   }
   return issues;

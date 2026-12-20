@@ -1,5 +1,6 @@
 import { ContentSlot, ContractStatus, EditorialKind } from "@mf/db/enums";
 import { z } from "zod";
+import { isValidDateOnly } from "../domain/certification";
 import { isSafeHref, isSupportUrl, PLATFORM_FEATURES, STAFF_FEATURES, youtubeVideoId, type PlatformFeatureKey } from "../domain/platform-defaults";
 
 const featureKeys = PLATFORM_FEATURES.map((item) => item.key) as [PlatformFeatureKey, ...PlatformFeatureKey[]];
@@ -137,7 +138,36 @@ export const recallContractSchema = voidContractSchema;
 /** 承辦確認或退回業者上傳的蓋章 PDF。 */
 export const sealReviewContractSchema = voidContractSchema;
 
-const contractDateOnlySchema = z.string().trim().max(10).regex(/^$|^\d{4}-\d{2}-\d{2}$/, "日期需為 YYYY-MM-DD 或空白");
+export const CONTRACT_SEAL_RETURN_REASONS = [
+  { code: "MISSING_COMPANY_SEAL", label: "公司大章缺漏" },
+  { code: "MISSING_PERSON_SEAL", label: "負責人小章缺漏" },
+  { code: "WRONG_VERSION", label: "使用錯誤版本合約" },
+  { code: "INCOMPLETE", label: "合約內容不完整" },
+  { code: "UNCLEAR_SCAN", label: "掃描不清楚" },
+  { code: "MISSING_PAGES", label: "頁數缺漏" },
+  { code: "WRONG_DATE", label: "日期錯誤" },
+  { code: "OTHER", label: "其他原因" },
+] as const;
+
+export const returnContractSealSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  reasonCode: z.enum([
+    "MISSING_COMPANY_SEAL",
+    "MISSING_PERSON_SEAL",
+    "WRONG_VERSION",
+    "INCOMPLETE",
+    "UNCLEAR_SCAN",
+    "MISSING_PAGES",
+    "WRONG_DATE",
+    "OTHER",
+  ]),
+  reasonNote: z.string().trim().max(300).default(""),
+}).refine((value) => value.reasonCode !== "OTHER" || value.reasonNote.length > 0, {
+  message: "選擇其他原因時請填寫補充說明",
+  path: ["reasonNote"],
+});
+
+const contractDateOnlySchema = z.string().trim().max(10).regex(/^$|^\d{4}-\d{2}-\d{2}$/, "日期需為 YYYY-MM-DD 或空白").refine((value) => value === "" || isValidDateOnly(value), "日期不是有效的日曆日期");
 
 /** 待上傳合約改範本、黃底欄位或尚未簽約的日期。不改業者、申請與合約編號。 */
 export const reviseContractSchema = issueContractSchema.omit({ organizationId: true, applicationId: true }).extend({
@@ -152,7 +182,7 @@ export const reviseContractSchema = issueContractSchema.omit({ organizationId: t
 
 export const contractFillSnapshotSchema = issueContractSchema.omit({ organizationId: true, templateId: true, applicationId: true }).extend({
   /** 確認合約內容時可空白；複審通過隔日才寫入起算日。尚未簽約時承辦可改。 */
-  issuedOn: z.string().trim().max(10).regex(/^$|^\d{4}-\d{2}-\d{2}$/, "發出日期需為 YYYY-MM-DD 或空白"),
+  issuedOn: contractDateOnlySchema,
   /** 合約生效日期。空白時畫面以發出日作為預設。正式條文寫法待業務方定案。 */
   startsOn: contractDateOnlySchema.default(""),
   /** 合約到期日期。空白時畫面以生效日起算建議效期。有證書後以證書到期日為準。 */
@@ -188,6 +218,8 @@ export const operationSettingSchema = z.object({
   attachmentMaxMb: z.number().int().min(1).max(200),
   paymentDueDays: z.number().int().min(1).max(90),
   remitBankName: z.string(),
+  remitBranchName: z.string(),
+  remitBankCode: z.string(),
   remitAccountNo: z.string(),
   remitAccountName: z.string(),
   version: z.number().int().positive(),
@@ -200,6 +232,8 @@ export const operationSettingWriteSchema = z.object({
   attachmentMaxMb: z.number().int().min(1, "附件大小請填 1 到 200 MB").max(200, "附件大小請填 1 到 200 MB").optional(),
   paymentDueDays: z.number().int().min(1, "繳費期限請填 1 到 90 天").max(90, "繳費期限請填 1 到 90 天").optional(),
   remitBankName: z.string().trim().max(120, "銀行名稱最多 120 字").optional(),
+  remitBranchName: z.string().trim().max(80, "分行最多 80 字").optional(),
+  remitBankCode: z.string().trim().max(16, "銀行代碼最多 16 字").optional(),
   remitAccountNo: z.string().trim().max(40, "帳號最多 40 字").regex(/^[0-9-]*$/, "帳號只能填數字與 -").optional(),
   remitAccountName: z.string().trim().max(120, "戶名最多 120 字").optional(),
   expectedVersion: z.number().int().positive(),
@@ -210,6 +244,8 @@ export const operationSettingWriteSchema = z.object({
   value.attachmentMaxMb,
   value.paymentDueDays,
   value.remitBankName,
+  value.remitBranchName,
+  value.remitBankCode,
   value.remitAccountNo,
   value.remitAccountName,
 ].some((item) => item !== undefined), { message: "請填要修改的項目" });
@@ -254,7 +290,7 @@ export const integrationWriteSchema = z.object({
 });
 
 const editorialSlugSchema = z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "代碼只能使用小寫英文、數字與連字號").max(80);
-const editorialDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式為 YYYY-MM-DD").nullable();
+const editorialDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式為 YYYY-MM-DD").refine(isValidDateOnly, "日期不是有效的日曆日期").nullable();
 
 const editorialBodySchema = z.object({
   groupLabel: z.string().trim().max(40).default(""),

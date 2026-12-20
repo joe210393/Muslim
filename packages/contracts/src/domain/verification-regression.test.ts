@@ -7,8 +7,14 @@ import {
   productFormNamesFromItems,
   refillContractBodyFields,
   applyContractIssuedOnToBody,
+  applyContractRemittanceToBody,
+  applyContractTermDatesToBody,
+  basicGateModuleIds,
   contractTermDateIssue,
   defaultContractDateFields,
+  isValidDateOnly,
+  renewalApplicantCanContinue,
+  renewalCaseListedOnReminder,
   resolveContractExpiresOn,
 } from "../index";
 
@@ -92,6 +98,61 @@ describe("續約與合約回歸", () => {
     expect(contractTemplateCodeForCategory("CAT_01")).toBe("HALAL_SERVICE_V1");
     expect(contractTemplateCodeForCategory("CAT_03")).toBe("HALAL_SERVICE_V1");
     expect(contractTemplateCodeForCategory("CAT_04")).toBe("HALAL_SERVICE_V1");
+  });
+
+  it("合約三個日期會寫進有效期間，且拒絕不合法日曆日", () => {
+    const body = applyContractTermDatesToBody(
+      "<p>發出日期：</p><p>本合約有效期間自中華民國　年　月　日起，至中華民國　年　月　日止。</p>",
+      { issuedOn: "2026-12-21", startsOn: "2026-12-21", expiresOn: "2027-02-19" },
+    );
+    expect(body).toContain("發出日期：2026-12-21");
+    expect(body).toContain("本合約有效期間自中華民國 115 年 12 月 21 日起，至中華民國 116 年 2 月 19 日止。");
+    expect(body).not.toContain("期間為1年");
+    expect(contractTermDateIssue({ issuedOn: "2026-12-21", startsOn: "2026-12-20", expiresOn: "2027-02-19", required: true })).toBe("生效日期不可早於發出日期");
+    expect(contractTermDateIssue({ issuedOn: "2026-12-21", startsOn: "2026-12-21", expiresOn: "2026-12-20", required: true })).toBe("到期日期不可早於生效日期");
+    expect(isValidDateOnly("2027-02-28")).toBe(true);
+    expect(isValidDateOnly("2027-02-29")).toBe(false);
+    expect(isValidDateOnly("2028-02-29")).toBe(true);
+    expect(isValidDateOnly("2027-02-30")).toBe(false);
+    expect(isValidDateOnly("2027-04-31")).toBe(false);
+    expect(isValidDateOnly("2027-13-01")).toBe(false);
+    expect(isValidDateOnly("2027-00-01")).toBe(false);
+  });
+
+  it("未簽署合約可帶入收款快照，不沿用範本寫死帳號", () => {
+    const body = applyContractRemittanceToBody(
+      "<p>銀行：中國信託羅東分行 822<br>戶名：伊斯蘭商務發展有限公司<br>帳號：164-540260259</p>",
+      { bankName: "土地銀行", branchName: "", bankCode: "", accountNo: "123", accountName: "測試戶名" },
+    );
+    expect(body).toContain("銀行：土地銀行");
+    expect(body).toContain("戶名：測試戶名");
+    expect(body).toContain("帳號：123");
+    expect(body).not.toContain("中國信託羅東分行");
+  });
+
+  it("證書展延超出提醒窗後，尚未決定的續約不再列出", () => {
+    const pending = {
+      daysRemaining: 61,
+      intentStatus: "PENDING_REMIND" as const,
+      nextRemindOn: null,
+      surveyStatus: "NONE" as const,
+      resultingPaymentId: null,
+      resultingApplicationId: null,
+      completedAt: null,
+    };
+    expect(renewalCaseListedOnReminder(pending, new Date("2026-12-21T00:00:00+08:00"), 60)).toBe(false);
+    expect(renewalCaseListedOnReminder({ ...pending, daysRemaining: 60 }, new Date("2026-12-21T00:00:00+08:00"), 60)).toBe(true);
+    expect(renewalApplicantCanContinue({ ...pending, daysRemaining: 61, intentStatus: "WILL_RENEW" }, 60)).toBe(false);
+  });
+
+  it("沒有必做教材時不把選做影片當成申請門檻", () => {
+    expect(basicGateModuleIds([
+      { id: "a", isRequired: false, youtubeUrl: "https://youtu.be/x" },
+      { id: "b", isRequired: true, youtubeUrl: "https://youtu.be/y" },
+    ])).toEqual(["b"]);
+    expect(basicGateModuleIds([
+      { id: "a", isRequired: false, youtubeUrl: "https://youtu.be/x" },
+    ])).toEqual([]);
   });
 
   it("選方案產品名稱可寫進申請表欄位", () => {

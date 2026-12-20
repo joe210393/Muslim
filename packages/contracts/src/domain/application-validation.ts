@@ -2,6 +2,7 @@ import { VERIFICATION_EXCLUSIVE, VERIFICATION_PICK_KEYS } from "../fixtures/cate
 import type { CategoryDefinition, CategoryField } from "./category-definition";
 import { parseFormDataTable, tableRowHasContent } from "./category-definition";
 import { CONTRACT_CHECK_KEYS, productCountFromChecks } from "./contract-fields";
+import { isValidDateOnly } from "./certification";
 
 export type CommonApplicationInput = {
   organizationName: string | null;
@@ -160,8 +161,8 @@ function checkFieldValue(field: CategoryField, raw: unknown, issues: FieldIssue[
   if (field.maxLength && value.length > field.maxLength) {
     issues.push({ path, message: `${field.label}最長 ${field.maxLength} 字` });
   }
-  if (field.inputType === "date" && !DATE_ONLY.test(value)) {
-    issues.push({ path, message: `${field.label}需為 YYYY-MM-DD` });
+  if (field.inputType === "date" && !isValidDateOnly(value)) {
+    issues.push({ path, message: `${field.label}需為有效的 YYYY-MM-DD` });
   }
   if (field.inputType === "select" && !field.options?.some((option) => option.value === value)) {
     issues.push({ path, message: `${field.label}不是有效選項` });

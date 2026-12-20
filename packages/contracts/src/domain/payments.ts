@@ -1,4 +1,5 @@
 import type { PaymentStatusValue } from "../schemas/payments";
+import { isValidDateOnly } from "./certification";
 
 export function taipeiMonthRange(now = new Date()) {
   const label = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit" }).format(now);
@@ -92,7 +93,7 @@ export function receiptReturnDueAt(currentDueAt: string | Date | null | undefine
 
 /** 展延必須晚於目前截止日，且不可早於今天（台北日曆）。 */
 export function isLaterPaymentDueOn(dueOn: string, currentDueAt: string | Date | null | undefined, today: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn) || dueOn < today) return false;
+  if (!isValidDateOnly(dueOn) || dueOn < today) return false;
   const currentOn = paymentDueOnLabel(currentDueAt);
   return !currentOn || dueOn > currentOn;
 }

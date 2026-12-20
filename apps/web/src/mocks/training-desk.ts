@@ -219,7 +219,6 @@ function basicStatus(data: Data, actor: Actor) {
   }
   const gateIds = basicGateModuleIds(modules);
   const completedIds = modules.filter((item) => item.completed).map((item) => item.id);
-  // 無門檻影片時不永久卡住業者（設定空模組＝不擋申請）。
   const requiredComplete =
     gateIds.length === 0
       ? true
@@ -230,7 +229,7 @@ function basicStatus(data: Data, actor: Actor) {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const bankCount = data.basicQuestions.filter((item) => item.isActive).length;
   let passedAt = record?.passedAt ?? null;
-  if (requiredComplete && !passedAt && actor.role === UserRole.APPLICANT) {
+  if (gateIds.length > 0 && requiredComplete && !passedAt && actor.role === UserRole.APPLICANT) {
     const now = new Date().toISOString();
     if (record) {
       record.passedAt = now;
@@ -254,8 +253,8 @@ function basicStatus(data: Data, actor: Actor) {
     modules,
     questionBankCount: bankCount,
     requiredComplete,
-    passed: Boolean(passedAt),
-    passedAt,
+    passed: gateIds.length > 0 && requiredComplete,
+    passedAt: gateIds.length > 0 && requiredComplete ? passedAt : null,
     certificateNo: null,
     hasCertificate: false,
     lastCorrectCount: last?.correctCount ?? null,
@@ -361,11 +360,8 @@ export function assertCanApply(
   }
   // 建立／送件要求 PAID＋PREPARED；業者端簽約仍在核定後自動送出。
   const policy = policyOf(data);
-  let passed = Boolean(data.userBasicTrainings.find((item) => item.userId === actor.id)?.passedAt);
-  if (!passed && policy.requireBasicBeforeApply) {
-    // 觸發 basicStatus 補寫 passedAt（必做影片已達標時）。
-    passed = Boolean(basicStatus(data, actor).passed);
-  }
+  const status = basicStatus(data, actor);
+  const passed = Boolean(status.requiredComplete);
   const gate = canStartVerificationApplication({ requireBasicBeforeApply: policy.requireBasicBeforeApply, basicPassed: passed });
   if (!gate.ok) throw new ClientError(gate.message, { status: 403, code: "BASIC_TRAINING_REQUIRED" });
 }

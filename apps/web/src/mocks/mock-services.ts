@@ -120,6 +120,8 @@ import {
   DEFAULT_CONTRACT_BODY,
   DEFAULT_CONTRACT_TITLE,
   ensureContractHtml,
+  applyContractTermDatesToBody,
+  applyContractRemittanceToBody,
   buildCertificateFillValues,
   fillCertificateHtml,
   findCertificateTemplateDef,
@@ -1683,6 +1685,9 @@ export async function createMockServices(): Promise<Services> {
       }
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId)!;
       const next = { ...content(app), ...patch, formData: patch.formData ?? app.formData };
+      const stored = content(app);
+      const contentChanged = JSON.stringify({ ...stored, declarationAccepted: undefined }) !== JSON.stringify({ ...next, declarationAccepted: undefined });
+      if (contentChanged) next.declarationAccepted = false;
       const issues = validateDraft(next, parseCategoryDefinition(version.definition));
       if (issues.length) throw new ClientError("資料尚未通過驗證", { fieldErrors: issues });
       app.organizationNameSnapshot = next.organizationName ?? null;
@@ -1797,6 +1802,7 @@ export async function createMockServices(): Promise<Services> {
         : reviews;
       app.status = decision.toStatus;
       app.resumeStatus = decision.nextResumeStatus;
+      if (input.action === "REQUEST_SUPPLEMENT") app.declarationAccepted = false;
       app.version += 1;
       app.updatedAt = now;
       if (decision.toStatus === ApplicationStatus.APPROVED || decision.toStatus === ApplicationStatus.REJECTED) app.decidedAt = now;
@@ -1834,6 +1840,7 @@ export async function createMockServices(): Promise<Services> {
                   ...fill,
                 });
               }
+              contract.body = applyContractTermDatesToBody(contract.body, fill);
               contract.applicationId = contract.applicationId ?? id;
               contract.version += 1;
               state.data.auditLogs.unshift({
@@ -2043,6 +2050,9 @@ export async function createMockServices(): Promise<Services> {
       }
       state.data.files.push({ id: fileId, uploadedById: actor.id, storageKey: `mock/${fileId}`, originalName: file.name, mimeType: signature, sizeBytes: file.size, sha256: await sha256Hex(bytes), contentBase64: btoa(binary), createdAt: now });
       state.data.attachments.push({ id: crypto.randomUUID(), applicationId, fileId, requirementKey, capturedOnSite: false, createdAt: now, removedAt: null });
+      app.declarationAccepted = false;
+      app.version += 1;
+      app.updatedAt = now;
       await save();
     },
     async removeAttachment(applicationId, attachmentId) {
@@ -2053,6 +2063,9 @@ export async function createMockServices(): Promise<Services> {
       if (!attachment) throw new ClientError("找不到附件", { status: 404 });
       if (attachment.capturedOnSite) throw new ClientError("不能移除現場拍攝的照片", { status: 403 });
       attachment.removedAt = new Date().toISOString();
+      app.declarationAccepted = false;
+      app.version += 1;
+      app.updatedAt = new Date().toISOString();
       await save();
     },
     async download(fileId) {
@@ -4210,8 +4223,20 @@ export async function createMockServices(): Promise<Services> {
     },
     async contract(id) {
       const row = contractOf(state.platform, requireActor(state), id);
-      const body = ensureContractHtml(row.body);
-      if (body !== row.body) row.body = body;
+      const frozen = row.status === "SIGNED" || row.status === "RENEWED" || row.status === "NOT_RENEWED" || row.status === "PENDING_SEAL";
+      let body = ensureContractHtml(row.body);
+      if (!frozen) {
+        if (row.fill) body = applyContractTermDatesToBody(body, row.fill);
+        const payment = row.paymentId ? state.platform.payments.find((item) => item.id === row.paymentId) : null;
+        const setting = state.platform.operationSetting;
+        body = applyContractRemittanceToBody(body, payment?.remittanceSnapshot ?? {
+          bankName: setting?.remitBankName ?? "",
+          branchName: setting?.remitBranchName ?? "",
+          bankCode: setting?.remitBankCode ?? "",
+          accountNo: setting?.remitAccountNo ?? "",
+          accountName: setting?.remitAccountName ?? "",
+        });
+      }
       const certificateValidUntil = row.applicationId
         ? state.data.certifications.find((item) => item.applicationId === row.applicationId)?.validUntilDate ?? null
         : null;
@@ -4226,6 +4251,7 @@ export async function createMockServices(): Promise<Services> {
         hasPdf: Boolean(row.pdfFileId),
         contentRevision: row.contentRevision ?? 1,
         downloadedContentRevision: row.downloadedContentRevision ?? 0,
+        sealReturns: (state.platform.sealReturns ?? []).filter((item) => item.contractId === row.id),
       };
     },
     async uploadSignedContract(id, input) {
@@ -4245,7 +4271,7 @@ export async function createMockServices(): Promise<Services> {
     },
     async returnContractSeal(id, input) {
       const actor = requireActor(state);
-      const saved = returnContractSeal(state.platform, actor, id, input.expectedVersion);
+      const saved = returnContractSeal(state.platform, actor, id, input);
       state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_SEAL_RETURN", entityType: "ContractRecord", entityId: id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo, status: "ISSUED" }, createdAt: new Date().toISOString() });
       await save();
       return saved;

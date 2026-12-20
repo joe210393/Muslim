@@ -208,7 +208,7 @@ export function deskFocusCounts(input: {
   contracts: ContractItem[];
   reminderDays: number;
   /** 續約旅程狀態；已開始／結束者不計入續約提醒。 */
-  renewalCases?: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">>;
+  renewalCases?: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number }>;
   /** 業者端：基礎課是否已通過；載入中為 null（勿當 false） */
   basicPassed?: boolean | null;
   requireBasic?: boolean;

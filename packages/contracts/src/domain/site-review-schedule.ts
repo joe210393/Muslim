@@ -1,3 +1,5 @@
+import { isValidDateOnly } from "./certification";
+
 export const siteReviewSlots = ["MORNING", "AFTERNOON"] as const;
 export type SiteReviewSlot = (typeof siteReviewSlots)[number];
 
@@ -5,8 +7,6 @@ export const siteReviewSlotLabels: Record<SiteReviewSlot, string> = {
   MORNING: "上午",
   AFTERNOON: "下午",
 };
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function taipeiParts(iso: string) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -26,7 +26,7 @@ function taipeiParts(iso: string) {
 
 /** 日期＋上午／下午 → 存庫用 ISO（上午 09:00、下午 14:00 台北時間）。 */
 export function siteReviewAtFromDateSlot(date: string, slot: SiteReviewSlot): string {
-  if (!DATE_RE.test(date)) throw new Error("複審日期格式不正確");
+  if (!isValidDateOnly(date)) throw new Error("複審日期不是有效的日曆日期");
   if (slot !== "MORNING" && slot !== "AFTERNOON") throw new Error("請選擇上午或下午");
   const hour = slot === "MORNING" ? "09" : "14";
   const iso = new Date(`${date}T${hour}:00:00+08:00`).toISOString();

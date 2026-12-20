@@ -8,6 +8,8 @@ import {
   emptyRenewalSurveyAnswers,
   nextRenewalRemindOn,
   paymentApplicantSnapshotSchema,
+  renewalApplicantCanContinue,
+  renewalPendingOutsideWindow,
   renewalPriorDetailsSchema,
   renewalSurveyAnswersSchema,
   renewalSurveyDraftSchema,
@@ -109,7 +111,9 @@ function present(row: {
   version: number;
   updatedAt: Date;
   organization?: { organizationName: string };
-}): RenewalCaseItem {
+  needsStaffConfirm?: boolean;
+  needsManualConfirm?: boolean;
+}, windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): RenewalCaseItem {
   const draft = row.surveyAnswers == null
     ? null
     : renewalSurveyDraftSchema.catch(emptyRenewalSurveyAnswers()).parse(row.surveyAnswers);
@@ -135,9 +139,75 @@ function present(row: {
     resultingPaymentId: row.resultingPaymentId,
     resultingApplicationId: row.resultingApplicationId ?? null,
     completedAt: row.completedAt?.toISOString() ?? null,
+    needsStaffConfirm: Boolean(row.needsStaffConfirm) || (
+      daysUntilDateOnly(row.certificateValidUntil) > windowDays
+      && (row.intentStatus === "WILL_RENEW" || row.surveyStatus === "SUBMITTED" || Boolean(row.resultingPaymentId))
+      && !row.completedAt
+    ),
+    needsManualConfirm: Boolean(row.needsManualConfirm) || !row.priorPaymentId,
     version: row.version,
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+type LinkedPayment = {
+  id: string;
+  planName: string;
+  applicantSnapshot: unknown;
+};
+
+async function priorPaymentForCertificate(input: {
+  applicationId: string;
+  organizationId: string;
+  contractPaymentId?: string | null;
+}): Promise<{ payment: LinkedPayment | null; contractId: string | null; needsManualConfirm: boolean }> {
+  const contract = await prisma.contractRecord.findFirst({
+    where: {
+      applicationId: input.applicationId,
+      status: { in: ["SIGNED", "RENEWED", "NOT_RENEWED", "ISSUED", "PENDING_SEAL", "PREPARED"] },
+    },
+    orderBy: { updatedAt: "desc" },
+    select: { id: true, paymentId: true },
+  });
+  const paymentId = contract?.paymentId ?? input.contractPaymentId ?? null;
+  if (!paymentId) return { payment: null, contractId: contract?.id ?? null, needsManualConfirm: true };
+  const payment = await prisma.paymentRecord.findUnique({
+    where: { id: paymentId },
+    select: { id: true, organizationId: true, planName: true, applicantSnapshot: true },
+  });
+  if (!payment || payment.organizationId !== input.organizationId) {
+    return { payment: null, contractId: contract?.id ?? null, needsManualConfirm: true };
+  }
+  return { payment, contractId: contract?.id ?? null, needsManualConfirm: false };
+}
+
+async function refreshRenewalCertificate(id: string) {
+  const row = await prisma.renewalCase.findUniqueOrThrow({
+    where: { id },
+    include: { organization: { select: { organizationName: true } } },
+  });
+  if (!row.certificationId) return row;
+  const cert = await prisma.certification.findUnique({
+    where: { id: row.certificationId },
+    select: { certificateNo: true, issuedOnDate: true, validUntilDate: true },
+  });
+  if (!cert) return row;
+  return prisma.renewalCase.update({
+    where: { id: row.id },
+    data: {
+      certificateNo: cert.certificateNo,
+      certificateIssuedOn: cert.issuedOnDate,
+      certificateValidUntil: cert.validUntilDate,
+      ...(row.intentStatus === "DEFERRED" ? { nextRemindOn: nextRenewalRemindOn(cert.validUntilDate) } : {}),
+    },
+    include: { organization: { select: { organizationName: true } } },
+  });
+}
+
+function assertRenewalStage(item: RenewalCaseItem, windowDays: number, action: string) {
+  if (!renewalApplicantCanContinue(item, windowDays)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `證書效期已調整，目前不在續約提醒期間，不能${action}`);
+  }
 }
 
 async function reminderDays() {
@@ -167,11 +237,6 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
     orderBy: { validUntilDate: "asc" },
   });
 
-  const paidPayments = await prisma.paymentRecord.findMany({
-    where: { organizationId, status: "PAID", kind: "VERIFICATION" },
-    orderBy: { paidAt: "desc" },
-  });
-
   for (const cert of certs) {
     const remaining = daysUntilDateOnly(cert.validUntilDate);
     const existing = await prisma.renewalCase.findUnique({ where: { certificationId: cert.id } });
@@ -182,18 +247,18 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
     if (successor) continue;
     if (!existing && remaining > windowDays) continue;
     if (existing && (existing.intentStatus === "DECLINED" || existing.resultingPaymentId)) {
-      // 仍列出，讓業者看到狀態
+      // 仍刷新效期，讓提醒重新計算；不刪既有續約紀錄
     } else if (!existing && remaining < 0) {
       continue;
     }
 
     const app = cert.application;
-    const contract = app.contracts[0] ?? null;
-    const matchingPay = paidPayments.find((pay) => {
-      const snap = paymentApplicantSnapshotSchema.safeParse(pay.applicantSnapshot);
-      if (!snap.success) return pay.organizationId === organizationId;
-      return true;
-    }) ?? paidPayments[0] ?? null;
+    const linked = await priorPaymentForCertificate({
+      applicationId: cert.applicationId,
+      organizationId,
+      contractPaymentId: app.contracts[0]?.paymentId ?? null,
+    });
+    const matchingPay = linked.payment;
     const snapParsed = matchingPay ? paymentApplicantSnapshotSchema.safeParse(matchingPay.applicantSnapshot) : null;
     const snap = snapParsed?.success ? snapParsed.data : null;
     const priorDetails = priorFromSnapshot(snap, org, snap?.categoryCode);
@@ -201,34 +266,40 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
       priorDetails.planSummaryLabel = snap.planSummaryLabel;
     }
     if (!priorDetails.wizardCardId && snap?.wizardCardId) priorDetails.wizardCardId = snap.wizardCardId;
+    const planSummaryLabel = linked.needsManualConfirm
+      ? ""
+      : (priorDetails.planSummaryLabel || matchingPay?.planName || "");
 
     if (!existing) {
       await prisma.renewalCase.create({
         data: {
           organizationId,
           certificationId: cert.id,
-          contractId: contract?.id ?? null,
+          contractId: linked.contractId ?? app.contracts[0]?.id ?? null,
           priorPaymentId: matchingPay?.id ?? null,
           certificateNo: cert.certificateNo,
           certificateIssuedOn: cert.issuedOnDate,
           certificateValidUntil: cert.validUntilDate,
-          planSummaryLabel: priorDetails.planSummaryLabel || matchingPay?.planName || "",
+          planSummaryLabel,
           priorDetails: priorDetails as unknown as Prisma.InputJsonValue,
           intentStatus: "PENDING_REMIND",
           surveyStatus: "NONE",
         },
       });
-    } else if (!existing.resultingPaymentId && existing.intentStatus !== "DECLINED") {
-      // 刷新效期／上期摘要（不覆寫問卷與意向）
+    } else {
       await prisma.renewalCase.update({
         where: { id: existing.id },
         data: {
           certificateValidUntil: cert.validUntilDate,
           certificateIssuedOn: cert.issuedOnDate,
           certificateNo: cert.certificateNo,
-          contractId: existing.contractId ?? contract?.id ?? null,
-          priorPaymentId: existing.priorPaymentId ?? matchingPay?.id ?? null,
-          planSummaryLabel: existing.planSummaryLabel || priorDetails.planSummaryLabel || matchingPay?.planName || "",
+          contractId: existing.contractId ?? linked.contractId ?? app.contracts[0]?.id ?? null,
+          priorPaymentId: matchingPay?.id ?? null,
+          planSummaryLabel: linked.needsManualConfirm ? "" : (planSummaryLabel || existing.planSummaryLabel),
+          priorDetails: linked.needsManualConfirm
+            ? (priorFromSnapshot(null, org) as unknown as Prisma.InputJsonValue)
+            : (priorDetails as unknown as Prisma.InputJsonValue),
+          ...(existing.intentStatus === "DEFERRED" ? { nextRemindOn: nextRenewalRemindOn(cert.validUntilDate) } : {}),
         },
       });
     }
@@ -239,7 +310,15 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
     include: { organization: { select: { organizationName: true } } },
     orderBy: { certificateValidUntil: "asc" },
   });
-  return rows.map((row) => present(row));
+  return rows
+    .map((row) => present({
+      ...row,
+      needsManualConfirm: !row.priorPaymentId,
+      needsStaffConfirm: daysUntilDateOnly(row.certificateValidUntil) > windowDays
+        && (row.intentStatus === "WILL_RENEW" || row.surveyStatus !== "NONE" || Boolean(row.resultingPaymentId))
+        && !row.completedAt,
+    }, windowDays))
+    .filter((item) => !renewalPendingOutsideWindow(item, windowDays) || item.intentStatus === "WILL_RENEW" || Boolean(item.resultingPaymentId) || Boolean(item.completedAt) || item.intentStatus === "DECLINED");
 }
 
 export async function getRenewalCase(actor: SessionActor, id: string): Promise<RenewalCaseItem> {
@@ -251,7 +330,13 @@ export async function getRenewalCase(actor: SessionActor, id: string): Promise<R
     include: { organization: { select: { organizationName: true } } },
   });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到續約案件");
-  return present(row);
+  const refreshed = await refreshRenewalCertificate(row.id);
+  const windowDays = await reminderDays();
+  const item = present({ ...refreshed, needsManualConfirm: !refreshed.priorPaymentId }, windowDays);
+  if (renewalPendingOutsideWindow(item, windowDays)) {
+    throw new ApiError(404, ErrorCodes.NOT_FOUND, "證書效期已調整，目前不在續約提醒期間");
+  }
+  return item;
 }
 
 export async function decideRenewalIntent(actor: SessionActor, id: string, input: unknown): Promise<RenewalCaseItem> {
@@ -270,6 +355,9 @@ export async function decideRenewalIntent(actor: SessionActor, id: string, input
   if (row.resultingPaymentId) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此續約已送出選方案，不可再改意向");
   }
+  const refreshed = await refreshRenewalCertificate(row.id);
+  const windowDays = await reminderDays();
+  assertRenewalStage(present(refreshed, windowDays), windowDays, "決定續約意願");
 
   let intentStatus: RenewalIntentStatus = row.intentStatus;
   let declineReason: string | null = row.declineReason;
@@ -284,7 +372,7 @@ export async function decideRenewalIntent(actor: SessionActor, id: string, input
   } else if (parsed.decision === "defer") {
     intentStatus = "DEFERRED";
     declineReason = null;
-    nextRemindOn = nextRenewalRemindOn(row.certificateValidUntil);
+    nextRemindOn = nextRenewalRemindOn(refreshed.certificateValidUntil);
   } else {
     intentStatus = "DECLINED";
     declineReason = parsed.declineReason ?? null;
@@ -339,6 +427,12 @@ export async function saveRenewalSurvey(actor: SessionActor, id: string, input: 
   }
   if (row.resultingPaymentId) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此續約已送出選方案");
+  }
+  const refreshed = await refreshRenewalCertificate(row.id);
+  const windowDays = await reminderDays();
+  const current = present(refreshed, windowDays);
+  if (!renewalApplicantCanContinue(current, windowDays)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "證書效期已調整，目前不在續約提醒期間，不能填寫問卷");
   }
 
   let surveyAnswers = renewalSurveyDraftSchema.parse(parsed.answers);
@@ -400,7 +494,14 @@ export async function listAdminRenewalCases(actor: SessionActor): Promise<Renewa
     include: { organization: { select: { organizationName: true } } },
     orderBy: { certificateValidUntil: "asc" },
   });
-  return rows.map((row) => present(row));
+  const windowDays = await reminderDays();
+  return rows.map((row) => present({
+    ...row,
+    needsManualConfirm: !row.priorPaymentId,
+    needsStaffConfirm: daysUntilDateOnly(row.certificateValidUntil) > windowDays
+      && (row.intentStatus === "WILL_RENEW" || row.surveyStatus !== "NONE" || Boolean(row.resultingPaymentId))
+      && !row.completedAt,
+  }, windowDays));
 }
 
 export async function linkRenewalResultingApplication(input: {

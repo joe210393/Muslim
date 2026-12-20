@@ -141,6 +141,17 @@ export type ContractItem = {
   downloadedContentRevision: number;
   createdAt: string;
 };
+export type ContractSealReturnItem = {
+  id: string;
+  pdfFileId: string | null;
+  contentRevision: number;
+  uploadedAt: string | null;
+  returnedAt: string;
+  returnedById: string;
+  returnedByName: string;
+  reasonCode: string;
+  reasonNote: string;
+};
 export type ContractTemplateItem = { id: string; code: string; title: string; body: string; revision: number; version: number; isActive: boolean; updatedAt: string };
 export type AccessSettings = {
   accounts: Array<{
@@ -428,7 +439,7 @@ export type Services = {
   reorderSitePages: (input: SitePageReorder) => Promise<SitePageItem[]>;
   uploadSitePageImage: (file: File) => Promise<{ url: string }>;
   myContracts: () => Promise<ContractItem[]>;
-  contract: (id: string) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
+  contract: (id: string) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null; sealReturns?: ContractSealReturnItem[] }>;
   uploadSignedContract: (id: string, input: { expectedVersion: number; expectedContentRevision: number; pdf: Blob }) => Promise<ContractItem & { body: string }>;
   contractDocument: (id: string) => Promise<{ blob: Blob; name: string }>;
   recordRenewal: (id: string, input: { decision: "RENEWED" | "NOT_RENEWED"; expectedVersion: number }) => Promise<ContractItem & { body: string; renewalApplicationNo: string | null; renewalApplicationId: string | null; renewalNote: string | null }>;
@@ -594,7 +605,7 @@ export type Services = {
   }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   recallContract: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   confirmContractSeal: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
-  returnContractSeal: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
+  returnContractSeal: (id: string, input: { expectedVersion: number; reasonCode: string; reasonNote?: string }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null; sealReturns?: ContractSealReturnItem[] }>;
   contractSeals: () => Promise<{
     companySealUrl: string | null;
     personSealUrl: string | null;

@@ -154,6 +154,7 @@ type PaymentRow = {
   voidReason?: string;
   note: string;
   applicantSnapshot?: unknown;
+  remittanceSnapshot?: unknown;
   assignedOfficerId?: string | null;
   assignedOfficer?: { id: string; displayName: string } | null;
   createdAt: Date;
@@ -196,6 +197,7 @@ function paymentItem(
     voidReason: row.voidReason ?? "",
     createdAt: row.createdAt.toISOString(),
     applicantSnapshot: presentApplicantSnapshot(row.applicantSnapshot),
+    remittance: presentRemittanceSnapshot(row.remittanceSnapshot),
     assignedOfficerId: row.assignedOfficerId ?? row.assignedOfficer?.id ?? null,
     assignedOfficerName: row.assignedOfficer?.displayName ?? null,
     contractPrepared: Boolean(opts?.contractPrepared),
@@ -315,9 +317,33 @@ async function remittanceInfo() {
   const setting = await prisma.operationSetting.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
   return {
     bankName: setting.remitBankName,
+    branchName: setting.remitBranchName,
+    bankCode: setting.remitBankCode,
     accountNo: setting.remitAccountNo,
     accountName: setting.remitAccountName,
     dueDays: setting.paymentDueDays,
+  };
+}
+
+function remittanceSnapshotOf(info: Awaited<ReturnType<typeof remittanceInfo>>) {
+  return {
+    bankName: info.bankName,
+    branchName: info.branchName,
+    bankCode: info.bankCode,
+    accountNo: info.accountNo,
+    accountName: info.accountName,
+  };
+}
+
+function presentRemittanceSnapshot(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  return {
+    bankName: String(row.bankName ?? ""),
+    branchName: String(row.branchName ?? ""),
+    bankCode: String(row.bankCode ?? ""),
+    accountNo: String(row.accountNo ?? ""),
+    accountName: String(row.accountName ?? ""),
   };
 }
 
@@ -660,6 +686,12 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
     }
     if (renewal.resultingPaymentId) {
       throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此續約已送出選方案");
+    }
+    if (renewal.needsManualConfirm) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "找不到這張證書對應的上期付款方案，請先由承辦確認");
+    }
+    if (renewal.needsStaffConfirm) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "證書效期已調整，請等待承辦確認後再建立續約付款單");
     }
     const diff = renewalDiffForSubmit(renewal.priorDetails, parsed.cardId, parsed.details, summary);
     renewalMeta = {
@@ -1060,6 +1092,7 @@ export async function reviewPayment(actor: SessionActor, input: unknown) {
             quoteConfirmedAt: now,
             dueAt: paymentDueAt(remittance.dueDays, now),
             merchantTradeNo: row.merchantTradeNo ?? remittanceSlipNo(now, randomUUID().replaceAll("-", "")),
+            remittanceSnapshot: remittanceSnapshotOf(remittance),
             note: parsed.note || "已核准，已產生匯款單",
           };
       case "REJECT_QUOTE":
@@ -1334,6 +1367,7 @@ export async function issueTrainingPayment(actor: SessionActor, body: unknown) {
         quoteConfirmedAt: now,
         dueAt: paymentDueAt(remittance.dueDays, now),
         merchantTradeNo: remittanceSlipNo(now, randomUUID().replaceAll("-", "")),
+        remittanceSnapshot: remittanceSnapshotOf(remittance),
       },
     include: paymentInclude,
   });

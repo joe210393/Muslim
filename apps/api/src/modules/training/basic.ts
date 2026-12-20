@@ -70,13 +70,9 @@ function presentPolicy(row: Awaited<ReturnType<typeof ensurePolicy>>) {
 export async function assertBasicTrainingGate(actor: SessionActor) {
   if (actor.role !== UserRole.APPLICANT) return;
   const policy = await ensurePolicy();
-  const record = await prisma.userBasicTraining.findUnique({ where: { userId: actor.id } });
-  let basicPassed = Boolean(record?.passedAt);
-  // passedAt 尚未補寫時，以必做影片完成狀態為準（與 basicStatus 對齊）。
-  if (!basicPassed && policy.requireBasicBeforeApply) {
-    const status = await basicStatus(actor);
-    basicPassed = Boolean(status.passed);
-  }
+  const status = await basicStatus(actor);
+  // 沒有必做教材時 requiredComplete 為 true，但不代表已寫入學習完成。重新啟用必做後依現行完成狀態重判。
+  const basicPassed = Boolean(status.requiredComplete);
   const gate = canStartVerificationApplication({
     requireBasicBeforeApply: policy.requireBasicBeforeApply,
     basicPassed,
@@ -222,14 +218,13 @@ export async function basicStatus(actor: SessionActor) {
     orderBy: { createdAt: "desc" },
   });
   const bankCount = await prisma.basicTrainingQuestion.count({ where: { isActive: true } });
-  // 有必做→只看必做；全都沒勾必做但有影片→改看全部有影片的；門檻為空→不擋申請。
+  // 只有啟用中的必做教材才限制申請；沒有必做時允許申請，但不寫入永久通過紀錄。
   const requiredComplete =
     gateIds.length === 0
       ? true
       : requiredModulesComplete({ requiredModuleIds: gateIds, completedModuleIds: completedIds });
-  // 驗證須知：門檻影片達標即通過，不綁測驗
   let passedAt = record?.passedAt ?? null;
-  if (requiredComplete && !passedAt && actor.role === UserRole.APPLICANT) {
+  if (gateIds.length > 0 && requiredComplete && !passedAt && actor.role === UserRole.APPLICANT) {
     const now = new Date();
     const saved = await prisma.userBasicTraining.upsert({
       where: { userId: actor.id },
@@ -244,8 +239,8 @@ export async function basicStatus(actor: SessionActor) {
     modules: presented,
     questionBankCount: bankCount,
     requiredComplete,
-    passed: Boolean(passedAt),
-    passedAt: passedAt?.toISOString() ?? null,
+    passed: gateIds.length > 0 && requiredComplete,
+    passedAt: gateIds.length > 0 && requiredComplete ? (passedAt?.toISOString() ?? null) : null,
     certificateNo: null,
     hasCertificate: false,
     lastCorrectCount: last?.correctCount ?? null,

@@ -729,13 +729,6 @@ function DemoBar() {
       const user = await services.switchDemoUser!(email);
       // 先清掉上一身分的查詢，避免切帳瞬間用舊權限打 /organizations/me、/payments 等。
       await client.cancelQueries();
-      client.removeQueries({ queryKey: ["organization"] });
-      client.removeQueries({ queryKey: ["my-payments"] });
-      client.removeQueries({ queryKey: ["contracts"] });
-      client.removeQueries({ queryKey: ["workspace-apps"] });
-      client.removeQueries({ queryKey: ["basic-training"] });
-      client.removeQueries({ queryKey: ["payment-desk"] });
-      client.removeQueries({ queryKey: ["admin-contracts"] });
       await session.setUser(user);
       navigate(homePathForRole(user.role as UserRole), { replace: true });
     } catch (error) {

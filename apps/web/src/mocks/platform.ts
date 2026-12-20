@@ -63,6 +63,7 @@ import {
   selectPlansSchema,
   selectPlanWizardSchema,
   computeRenewalDiff,
+  daysUntilDateOnly,
   verificationChecksFromWizard,
   servicePlanUpdateSchema,
   servicePlanWriteSchema,
@@ -80,8 +81,10 @@ import {
   ensureContractHtml,
   ensureCertificateHtml,
   resolveContractExpiresOn,
-  applyContractIssuedOnToBody,
+  applyContractRemittanceToBody,
+  applyContractTermDatesToBody,
   contractTermDateIssue,
+  returnContractSealSchema,
   plannedExpiresOnFromFill,
   applyCertificateSignature,
   DEFAULT_AUDITOR_SIGNATURE_PATH,
@@ -167,9 +170,22 @@ export type PlatformState = {
     voidedAt?: string | null;
     voidReason?: string;
     applicantSnapshot?: import("@mf/contracts").PaymentApplicantSnapshot | null;
+    remittanceSnapshot?: import("@mf/contracts").RemittanceSnapshot | null;
     assignedOfficerId?: string | null;
   }>;
   renewalCases?: import("./renewals").MockRenewalCase[];
+  sealReturns?: Array<{
+    id: string;
+    contractId: string;
+    pdfFileId: string | null;
+    contentRevision: number;
+    uploadedAt: string | null;
+    returnedAt: string;
+    returnedById: string;
+    returnedByName: string;
+    reasonCode: string;
+    reasonNote: string;
+  }>;
   surveyQuestions?: import("@mf/contracts").SurveyQuestionItem[];
   surveyDefinition?: Omit<import("@mf/contracts").SurveyDefinitionItem, "questions">;
   surveyResponses?: import("@mf/contracts").RenewalSurveyResponseItem[];
@@ -190,6 +206,8 @@ export type PlatformState = {
     attachmentMaxBytes?: number;
     paymentDueDays?: number;
     remitBankName?: string;
+    remitBranchName?: string;
+    remitBankCode?: string;
     remitAccountNo?: string;
     remitAccountName?: string;
     version: number;
@@ -781,6 +799,8 @@ export function ensureOperationSetting(platform: PlatformState) {
   platform.operationSetting.renewalDiscountPercent ??= 0;
   platform.operationSetting.paymentDueDays ??= 14;
   platform.operationSetting.remitBankName ??= "";
+  platform.operationSetting.remitBranchName ??= "";
+  platform.operationSetting.remitBankCode ??= "";
   platform.operationSetting.remitAccountNo ??= "";
   platform.operationSetting.remitAccountName ??= "";
   return platform.operationSetting;
@@ -797,6 +817,8 @@ export function readOperationSetting(platform: PlatformState) {
     attachmentMaxMb: Math.round(attachmentMaxBytes / (1024 * 1024)),
     paymentDueDays: row.paymentDueDays ?? 14,
     remitBankName: row.remitBankName ?? "",
+    remitBranchName: row.remitBranchName ?? "",
+    remitBankCode: row.remitBankCode ?? "",
     remitAccountNo: row.remitAccountNo ?? "",
     remitAccountName: row.remitAccountName ?? "",
     version: row.version,
@@ -816,7 +838,7 @@ export function saveOperationSetting(platform: PlatformState, actor: Actor, raw:
   if (input.renewalDiscountPercent !== undefined) assertFeature(platform, actor, "payments.manage");
   if (input.certificateTermMonths !== undefined) assertFeature(platform, actor, "applications.decide");
   if (input.attachmentMaxMb !== undefined) assertFeature(platform, actor, "users.manage");
-  if ([input.paymentDueDays, input.remitBankName, input.remitAccountNo, input.remitAccountName].some((item) => item !== undefined)) {
+  if ([input.paymentDueDays, input.remitBankName, input.remitBranchName, input.remitBankCode, input.remitAccountNo, input.remitAccountName].some((item) => item !== undefined)) {
     assertFeature(platform, actor, "payments.manage");
   }
   if (current.version !== input.expectedVersion) throw new ClientError("設定已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
@@ -826,6 +848,8 @@ export function saveOperationSetting(platform: PlatformState, actor: Actor, raw:
   if (input.attachmentMaxMb !== undefined) current.attachmentMaxBytes = input.attachmentMaxMb * 1024 * 1024;
   if (input.paymentDueDays !== undefined) current.paymentDueDays = input.paymentDueDays;
   if (input.remitBankName !== undefined) current.remitBankName = input.remitBankName;
+  if (input.remitBranchName !== undefined) current.remitBranchName = input.remitBranchName;
+  if (input.remitBankCode !== undefined) current.remitBankCode = input.remitBankCode;
   if (input.remitAccountNo !== undefined) current.remitAccountNo = input.remitAccountNo;
   if (input.remitAccountName !== undefined) current.remitAccountName = input.remitAccountName;
   current.version += 1;
@@ -1343,7 +1367,7 @@ export function issueContract(
     startsOn: "",
     expiresOn: "",
   });
-  const body = input.bodySnapshot?.trim()
+  const drafted = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
     : renderContractBody(template.body, {
       organizationName: organization.organizationName,
@@ -1351,6 +1375,10 @@ export function issueContract(
       contractNo,
       ...fill,
     });
+  const body = applyContractRemittanceToBody(
+    applyContractTermDatesToBody(drafted, fill),
+    remittanceForMockContract(platform, paymentId),
+  );
   const created: PlatformState["contracts"][number] = {
     id: crypto.randomUUID(),
     contractNo,
@@ -1433,10 +1461,13 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
       contractNo: row.contractNo,
       ...fill,
     });
-  row.body = fill.issuedOn ? applyContractIssuedOnToBody(draftedBody, fill.issuedOn) : draftedBody;
+  row.body = applyContractRemittanceToBody(
+    applyContractTermDatesToBody(draftedBody, fill),
+    remittanceForMockContract(platform, row.paymentId),
+  );
   row.contentRevision = (row.contentRevision ?? 1) + 1;
   row.version += 1;
-  return { ...strip(row), body: row.body, templateId: row.templateId, fill };
+  return { ...detail(row, undefined, platform), templateId: row.templateId, fill };
 }
 
 export function recallContract(platform: PlatformState, actor: Actor, id: string, expectedVersion: number) {
@@ -1500,7 +1531,7 @@ export function recordRenewal(platform: PlatformState, actor: Actor, id: string,
   if (row.status !== ContractStatus.SIGNED || row.version !== input.expectedVersion) throw new ClientError("只有已簽署的合約可以登記續約", { status: 409, code: "VERSION_CONFLICT" });
   row.status = input.decision === "RENEWED" ? ContractStatus.RENEWED : ContractStatus.NOT_RENEWED;
   row.version += 1;
-  return detail(row);
+  return detail(row, undefined, platform);
 }
 
 export async function uploadSignedContractPdf(
@@ -1532,7 +1563,7 @@ export async function uploadSignedContractPdf(
   row.signedAt = new Date().toISOString();
   row.status = ContractStatus.PENDING_SEAL;
   row.version += 1;
-  return detail(row);
+  return detail(row, undefined, platform);
 }
 
 export function confirmContractSeal(platform: PlatformState, actor: Actor, id: string, expectedVersion: number) {
@@ -1543,14 +1574,28 @@ export function confirmContractSeal(platform: PlatformState, actor: Actor, id: s
   if (row.version !== expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
   row.status = ContractStatus.SIGNED;
   row.version += 1;
-  return detail(row);
+  return detail(row, undefined, platform);
 }
 
-export function returnContractSeal(platform: PlatformState, actor: Actor, id: string, expectedVersion: number) {
+export function returnContractSeal(platform: PlatformState, actor: Actor, id: string, input: { expectedVersion: number; reasonCode: string; reasonNote?: string }) {
   assertFeature(platform, actor, "contracts.issue");
+  const parsed = returnContractSealSchema.parse(input);
   const row = contractOf(platform, actor, id);
   if (row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約目前不是未核簽約", { status: 409, code: "INVALID_TRANSITION" });
-  if (row.version !== expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  if (row.version !== parsed.expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  platform.sealReturns ??= [];
+  platform.sealReturns.unshift({
+    id: crypto.randomUUID(),
+    contractId: row.id,
+    pdfFileId: row.pdfFileId,
+    contentRevision: row.contentRevision ?? 1,
+    uploadedAt: row.signedAt,
+    returnedAt: new Date().toISOString(),
+    returnedById: actor.id,
+    returnedByName: actor.displayName,
+    reasonCode: parsed.reasonCode,
+    reasonNote: parsed.reasonNote,
+  });
   row.status = ContractStatus.ISSUED;
   row.pdfFileId = null;
   row.signedAt = null;
@@ -1558,15 +1603,14 @@ export function returnContractSeal(platform: PlatformState, actor: Actor, id: st
   row.signerTitle = null;
   row.downloadedContentRevision = 0;
   row.version += 1;
-  return detail(row);
+  return detail(row, undefined, platform);
 }
 
 export async function contractDocument(platform: PlatformState, actor: Actor, data: DemoDataset, id: string) {
   const row = contractOf(platform, actor, id);
   if (row.pdfFileId) return contractFile(platform, actor, data, id, "pdf");
   if (row.status !== ContractStatus.ISSUED && row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約還沒有 PDF", { status: 404 });
-  const body = ensureContractHtml(row.body);
-  if (body !== row.body) row.body = body;
+  const body = presentMockContractBody(platform, row);
   const pdf = await renderIssuedBrowserPdf(
     { title: row.title, contractNo: row.contractNo, body },
     {
@@ -1686,10 +1730,19 @@ function strip(row: PlatformState["contracts"][number], data?: DemoDataset): Con
   };
 }
 
-function detail(row: PlatformState["contracts"][number], data?: DemoDataset) {
-  const body = ensureContractHtml(row.body);
-  if (body !== row.body) row.body = body;
-  return { ...strip(row, data), body };
+function presentMockContractBody(platform: PlatformState, row: PlatformState["contracts"][number]) {
+  let body = ensureContractHtml(row.body);
+  if (row.status === ContractStatus.SIGNED || row.status === ContractStatus.RENEWED || row.status === ContractStatus.NOT_RENEWED || row.status === ContractStatus.PENDING_SEAL) {
+    return body;
+  }
+  if (row.fill) body = applyContractTermDatesToBody(body, row.fill);
+  return applyContractRemittanceToBody(body, remittanceForMockContract(platform, row.paymentId));
+}
+
+function detail(row: PlatformState["contracts"][number], data?: DemoDataset, platform?: PlatformState) {
+  const body = platform ? presentMockContractBody(platform, row) : ensureContractHtml(row.body);
+  if (!platform && body !== row.body) row.body = body;
+  return { ...strip(row, data), body, sealReturns: platform?.sealReturns?.filter((item) => item.contractId === row.id) ?? [] };
 }
 
 export function getContractSeals(platform: PlatformState, actor: Actor, data: DemoDataset) {
@@ -1917,6 +1970,7 @@ function presentPayment(row: PlatformState["payments"][number], platform?: Platf
     voidReason: row.voidReason ?? "",
     createdAt: row.createdAt ?? row.paidAt ?? new Date().toISOString(),
     applicantSnapshot: row.applicantSnapshot ?? null,
+    remittance: row.remittanceSnapshot ?? null,
     assignedOfficerId: row.assignedOfficerId ?? null,
     assignedOfficerName: (() => {
       if (!row.assignedOfficerId) return null;
@@ -1968,7 +2022,30 @@ function expireOverduePayments(platform: PlatformState, data: DemoDataset, now =
 
 function remittanceInfo(platform: PlatformState) {
   const setting = readOperationSetting(platform);
-  return { bankName: setting.remitBankName, accountNo: setting.remitAccountNo, accountName: setting.remitAccountName, dueDays: setting.paymentDueDays };
+  return {
+    bankName: setting.remitBankName,
+    branchName: setting.remitBranchName,
+    bankCode: setting.remitBankCode,
+    accountNo: setting.remitAccountNo,
+    accountName: setting.remitAccountName,
+    dueDays: setting.paymentDueDays,
+  };
+}
+
+function remittanceSnapshotOf(platform: PlatformState) {
+  const info = remittanceInfo(platform);
+  return {
+    bankName: info.bankName,
+    branchName: info.branchName,
+    bankCode: info.bankCode,
+    accountNo: info.accountNo,
+    accountName: info.accountName,
+  };
+}
+
+function remittanceForMockContract(platform: PlatformState, paymentId?: string | null) {
+  const payment = paymentId ? platform.payments.find((item) => item.id === paymentId) : null;
+  return payment?.remittanceSnapshot ?? remittanceSnapshotOf(platform);
 }
 
 function ensureWizardCategories(platform: PlatformState) {
@@ -2422,6 +2499,13 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
     if (renewalRow.resultingPaymentId) {
       throw new ClientError("此續約已送出選方案", { status: 400, code: "VALIDATION_ERROR" });
     }
+    if (!renewalRow.priorPaymentId) {
+      throw new ClientError("找不到這張證書對應的上期付款方案，請先由承辦確認", { status: 400, code: "VALIDATION_ERROR" });
+    }
+    const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? 60;
+    if (daysUntilDateOnly(renewalRow.certificateValidUntil) > windowDays) {
+      throw new ClientError("證書效期已調整，請等待承辦確認後再建立續約付款單", { status: 400, code: "VALIDATION_ERROR" });
+    }
     const diffLines = computeRenewalDiff({
       priorCardId: renewalRow.priorDetails.wizardCardId || "",
       priorDetails: renewalRow.priorDetails,
@@ -2737,6 +2821,7 @@ export function reviewPayment(platform: PlatformState, actor: Actor, data: DemoD
       row.status = "PENDING";
       row.dueAt = paymentDueAt(remittanceInfo(platform).dueDays, now).toISOString();
       row.slipNo ??= remittanceSlipNo(now, crypto.randomUUID().replaceAll("-", ""));
+      row.remittanceSnapshot = remittanceSnapshotOf(platform);
       row.note = parsed.note || "已核准，已產生匯款單";
     }
     data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: `PAYMENT_${parsed.decision}`, entityType: "PaymentRecord", entityId: row.id, requestId: crypto.randomUUID(), safeChanges: { planName: row.planName, listAmount, amount: row.amount, from, to: row.status }, createdAt: now.toISOString() });
@@ -2982,6 +3067,7 @@ export function issueTrainingPayment(platform: PlatformState, actor: Actor, data
       paymentMethod: "",
       dueAt: paymentDueAt(remittanceInfo(platform).dueDays, nowDate).toISOString(),
       slipNo: remittanceSlipNo(nowDate, crypto.randomUUID().replaceAll("-", "")),
+      remittanceSnapshot: remittanceSnapshotOf(platform),
     };
   platform.payments.unshift(saved);
   data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "TRAINING_PAYMENT_ISSUE", entityType: "PaymentRecord", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { organizationId: organization.id, planName: plan.name, amount: plan.amount, status: saved.status }, createdAt: now });

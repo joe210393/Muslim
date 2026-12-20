@@ -94,6 +94,8 @@ function SurveyForm({
         title="成效追蹤問卷"
         lede="續約前請先完成，「*」為必填。可先存草稿；送出後才能進入選方案。"
       />
+      {item.needsStaffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
+      {item.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
       <Card>
         <h3 className="font-medium">接待穆斯林人數 *</h3>
         <div className="mt-3 overflow-x-auto">
@@ -231,8 +233,8 @@ function SurveyForm({
       {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
       {message ? <p className="text-sm text-[var(--muted)]">{message}</p> : null}
       <div className="flex flex-wrap gap-3">
-        <Button variant="secondary" disabled={busy} onClick={() => void save(false)}>存草稿</Button>
-        <Button disabled={busy} onClick={() => void save(true)}>下一步：選擇方案</Button>
+        <Button variant="secondary" disabled={busy || item.needsStaffConfirm} onClick={() => void save(false)}>存草稿</Button>
+        <Button disabled={busy || item.needsStaffConfirm} onClick={() => void save(true)}>下一步：選擇方案</Button>
         <Link className="text-sm text-[var(--link)] underline self-center" to={`/portal/renewals?case=${item.id}`}>上一步</Link>
       </div>
     </div>
@@ -321,6 +323,8 @@ function DecisionPanel({
       <div className="rounded-[12px] border border-[var(--line)] bg-[var(--surface-2)] p-4 text-sm">
         您的證書將於 {item.certificateValidUntil} 到期（剩 {item.daysRemaining} 天），請選擇是否續約。
       </div>
+      {item.needsStaffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
+      {item.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
       <Card>
         <h3 className="font-medium">目前證書</h3>
         <dl className="mt-3 grid gap-3 sm:grid-cols-2 text-sm">
@@ -362,7 +366,7 @@ function DecisionPanel({
       {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="flex flex-wrap gap-3">
         <Link className="btn btn-ghost" to="/portal">返回工作總覽</Link>
-        <Button disabled={busy || !decision} onClick={() => void submit()}>{nextLabel}</Button>
+        <Button disabled={busy || !decision || item.needsStaffConfirm} onClick={() => void submit()}>{nextLabel}</Button>
       </div>
     </div>
   );
@@ -375,13 +379,13 @@ export function RenewalJourneyPage() {
   const caseId = params.get("case");
   const step = params.get("step");
   const query = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
-  const reminderRows = useMemo(
-    () => (query.data ?? []).filter((item) => renewalCaseListedOnReminder(item)),
-    [query.data],
-  );
   const certs = useQuery({ queryKey: ["certifications"], queryFn: () => services.certifications() });
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+  const reminderRows = useMemo(
+    () => (query.data ?? []).filter((item) => renewalCaseListedOnReminder(item, new Date(), reminderDays)),
+    [query.data, reminderDays],
+  );
   const [active, setActive] = useState<RenewalCaseItem | null>(null);
 
   useEffect(() => {
@@ -418,11 +422,13 @@ export function RenewalJourneyPage() {
         lede="選擇是否續約；要續約需先填成效追蹤問卷，再進入選方案（帶入上期、鎖定續約身分）。合約到期日與證書效期相同，可在核發證書時調整。"
       />
       {query.isLoading ? <p>載入中…</p> : null}
-      {!query.isLoading && reminderRows.length === 0 ? (
+      {query.isError ? <p>無法載入續約資料</p> : null}
+      {query.isFetching && !query.isLoading ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
+      {!query.isLoading && !query.isError && reminderRows.length === 0 ? (
         <div className="space-y-4">
           <Empty
             title="目前沒有進入續約提醒窗的證書"
-            body={`提醒窗為到期前 ${reminderDays} 天內。合約／續約到期日以證書效期為準（無證書時才用簽署日＋一年）。`}
+            body={`提醒窗為到期前 ${reminderDays} 天內。合約／續約到期日以證書效期為準。`}
           />
           {outsideWindow.length > 0 ? (
             <Card>

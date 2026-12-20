@@ -78,6 +78,7 @@ function payment(partial: Partial<PaymentItem> & Pick<PaymentItem, "id" | "statu
     voidedAt: null,
     voidReason: "",
     applicantSnapshot: { ...baseSnapshot },
+    remittance: null,
     assignedOfficerId: null,
     assignedOfficerName: null,
     contractPrepared: false,

@@ -47,7 +47,9 @@ export function ContractPage() {
     <div className="space-y-6">
       <PageHeader eyebrow="業者會員區" title="合約" lede="指揮台：先看各狀態筆數，點上方塊後才展開列表。未簽訂請下載 PDF 蓋章後上傳。" />
       {query.isLoading ? <p>載入中…</p> : null}
+      {query.isFetching && !query.isLoading ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "無法載入合約"} /> : null}
+      {query.isLoading || query.error ? null : (
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {contractPortalTabs.map((item) => (
           <button
@@ -64,6 +66,7 @@ export function ContractPage() {
           </button>
         ))}
       </div>
+      )}
       {!tab ? (
         <p className="text-sm text-[var(--muted)]">請點上方狀態方塊，展開未簽訂、未核簽約、已簽、可續約或未續約列表。</p>
       ) : (
@@ -207,7 +210,7 @@ export function ContractSignPage() {
             {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays)
               ? ` · 到期 ${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天可續約${item.certificateValidUntil ? "｜依證書效期" : ""}）`
               : item.expiresOn
-                ? ` · 到期 ${item.expiresOn}${item.certificateValidUntil ? "（與證書效期相同）" : "（依簽署日＋一年）"}`
+                ? ` · 到期 ${item.expiresOn}${item.certificateValidUntil ? "（與證書效期相同）" : "（依合約到期日）"}`
                 : ""}
             {item.status === "RENEWED" && item.signedAt
               ? (() => {
@@ -263,6 +266,11 @@ export function ContractSignPage() {
           ) : null}
           {item.status === "PENDING_SEAL" ? (
             <p className="text-sm text-[var(--muted)]">已收到您上傳的蓋章 PDF，承辦確認用印後才會改為已簽約。若被退回，請重新下載目前版次後再上傳。</p>
+          ) : null}
+          {item.status === "ISSUED" && (item.sealReturns ?? []).length > 0 ? (
+            <p className="text-sm text-amber-800">
+              上次退回原因：{item.sealReturns?.[0]?.reasonNote || item.sealReturns?.[0]?.reasonCode}。請重新下載目前第 {item.contentRevision} 版後再上傳。
+            </p>
           ) : null}
           {item.hasPdf ? (
             <p className="text-sm text-[var(--muted)]">以下為您上傳的蓋章 PDF 原檔（含雙方印章），不是範本畫面。</p>

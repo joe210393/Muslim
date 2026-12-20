@@ -13,6 +13,8 @@ function view(row: {
   attachmentMaxBytes: number;
   paymentDueDays: number;
   remitBankName: string;
+  remitBranchName: string;
+  remitBankCode: string;
   remitAccountNo: string;
   remitAccountName: string;
   version: number;
@@ -25,6 +27,8 @@ function view(row: {
     attachmentMaxMb: Math.round(row.attachmentMaxBytes / (1024 * 1024)),
     paymentDueDays: row.paymentDueDays,
     remitBankName: row.remitBankName,
+    remitBranchName: row.remitBranchName,
+    remitBankCode: row.remitBankCode,
     remitAccountNo: row.remitAccountNo,
     remitAccountName: row.remitAccountName,
     version: row.version,
@@ -46,7 +50,7 @@ export async function saveOperationSetting(actor: SessionActor, raw: unknown) {
   if (input.renewalDiscountPercent !== undefined) await assertFeature(actor, "payments.manage");
   if (input.certificateTermMonths !== undefined) await assertFeature(actor, "applications.decide");
   if (input.attachmentMaxMb !== undefined) await assertFeature(actor, "users.manage");
-  const touchesRemittance = [input.paymentDueDays, input.remitBankName, input.remitAccountNo, input.remitAccountName].some((item) => item !== undefined);
+  const touchesRemittance = [input.paymentDueDays, input.remitBankName, input.remitBranchName, input.remitBankCode, input.remitAccountNo, input.remitAccountName].some((item) => item !== undefined);
   if (touchesRemittance) await assertFeature(actor, "payments.manage");
   const current = await getOperationSetting();
   if (current.version !== input.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "設定已被更新，請重新載入");
@@ -59,6 +63,8 @@ export async function saveOperationSetting(actor: SessionActor, raw: unknown) {
       ...(input.attachmentMaxMb !== undefined ? { attachmentMaxBytes: input.attachmentMaxMb * 1024 * 1024 } : {}),
       ...(input.paymentDueDays !== undefined ? { paymentDueDays: input.paymentDueDays } : {}),
       ...(input.remitBankName !== undefined ? { remitBankName: input.remitBankName } : {}),
+      ...(input.remitBranchName !== undefined ? { remitBranchName: input.remitBranchName } : {}),
+      ...(input.remitBankCode !== undefined ? { remitBankCode: input.remitBankCode } : {}),
       ...(input.remitAccountNo !== undefined ? { remitAccountNo: input.remitAccountNo } : {}),
       ...(input.remitAccountName !== undefined ? { remitAccountName: input.remitAccountName } : {}),
       version: { increment: 1 },

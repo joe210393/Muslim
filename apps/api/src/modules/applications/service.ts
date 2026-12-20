@@ -942,6 +942,37 @@ export async function updateDraft(actor: Actor, id: string, patch: ApplicationPa
       ...(patch.declarationAccepted !== undefined ? { declarationAccepted: patch.declarationAccepted } : {}),
       formData,
     };
+    const stored = contentOf(app);
+    const contentChanged = JSON.stringify({
+      organizationName: stored.organizationName,
+      taxId: stored.taxId,
+      contactName: stored.contactName,
+      contactPhone: stored.contactPhone,
+      contactEmail: stored.contactEmail,
+      organizationAddress: stored.organizationAddress,
+      businessRegistrationName: stored.businessRegistrationName,
+      businessRegistrationAddress: stored.businessRegistrationAddress,
+      siteName: stored.siteName,
+      siteAddress: stored.siteAddress,
+      applicationDescription: stored.applicationDescription,
+      formData: stored.formData,
+    }) !== JSON.stringify({
+      organizationName: next.organizationName,
+      taxId: next.taxId,
+      contactName: next.contactName,
+      contactPhone: next.contactPhone,
+      contactEmail: next.contactEmail,
+      organizationAddress: next.organizationAddress,
+      businessRegistrationName: next.businessRegistrationName,
+      businessRegistrationAddress: next.businessRegistrationAddress,
+      siteName: next.siteName,
+      siteAddress: next.siteAddress,
+      applicationDescription: next.applicationDescription,
+      formData: next.formData,
+    });
+    if (contentChanged) {
+      next.declarationAccepted = false;
+    }
     const issues = validateDraft(next, definition);
     if (issues.length) fieldFailure(issues);
     const updated = await tx.application.updateMany({
@@ -1421,6 +1452,7 @@ export async function reviewApplication(
         siteReviewScheduledAt: nextSiteReviewScheduledAt,
         version: { increment: 1 },
         decidedAt: transition.toStatus === ApplicationStatus.APPROVED || transition.toStatus === ApplicationStatus.REJECTED ? new Date() : app.decidedAt,
+        ...(action === ApplicationAction.REQUEST_SUPPLEMENT ? { declarationAccepted: false } : {}),
       },
     });
     if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");

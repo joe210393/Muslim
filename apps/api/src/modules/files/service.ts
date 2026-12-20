@@ -73,9 +73,14 @@ export async function addAttachment(actor: SessionActor, storage: StorageAdapter
           sha256: await sha256Hex(bytes),
         },
       });
-      return tx.applicationAttachment.create({
+      const created = await tx.applicationAttachment.create({
         data: { applicationId, fileId: stored.id, requirementKey },
       });
+      await tx.application.update({
+        where: { id: applicationId },
+        data: { declarationAccepted: false, version: { increment: 1 } },
+      });
+      return created;
     });
     return { id: created.id, fileId, requirementKey, originalName: safeDisplayName(file.originalname), mimeType: signature, sizeBytes: file.size };
   } catch (error) {
@@ -91,6 +96,10 @@ export async function removeAttachment(actor: SessionActor, applicationId: strin
   if (!attachment) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到附件");
   if (attachment.capturedOnSite) throw new ApiError(403, ErrorCodes.FORBIDDEN, "不能移除現場拍攝的照片");
   await prisma.applicationAttachment.update({ where: { id: attachment.id }, data: { removedAt: new Date() } });
+  await prisma.application.update({
+    where: { id: applicationId },
+    data: { declarationAccepted: false, version: { increment: 1 } },
+  });
   return { removed: true };
 }
 

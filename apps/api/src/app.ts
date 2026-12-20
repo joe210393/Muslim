@@ -1025,8 +1025,7 @@ export function createApp() {
     ok(res, req, await contracts.confirmContractSeal(await requireActor(req), String(req.params.id), input.expectedVersion));
   }));
   api.post("/admin/contracts/:id/return-seal", route(async (req, res) => {
-    const input = sealReviewContractSchema.parse(req.body);
-    ok(res, req, await contracts.returnContractSeal(await requireActor(req), String(req.params.id), input.expectedVersion));
+    ok(res, req, await contracts.returnContractSeal(await requireActor(req), String(req.params.id), req.body));
   }));
   api.get("/admin/application-categories/:id/form", route(async (req, res) => {
     ok(res, req, await formEditor.getCategoryForm(await requireActor(req), String(req.params.id)));

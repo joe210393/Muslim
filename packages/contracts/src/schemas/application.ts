@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidDateOnly } from "../domain/certification";
 import { categoryDefinitionSchema } from "../domain/category-definition";
 import { renewalOutcomeSchema } from "../domain/renewal-journey";
 import { fieldReviewsSchema } from "../domain/field-reviews";
@@ -167,9 +168,9 @@ export const applicationDetailSchema = applicationListItemSchema.merge(applicati
    */
   consecutiveValidity: z
     .object({
-      previousEndsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      previousEndsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "日期不是有效的日曆日期"),
+      issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "核發日不是有效的日曆日期"),
+      validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "到期日不是有效的日曆日期"),
     })
     .nullable(),
   attachments: z.array(attachmentSchema),
@@ -250,14 +251,14 @@ export const reviewActionSchema = z.object({
   fieldReviews: fieldReviewsSchema.optional(),
   siteReviewerId: z.string().uuid().optional(),
   /** 初審通過時必填：預約複審日期（YYYY-MM-DD，台北日）。 */
-  siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "複審日期不是有效的日曆日期").optional(),
   /** 初審通過時必填：上午或下午。 */
   siteReviewSlot: z.enum(siteReviewSlots).optional(),
 });
 
 export const updateSiteReviewScheduleSchema = z.object({
   expectedVersion: z.number().int(),
-  siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "複審日期不是有效的日曆日期"),
   siteReviewSlot: z.enum(siteReviewSlots),
 });
 
@@ -310,8 +311,8 @@ export const certificationSchema = z.object({
 
 export const certificationWriteSchema = z.object({
   certificateNo: z.string().trim().min(1, "請填證書編號").max(64, "證書編號過長"),
-  issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇核發日"),
-  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇到期日"),
+  issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇核發日").refine(isValidDateOnly, "核發日不是有效的日曆日期"),
+  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇到期日").refine(isValidDateOnly, "到期日不是有效的日曆日期"),
   templateKey: z.preprocess(
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().trim().min(1, "請選擇證書範本").max(64).optional(),

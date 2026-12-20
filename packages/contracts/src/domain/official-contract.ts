@@ -1,5 +1,5 @@
 import { parse as parseHtml, type HTMLElement, type Node as HtmlNode, type TextNode } from "node-html-parser";
-import { addDaysDateOnly, certificateDefaultUntil, dayAfterDateOnly, taipeiDateString, taipeiDaysUntil } from "./certification";
+import { addDaysDateOnly, certificateDefaultUntil, dayAfterDateOnly, isValidDateOnly, taipeiDateString, taipeiDaysUntil } from "./certification";
 import { contractFieldLabel, isContractCheckboxField } from "./contract-fields";
 import { compactRuns, parseSafeStyle, type TextAlignValue, type TextRun } from "./rich-text";
 
@@ -39,7 +39,7 @@ export const OFFICIAL_CONTRACT_BODY = `<p>立約方：</p>
 <p>（三）甲方匯款帳號<br>銀行：中國信託羅東分行 822<br>戶名：伊斯蘭商務發展有限公司<br>帳號：164-540260259</p>
 <p>（四）合約期間屆滿後，如雙方有意續約者，則另以書面議定之。</p>
 <p>三、有效期限：</p>
-<p>除本合約另有約定者外，合約有效期間自本合約簽署日起至驗證許可證書上所載明之有效期屆滿為止，期間為1年。</p>
+<p>本合約有效期間自中華民國　年　月　日起，至中華民國　年　月　日止。</p>
 <p>四、輔導、驗證程序：</p>
 <p>（一）乙方應依照《伊斯蘭商務發展有限公司穆斯林友善驗證規範》（如附件）提供甲方驗證所需之文件，甲方並得至現場輔導訪視或視訊查核，乙方除因營業場所施工整修或暫停營業之外，若無不可抗力之因素，應配合甲方執行。乙方如無故不配合者，則甲方於限期催告乙方配合仍未配合時，則視為雙方同意終止本合約，甲方已收取之費用不予退還。</p>
 <p>（二）甲方依《伊斯蘭商務發展有限公司穆斯林友善驗證規範》之標準開列乙方應改善之清單，乙方應於甲方所定之期間內予以修正，若逾期未修正或改善，則甲方於限期催告乙方完成改善仍未完成時，則視為雙方同意終止本合約，甲方已收取之費用不予退還。</p>
@@ -484,9 +484,9 @@ export function defaultContractDateFields(
   input: { issuedOn?: string | null; startsOn?: string | null; expiresOn?: string | null },
   months = 12,
 ): { issuedOn: string; startsOn: string; expiresOn: string } {
-  const issuedOn = DATE_ONLY.test((input.issuedOn ?? "").trim()) ? input.issuedOn!.trim() : "";
-  const startsOn = DATE_ONLY.test((input.startsOn ?? "").trim()) ? input.startsOn!.trim() : issuedOn;
-  const expiresOn = DATE_ONLY.test((input.expiresOn ?? "").trim())
+  const issuedOn = isValidDateOnly((input.issuedOn ?? "").trim()) ? input.issuedOn!.trim() : "";
+  const startsOn = isValidDateOnly((input.startsOn ?? "").trim()) ? input.startsOn!.trim() : issuedOn;
+  const expiresOn = isValidDateOnly((input.expiresOn ?? "").trim())
     ? input.expiresOn!.trim()
     : (startsOn ? certificateDefaultUntil(startsOn, months) : "");
   return { issuedOn, startsOn, expiresOn };
@@ -503,13 +503,13 @@ export function contractTermDateIssue(input: {
   const startsOn = input.startsOn.trim();
   const expiresOn = input.expiresOn.trim();
   if (input.required) {
-    if (!DATE_ONLY.test(issuedOn)) return "請填合約發出日期";
-    if (!DATE_ONLY.test(startsOn)) return "請填合約生效日期";
-    if (!DATE_ONLY.test(expiresOn)) return "請填合約到期日期";
+    if (!isValidDateOnly(issuedOn)) return "請填有效的合約發出日期";
+    if (!isValidDateOnly(startsOn)) return "請填有效的合約生效日期";
+    if (!isValidDateOnly(expiresOn)) return "請填有效的合約到期日期";
   }
-  if (issuedOn && !DATE_ONLY.test(issuedOn)) return "發出日期需為 YYYY-MM-DD";
-  if (startsOn && !DATE_ONLY.test(startsOn)) return "生效日期需為 YYYY-MM-DD";
-  if (expiresOn && !DATE_ONLY.test(expiresOn)) return "到期日期需為 YYYY-MM-DD";
+  if (issuedOn && !isValidDateOnly(issuedOn)) return "發出日期需為有效的 YYYY-MM-DD";
+  if (startsOn && !isValidDateOnly(startsOn)) return "生效日期需為有效的 YYYY-MM-DD";
+  if (expiresOn && !isValidDateOnly(expiresOn)) return "到期日期需為有效的 YYYY-MM-DD";
   if (issuedOn && startsOn && startsOn < issuedOn) return "生效日期不可早於發出日期";
   const start = startsOn || issuedOn;
   if (start && expiresOn && expiresOn < start) return "到期日期不可早於生效日期";
@@ -522,8 +522,75 @@ export function contractTermDateIssue(input: {
  */
 export function applyContractIssuedOnToBody(bodyHtml: string, issuedOn: string): string {
   const html = ensureContractHtml(bodyHtml);
-  if (!DATE_ONLY.test(issuedOn)) return sanitizeContractHtml(html);
+  if (!isValidDateOnly(issuedOn)) return sanitizeContractHtml(html);
   return sanitizeContractHtml(rewriteContractIssuedOn(html, issuedOn));
+}
+
+function rocDateLabel(iso: string): string | null {
+  if (!isValidDateOnly(iso)) return null;
+  const year = Number(iso.slice(0, 4));
+  const month = Number(iso.slice(5, 7));
+  const day = Number(iso.slice(8, 10));
+  return `中華民國 ${year - 1911} 年 ${month} 月 ${day} 日`;
+}
+
+/** 合約有效期間條文：依生效日與到期日寫入民國年月日。 */
+export function contractTermClause(startsOn: string, expiresOn: string): string | null {
+  const start = rocDateLabel(startsOn);
+  const end = rocDateLabel(expiresOn);
+  if (!start || !end) return null;
+  return `本合約有效期間自${start}起，至${end}止。`;
+}
+
+/**
+ * 把發出日、生效日、到期日寫進合約全文與立約頁。
+ * 舊稿「期間一年」也會改成依實際日期的有效期間，不改其他條文。
+ */
+export function applyContractTermDatesToBody(
+  bodyHtml: string,
+  dates: { issuedOn?: string | null; startsOn?: string | null; expiresOn?: string | null },
+): string {
+  const issuedOn = (dates.issuedOn ?? "").trim();
+  let html = issuedOn ? applyContractIssuedOnToBody(bodyHtml, issuedOn) : sanitizeContractHtml(ensureContractHtml(bodyHtml));
+  const startsOn = (dates.startsOn ?? "").trim() || issuedOn;
+  const expiresOn = (dates.expiresOn ?? "").trim();
+  const clause = contractTermClause(startsOn, expiresOn);
+  if (!clause) return html;
+  const replacements: Array<[RegExp, string]> = [
+    [/除本合約另有約定者外，合約有效期間自本合約簽署日起至驗證許可證書上所載明之有效期屆滿為止，期間為1年。/gu, clause],
+    [/除本合約另有約定者外，合約有效期間自本合約簽署日起至核發驗證許可證書起 1 年內有效。/gu, clause],
+    [/經甲方驗證合格或屆期續約，其合格效力自核發驗證許可證明書時起一年內有效。/gu, clause],
+    [/本合約有效期間自中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日起，至中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日止。/gu, clause],
+  ];
+  for (const [pattern, next] of replacements) html = html.replace(pattern, next);
+  return sanitizeContractHtml(html);
+}
+
+export type ContractRemittance = {
+  bankName: string;
+  branchName?: string;
+  bankCode?: string;
+  accountNo: string;
+  accountName: string;
+};
+
+export function formatContractRemittanceBank(info: ContractRemittance): string {
+  const parts = [info.bankName.trim(), (info.branchName ?? "").trim(), (info.bankCode ?? "").trim() ? `代碼 ${(info.bankCode ?? "").trim()}` : ""]
+    .filter(Boolean);
+  return parts.join(" ");
+}
+
+/** 把合約裡的甲方匯款帳號改成當下收款資料。已簽署快照不要呼叫這個函式覆寫。 */
+export function applyContractRemittanceToBody(bodyHtml: string, info: ContractRemittance): string {
+  const html = ensureContractHtml(bodyHtml);
+  const bank = formatContractRemittanceBank(info) || "待管理員設定";
+  const accountName = info.accountName.trim() || "待管理員設定";
+  const accountNo = info.accountNo.trim() || "待管理員設定";
+  const next = html.replace(
+    /銀行：[\s\S]*?(?:<br\s*\/?>|\n)\s*戶名：[\s\S]*?(?:<br\s*\/?>|\n)\s*帳號：[^<]*/giu,
+    `銀行：${escapeHtml(bank)}<br>戶名：${escapeHtml(accountName)}<br>帳號：${escapeHtml(accountNo)}`,
+  );
+  return sanitizeContractHtml(next);
 }
 
 function rewriteContractIssuedOn(html: string, issuedOn: string): string {

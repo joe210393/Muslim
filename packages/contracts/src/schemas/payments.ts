@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidDateOnly } from "../domain/certification";
 import { planWizardCategoryItemSchema, planWizardConfigSchema } from "../domain/plan-selection-wizard";
 import { categoryStaffProfileSchema } from "./organization";
 
@@ -159,7 +160,7 @@ export const paymentExtendDueSchema = z.object({
   paymentId: z.string().uuid(),
   expectedStatus: z.enum(["PENDING", "RECEIPT_RETURNED"]),
   /** 展延後的截止日（YYYY-MM-DD，台北）；當日 23:59:59 前仍可上傳。 */
-  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇展延後的繳費期限"),
+  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇展延後的繳費期限").refine(isValidDateOnly, "繳費期限不是有效的日曆日期"),
   note: z.string().trim().max(200, "備註最多 200 字").default(""),
 });
 
@@ -167,10 +168,14 @@ export type PaymentExtendDue = z.infer<typeof paymentExtendDueSchema>;
 
 export const remittanceInfoSchema = z.object({
   bankName: z.string(),
+  branchName: z.string().optional().default(""),
+  bankCode: z.string().optional().default(""),
   accountNo: z.string(),
   accountName: z.string(),
   dueDays: z.number().int(),
 });
+
+export const remittanceSnapshotSchema = remittanceInfoSchema.omit({ dueDays: true });
 
 /** 業者選方案時寫入付款紀錄的申請／人員快照（未核案件核定用）。 */
 export const paymentApplicantSnapshotSchema = z.object({
@@ -252,6 +257,8 @@ export const paymentItemSchema = z.object({
   createdAt: z.string().datetime(),
   /** 選方案時的單位／人員快照；舊單可能為 null。 */
   applicantSnapshot: paymentApplicantSnapshotSchema.nullable().default(null),
+  /** 開立匯款單當下的收款資料；舊單沒有快照時為 null。 */
+  remittance: remittanceSnapshotSchema.nullable().default(null),
   /** 會計核帳後分派的承辦。 */
   assignedOfficerId: z.string().uuid().nullable().default(null),
   assignedOfficerName: z.string().nullable().default(null),
@@ -325,6 +332,7 @@ export type PaymentDecision = z.infer<typeof paymentDecisionSchema>;
 export type PlanKindValue = z.infer<typeof planKindSchema>;
 export type VerificationCategoryCode = z.infer<typeof verificationCategoryCodeSchema>;
 export type RemittanceInfo = z.infer<typeof remittanceInfoSchema>;
+export type RemittanceSnapshot = z.infer<typeof remittanceSnapshotSchema>;
 export type SelectPlanInput = z.infer<typeof selectPlanSchema>;
 export type SelectPlansInput = z.infer<typeof selectPlansSchema>;
 
