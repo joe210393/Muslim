@@ -80,6 +80,9 @@ import {
   ensureContractHtml,
   ensureCertificateHtml,
   resolveContractExpiresOn,
+  applyContractIssuedOnToBody,
+  contractTermDateIssue,
+  plannedExpiresOnFromFill,
   applyCertificateSignature,
   DEFAULT_AUDITOR_SIGNATURE_PATH,
   buildDefaultCertificateTemplates,
@@ -1337,6 +1340,8 @@ export function issueContract(
     partyBOwner: input.partyBOwner || organization.contactName || "",
     partyBTaxId: input.partyBTaxId || organization.taxId || "",
     issuedOn: "",
+    startsOn: "",
+    expiresOn: "",
   });
   const body = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
@@ -1402,18 +1407,25 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
     }
   }
   const previous = contractFillSnapshotSchema.safeParse(row.fill);
+  const dates = {
+    issuedOn: parsed.issuedOn !== undefined ? parsed.issuedOn : (previous.success ? previous.data.issuedOn : taipeiDateLabel(new Date(row.createdAt))),
+    startsOn: parsed.startsOn !== undefined ? parsed.startsOn : (previous.success ? previous.data.startsOn : ""),
+    expiresOn: parsed.expiresOn !== undefined ? parsed.expiresOn : (previous.success ? previous.data.expiresOn : ""),
+  };
+  const dateIssue = contractTermDateIssue({ ...dates, required: row.status === ContractStatus.ISSUED });
+  if (dateIssue) throw new ClientError(dateIssue, { status: 400, code: "VALIDATION_ERROR" });
   const fill = contractFillSnapshotSchema.parse({
     ...parsed,
     partyBName: parsed.partyBName || organization.organizationName,
     partyBAddress: parsed.partyBAddress || organization.address || "",
     partyBOwner: parsed.partyBOwner || organization.contactName || "",
     partyBTaxId: parsed.partyBTaxId || organization.taxId || "",
-    issuedOn: previous.success ? previous.data.issuedOn : taipeiDateLabel(new Date(row.createdAt)),
+    ...dates,
   });
   row.title = template.title;
   row.templateId = template.id;
   row.fill = fill;
-  row.body = parsed.bodySnapshot?.trim()
+  const draftedBody = parsed.bodySnapshot?.trim()
     ? ensureContractHtml(parsed.bodySnapshot)
     : renderContractBody(template.body, {
       organizationName: organization.organizationName,
@@ -1421,6 +1433,7 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
       contractNo: row.contractNo,
       ...fill,
     });
+  row.body = fill.issuedOn ? applyContractIssuedOnToBody(draftedBody, fill.issuedOn) : draftedBody;
   row.contentRevision = (row.contentRevision ?? 1) + 1;
   row.version += 1;
   return { ...strip(row), body: row.body, templateId: row.templateId, fill };
@@ -1658,7 +1671,11 @@ function strip(row: PlatformState["contracts"][number], data?: DemoDataset): Con
     signerTitle: row.signerTitle,
     signedAt: row.signedAt,
     certificateValidUntil,
-    expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil }),
+    expiresOn: resolveContractExpiresOn({
+      signedAt: row.signedAt,
+      certificateValidUntil,
+      plannedExpiresOn: plannedExpiresOnFromFill(row.fill),
+    }),
     hasSignature: Boolean(row.signatureFileId),
     hasFace: Boolean(row.faceFileId),
     hasPdf: Boolean(row.pdfFileId),

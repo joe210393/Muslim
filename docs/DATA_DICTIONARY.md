@@ -174,7 +174,7 @@
 | ContractRecord | 對應申請 | applicationId | application_id | uuid；指向尚未完成合約的申請 | 是 | 否 | 發出時可選 | 中 | 發出後不改 |
 | ContractRecord | 合約標題 | title | title | string；1–200 字 | 否 | 發出時寫入 | 必填 | 低 | 待簽署可改 |
 | ContractRecord | 合約快照 | body | body_snapshot | string；API 欄位 body | 否 | 發出時寫入 | 必填 | 中 | 待上傳可改；已簽約凍結，須先收回 |
-| ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位與勾選，供修改時帶回 | 是 | 否 | 否 | 中 | 發出與修改時寫入 |
+| ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位、勾選，以及發出日 issuedOn、生效日 startsOn、到期日 expiresOn，供修改時帶回 | 是 | 否 | 否 | 中 | 發出與修改時寫入。尚未簽約可改日期；已簽約凍結 |
 | ContractRecord | 內容版次 | contentRevision | content_revision | int；承辦修改合約內文後加一。上傳須對上目前版次 | 否 | 否 | 否 | 低 | 修改內文時加一，不改已簽署合約 |
 | ContractRecord | 已下載內容版次 | downloadedContentRevision | downloaded_content_revision | int；業者下載待蓋章 PDF 時寫入當時內容版次；0＝尚未下載 | 否 | 否 | 否 | 低 | 業者下載時更新；內容版次變更後須重新下載 |
 | ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / PENDING_SEAL 未核簽約 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；已核定後改 ISSUED。上傳後先未核簽約，承辦確認用印才已簽約。待上傳可改內文。已發給廠商可收回 |

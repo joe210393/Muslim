@@ -1,7 +1,9 @@
 import {
   consecutiveValidityFromEnd,
   contractExpiryDateOnly,
+  contractFillSnapshotSchema,
   paymentApplicantSnapshotSchema,
+  plannedExpiresOnFromFill,
   resolveContractExpiresOn,
 } from "@mf/contracts";
 import { prisma } from "@mf/db/server";
@@ -42,12 +44,14 @@ async function previousEndsOnForApplication(applicationId: string): Promise<stri
     prisma.contractRecord.findFirst({
       where: { applicationId, status: { not: "VOID" } },
       orderBy: { createdAt: "desc" },
-      select: { signedAt: true },
+      select: { signedAt: true, fillSnapshot: true },
     }),
   ]);
+  const fill = contractFillSnapshotSchema.safeParse(contract?.fillSnapshot);
   return resolveContractExpiresOn({
     signedAt: contract?.signedAt?.toISOString() ?? null,
     certificateValidUntil: cert?.validUntilDate ?? null,
+    plannedExpiresOn: fill.success ? plannedExpiresOnFromFill(fill.data) : null,
   });
 }
 

@@ -297,6 +297,7 @@ export function contractNeedsRenewalReminder(
     status?: string | null;
     signedAt?: string | null;
     certificateValidUntil?: string | null;
+    expiresOn?: string | null;
   },
   renewalCases: Array<Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">>,
   now = new Date(),
@@ -306,6 +307,7 @@ export function contractNeedsRenewalReminder(
     status: contract.status,
     signedAt: contract.signedAt,
     certificateValidUntil: contract.certificateValidUntil,
+    expiresOn: contract.expiresOn,
   }, now, reminderDays)) {
     return false;
   }

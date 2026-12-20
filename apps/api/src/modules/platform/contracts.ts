@@ -10,6 +10,7 @@ import {
   formatContractNo,
   ensureContractHtml,
   dayAfterDateOnly,
+  certificateDefaultUntil,
   isOpenApplicationForContract,
   issuableApplicationLabel,
   resolveContractExpiresOn,
@@ -20,6 +21,9 @@ import {
   paymentApplicantSnapshotSchema,
   resolveContractCategoryCode,
   refillContractBodyFields,
+  applyContractIssuedOnToBody,
+  contractTermDateIssue,
+  plannedExpiresOnFromFill,
   renderContractBody,
   sha256Hex,
   taipeiDateLabel,
@@ -58,10 +62,12 @@ function summary(row: {
   version: number;
   contentRevision?: number;
   downloadedContentRevision?: number;
+  fillSnapshot?: unknown;
   createdAt: Date;
   organization: { organizationName: string };
 }, certificateValidUntil: string | null = null) {
   const signedAt = row.signedAt?.toISOString() ?? null;
+  const fill = contractFillSnapshotSchema.safeParse(row.fillSnapshot);
   return {
     id: row.id,
     contractNo: row.contractNo,
@@ -75,7 +81,11 @@ function summary(row: {
     signerTitle: row.signerTitle,
     signedAt,
     certificateValidUntil,
-    expiresOn: resolveContractExpiresOn({ signedAt, certificateValidUntil }),
+    expiresOn: resolveContractExpiresOn({
+      signedAt,
+      certificateValidUntil,
+      plannedExpiresOn: fill.success ? plannedExpiresOnFromFill(fill.data) : null,
+    }),
     hasSignature: Boolean(row.signatureFileId),
     hasFace: Boolean(row.faceFileId),
     hasPdf: Boolean(row.pdfFileId),
@@ -363,8 +373,28 @@ export async function getContract(actor: SessionActor, id: string) {
   return { ...summary(row, certificateValidUntil), body, templateId: row.templateId, fill: fill.success ? fill.data : null };
 }
 
-function fillOf(input: IssueContractInput | ReviseContractInput, issuedOn: string): ContractFillSnapshot {
-  return contractFillSnapshotSchema.parse({ ...input, issuedOn });
+function fillOf(
+  input: IssueContractInput | ReviseContractInput,
+  dates: { issuedOn: string; startsOn?: string; expiresOn?: string },
+): ContractFillSnapshot {
+  return contractFillSnapshotSchema.parse({
+    ...input,
+    issuedOn: dates.issuedOn,
+    startsOn: dates.startsOn ?? "",
+    expiresOn: dates.expiresOn ?? "",
+  });
+}
+
+function resolvedReviseDates(
+  input: ReviseContractInput,
+  previous: ContractFillSnapshot | null,
+  fallbackIssuedOn: string,
+) {
+  return {
+    issuedOn: input.issuedOn !== undefined ? input.issuedOn : (previous ? previous.issuedOn : fallbackIssuedOn),
+    startsOn: input.startsOn !== undefined ? input.startsOn : (previous?.startsOn ?? ""),
+    expiresOn: input.expiresOn !== undefined ? input.expiresOn : (previous?.expiresOn ?? ""),
+  };
 }
 
 function renderedBody(
@@ -438,7 +468,7 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
     partyBAddress: input.partyBAddress || organization.address || "",
     partyBOwner: input.partyBOwner || organization.contactName || "",
     partyBTaxId: input.partyBTaxId || organization.taxId || "",
-  }, "");
+  }, { issuedOn: "" });
   // 有 bodySnapshot＝本合約微調後全文；否則依範本代換。皆不寫回範本。
   const bodySnapshot = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
@@ -526,16 +556,26 @@ export async function applyContractStartAfterSecondReview(
   }
   const previous = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
   if (!previous.success) return null;
-  if (previous.data.issuedOn && /^\d{4}-\d{2}-\d{2}$/.test(previous.data.issuedOn)) {
+  const months = (await prisma.operationSetting.findUnique({ where: { id: "default" }, select: { certificateTermMonths: true } }))?.certificateTermMonths ?? 12;
+  const alreadyIssued = Boolean(previous.data.issuedOn && /^\d{4}-\d{2}-\d{2}$/.test(previous.data.issuedOn));
+  if (alreadyIssued && previous.data.startsOn && previous.data.expiresOn) {
     return contract;
   }
-  const fill = { ...previous.data, issuedOn: startsOn };
-  const bodySnapshot = refillContractBodyFields(contract.bodySnapshot, {
-    organizationName: contract.organization.organizationName,
-    taxId: contract.organization.taxId ?? "",
-    contractNo: contract.contractNo,
-    ...fill,
-  });
+  const issuedOn = alreadyIssued ? previous.data.issuedOn : startsOn;
+  const fill = {
+    ...previous.data,
+    issuedOn,
+    startsOn: previous.data.startsOn || issuedOn,
+    expiresOn: previous.data.expiresOn || certificateDefaultUntil(issuedOn, months),
+  };
+  const bodySnapshot = alreadyIssued
+    ? contract.bodySnapshot
+    : refillContractBodyFields(contract.bodySnapshot, {
+      organizationName: contract.organization.organizationName,
+      taxId: contract.organization.taxId ?? "",
+      contractNo: contract.contractNo,
+      ...fill,
+    });
   const updated = await tx.contractRecord.update({
     where: { id: contract.id },
     data: {
@@ -646,17 +686,29 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
     if (payment) await assertTemplateMatchesPayment(template.code, payment, applicationCategoryCode);
   }
   const previous = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
+  const dates = resolvedReviseDates(
+    input,
+    previous.success ? previous.data : null,
+    previous.success ? previous.data.issuedOn : taipeiDateLabel(contract.createdAt),
+  );
+  const dateIssue = contractTermDateIssue({
+    ...dates,
+    required: contract.status === ContractStatus.ISSUED,
+  });
+  if (dateIssue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, dateIssue);
   const fill = fillOf({
     ...input,
     partyBName: input.partyBName || contract.organization.organizationName,
     partyBAddress: input.partyBAddress || contract.organization.address || "",
     partyBOwner: input.partyBOwner || contract.organization.contactName || "",
     partyBTaxId: input.partyBTaxId || contract.organization.taxId || "",
-  }, previous.success ? previous.data.issuedOn : taipeiDateLabel(contract.createdAt));
+  }, dates);
   // 有 bodySnapshot＝保留／覆寫本合約全文；否則依範本代換。不改範本原檔。
-  const bodySnapshot = input.bodySnapshot?.trim()
+  // 發出日期一律依快照重寫，避免只改編輯器文字、資料庫仍留舊日。
+  const draftedBody = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
     : renderedBody(template.body, contract.organization, contract.contractNo, fill);
+  const bodySnapshot = fill.issuedOn ? applyContractIssuedOnToBody(draftedBody, fill.issuedOn) : draftedBody;
   await prisma.$transaction(async (tx) => {
     const result = await tx.contractRecord.updateMany({
       where: {
@@ -681,7 +733,16 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
         entityType: "ContractRecord",
         entityId: id,
         requestId: crypto.randomUUID(),
-        safeChanges: { contractNo: contract.contractNo, templateId: template.id },
+        safeChanges: {
+          contractNo: contract.contractNo,
+          templateId: template.id,
+          issuedOn: fill.issuedOn,
+          startsOn: fill.startsOn,
+          expiresOn: fill.expiresOn,
+          previousIssuedOn: previous.success ? previous.data.issuedOn : null,
+          previousStartsOn: previous.success ? previous.data.startsOn : null,
+          previousExpiresOn: previous.success ? previous.data.expiresOn : null,
+        },
       },
     });
   });

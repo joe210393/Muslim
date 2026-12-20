@@ -124,8 +124,9 @@ export type ContractItem = {
   signerTitle: string | null;
   signedAt: string | null;
   /**
-   * 續約／列表用的到期日：有綁定證書時＝證書到期日；否則＝簽署日＋365。
-   * 核發證書時可調整效期，此欄會跟著變。
+   * 續約／列表用的到期日：有綁定證書時＝證書到期日；
+   * 尚無證書時先用承辦寫入的合約到期日，再退回簽署日＋365。
+   * 核發或調整證書效期後，此欄會跟著證書變。
    */
   expiresOn: string | null;
   /** 綁定申請之證書到期日；無證書為 null。 */
@@ -587,6 +588,9 @@ export type Services = {
     partyBOwner?: string;
     partyBTaxId?: string;
     bodySnapshot?: string;
+    issuedOn?: string;
+    startsOn?: string;
+    expiresOn?: string;
   }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   recallContract: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   confirmContractSeal: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;

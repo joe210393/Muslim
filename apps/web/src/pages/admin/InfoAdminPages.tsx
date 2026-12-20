@@ -24,6 +24,9 @@ import {
   isExpiryDateRenewalDue,
   daysUntilDateOnly,
   renderContractBody,
+  applyContractIssuedOnToBody,
+  defaultContractDateFields,
+  contractTermDateIssue,
   reportFieldId,
   siteCheckAcknowledged,
   siteReviewDateSlotFromAt,
@@ -698,10 +701,21 @@ export function IssuedContractDetailPage() {
           <p className="mt-2 text-sm text-[var(--muted)]">目前應簽署文件：第 {item.contentRevision} 版{item.status === "ISSUED" && item.downloadedContentRevision !== item.contentRevision ? "（業者尚未下載這一版）" : ""}</p>
           {item.signedAt ? <p className="mt-3 text-sm font-medium">{item.status === "PENDING_SEAL" ? "上傳日期" : "簽約日期（上傳 PDF）"}：{formatSignedDate(item.signedAt)}</p> : null}
           {item.signerName ? <p className="mt-1 text-sm text-[var(--muted)]">上傳人 {item.signerName}</p> : null}
+          {item.fill?.issuedOn || item.fill?.startsOn || item.fill?.expiresOn ? (
+            <p className="mt-2 text-sm">
+              {item.fill?.issuedOn ? `發出日期 ${item.fill.issuedOn}` : null}
+              {item.fill?.startsOn ? `${item.fill?.issuedOn ? " · " : ""}生效日期 ${item.fill.startsOn}` : null}
+              {item.fill?.expiresOn ? `${item.fill?.issuedOn || item.fill?.startsOn ? " · " : ""}合約到期日 ${item.fill.expiresOn}` : null}
+            </p>
+          ) : null}
           {item.expiresOn ? (
             <p className="mt-2 text-sm font-medium">
               到期日 {item.expiresOn}
-              {item.certificateValidUntil ? "（與證書效期相同，可於核發證書調整）" : "（尚無證書，暫依簽署日＋一年）"}
+              {item.certificateValidUntil
+                ? "（與證書效期相同，可於核發證書調整）"
+                : item.fill?.expiresOn
+                  ? "（尚無證書，暫依合約到期日）"
+                  : "（尚無證書，暫依簽署日＋一年）"}
             </p>
           ) : null}
           {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays) ? (
@@ -831,9 +845,19 @@ function ContractReviseForm({
   const templates = useQuery({ queryKey: ["contract-templates"], queryFn: () => services.contractTemplates() });
   const paymentDesk = useQuery({ queryKey: ["payment-desk"], queryFn: () => services.paymentDesk() });
   const fill = item.fill;
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
+  const termMonths = setting.data?.certificateTermMonths ?? 12;
+  const initialDates = defaultContractDateFields({
+    issuedOn: fill?.issuedOn,
+    startsOn: fill?.startsOn,
+    expiresOn: fill?.expiresOn,
+  }, termMonths);
   const [templateId, setTemplateId] = useState(item.templateId ?? "");
   const [siteName, setSiteName] = useState(fill?.siteName ?? "");
   const [feeAmount, setFeeAmount] = useState(fill?.feeAmount ?? "");
+  const [issuedOn, setIssuedOn] = useState(initialDates.issuedOn);
+  const [startsOn, setStartsOn] = useState(initialDates.startsOn);
+  const [expiresOn, setExpiresOn] = useState(initialDates.expiresOn);
   const [partyBName, setPartyBName] = useState(fill?.partyBName ?? "");
   const [partyBAddress, setPartyBAddress] = useState(fill?.partyBAddress ?? "");
   const [partyBOwner, setPartyBOwner] = useState(fill?.partyBOwner ?? "");
@@ -882,7 +906,7 @@ function ContractReviseForm({
       organizationName: item.organizationName,
       taxId: partyBTaxId || "",
       contractNo: item.contractNo,
-      issuedOn: fill?.issuedOn ?? "",
+      issuedOn,
       siteName,
       feeAmount,
       checkHalalKitchen: checkValue("checkHalalKitchen"),
@@ -937,7 +961,7 @@ function ContractReviseForm({
     selectedTemplate,
     item.organizationName,
     item.contractNo,
-    fill?.issuedOn,
+    issuedOn,
     siteName,
     feeAmount,
     checks,
@@ -951,6 +975,11 @@ function ContractReviseForm({
     if (!autoRenderedBody || bodyDirty) return;
     setBodySnapshot(autoRenderedBody);
   }, [autoRenderedBody, bodyDirty]);
+  useEffect(() => {
+    if (!issuedOn) return;
+    setBodySnapshot((current) => applyContractIssuedOnToBody(current, issuedOn));
+    setBodyEditorKey((key) => key + 1);
+  }, [issuedOn]);
   return (
     <form
       className="mt-4 space-y-4 rounded-md border border-amber-200 bg-amber-50 p-3"
@@ -959,11 +988,24 @@ function ContractReviseForm({
         setBusy(true);
         setMessage(null);
         try {
+          const dateIssue = contractTermDateIssue({
+            issuedOn,
+            startsOn,
+            expiresOn,
+            required: item.status === "ISSUED",
+          });
+          if (dateIssue) {
+            setMessage(failNotice(dateIssue));
+            return;
+          }
           await services.reviseContract(item.id, {
             templateId,
             expectedVersion: item.version,
             siteName,
             feeAmount,
+            issuedOn,
+            startsOn,
+            expiresOn,
             partyBName,
             partyBAddress,
             partyBOwner,
@@ -1016,7 +1058,9 @@ function ContractReviseForm({
           await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
           await client.invalidateQueries({ queryKey: ["admin-contracts"] });
           await invalidateWorkspaceDesk(client);
-          onSaved("已更新這份合約。業者下次看到的是修改後的內容。");
+          onSaved(item.status === "ISSUED"
+            ? `已更新這份合約。若業者已下載舊版，請重新下載第 ${item.contentRevision + 1} 版後再蓋章上傳。`
+            : "已更新這份合約。業者下次看到的是修改後的內容。");
         } catch (error) {
           setMessage(failNotice(error instanceof ClientError ? error.message : "修改失敗"));
         } finally {
@@ -1034,6 +1078,21 @@ function ContractReviseForm({
       </Field>
       <Field label="驗證場域名稱"><TextInput value={siteName} onChange={(event) => setSiteName(event.target.value)} required /></Field>
       <Field label="費用總金額（新臺幣元，稅外加）"><TextInput value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} required /></Field>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="合約發出日期">
+          <TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} required={item.status === "ISSUED"} />
+        </Field>
+        <Field label="合約生效日期">
+          <TextInput type="date" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} required={item.status === "ISSUED"} />
+        </Field>
+        <Field label="合約到期日期">
+          <TextInput type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} required={item.status === "ISSUED"} />
+        </Field>
+      </div>
+      <p className="text-sm text-[var(--muted)]">
+        儲存後會同步寫入系統日期、合約全文與待蓋章 PDF。正式條文如何分開寫發出日、生效日與到期日，仍待業務方定案；目前全文的發出日期欄會跟發出日期一致。
+        {item.status === "ISSUED" ? " 若業者已下載舊版，修改後須重新下載最新版。" : ""}
+      </p>
       <div className="space-y-4 text-sm">
         {CONTRACT_CHECKBOX_GROUPS.map((group) => (
           <div key={group.id} className="space-y-2 rounded-md border border-amber-100 bg-white/70 p-3">

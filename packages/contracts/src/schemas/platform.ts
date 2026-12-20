@@ -137,14 +137,26 @@ export const recallContractSchema = voidContractSchema;
 /** 承辦確認或退回業者上傳的蓋章 PDF。 */
 export const sealReviewContractSchema = voidContractSchema;
 
-/** 待上傳合約改範本或黃底欄位。不改業者、申請與合約編號。 */
+const contractDateOnlySchema = z.string().trim().max(10).regex(/^$|^\d{4}-\d{2}-\d{2}$/, "日期需為 YYYY-MM-DD 或空白");
+
+/** 待上傳合約改範本、黃底欄位或尚未簽約的日期。不改業者、申請與合約編號。 */
 export const reviseContractSchema = issueContractSchema.omit({ organizationId: true, applicationId: true }).extend({
   expectedVersion: z.number().int().positive(),
+  /** 合約發出日期。未傳則沿用原快照。 */
+  issuedOn: contractDateOnlySchema.optional(),
+  /** 合約生效日期。未傳則沿用原快照。 */
+  startsOn: contractDateOnlySchema.optional(),
+  /** 合約到期日期。未傳則沿用原快照。有證書後列表到期日仍以證書為準。 */
+  expiresOn: contractDateOnlySchema.optional(),
 });
 
 export const contractFillSnapshotSchema = issueContractSchema.omit({ organizationId: true, templateId: true, applicationId: true }).extend({
-  /** 確認合約內容時可空白；複審通過隔日才寫入起算日。 */
+  /** 確認合約內容時可空白；複審通過隔日才寫入起算日。尚未簽約時承辦可改。 */
   issuedOn: z.string().trim().max(10).regex(/^$|^\d{4}-\d{2}-\d{2}$/, "發出日期需為 YYYY-MM-DD 或空白"),
+  /** 合約生效日期。空白時畫面以發出日作為預設。正式條文寫法待業務方定案。 */
+  startsOn: contractDateOnlySchema.default(""),
+  /** 合約到期日期。空白時畫面以生效日起算建議效期。有證書後以證書到期日為準。 */
+  expiresOn: contractDateOnlySchema.default(""),
 });
 
 export const contractRenewalSchema = z.object({

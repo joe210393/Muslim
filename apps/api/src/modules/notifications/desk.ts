@@ -3,9 +3,12 @@ import {
   DEFAULT_MAIL_TEMPLATES,
   ErrorCodes,
   UserRole,
-  daysUntilContractExpiry,
-  isContractRenewalDue,
+  contractFillSnapshotSchema,
+  daysUntilDateOnly,
+  isContractOrCertificateRenewalDue,
   isMailTemplateKey,
+  plannedExpiresOnFromFill,
+  resolveContractExpiresOn,
   renewalNotice,
   type MailSendInput,
   type MailTemplateView,
@@ -150,13 +153,35 @@ export async function ensureRenewalNotices(): Promise<void> {
     where: { status: "SIGNED", signedAt: { not: null } },
     include: { organization: { select: { organizationName: true, users: { where: { role: UserRole.APPLICANT, isActive: true }, select: { id: true, email: true } } } } },
   });
+  const applicationIds = contracts.map((row) => row.applicationId).filter((id): id is string => Boolean(id));
+  const certifications = applicationIds.length
+    ? await prisma.certification.findMany({
+      where: { applicationId: { in: applicationIds } },
+      select: { applicationId: true, validUntilDate: true },
+    })
+    : [];
+  const certUntil = new Map(certifications.map((row) => [row.applicationId, row.validUntilDate]));
   const env = getEnv();
   for (const contract of contracts) {
-    if (!contract.signedAt || !isContractRenewalDue(contract.signedAt.toISOString(), new Date(), reminderDays)) continue;
+    if (!contract.signedAt) continue;
+    const fill = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
+    const certificateValidUntil = contract.applicationId ? certUntil.get(contract.applicationId) ?? null : null;
+    const plannedExpiresOn = fill.success ? plannedExpiresOnFromFill(fill.data) : null;
+    if (!isContractOrCertificateRenewalDue({
+      status: contract.status,
+      signedAt: contract.signedAt.toISOString(),
+      certificateValidUntil,
+      plannedExpiresOn,
+    }, new Date(), reminderDays)) continue;
+    const expiresOn = resolveContractExpiresOn({
+      signedAt: contract.signedAt.toISOString(),
+      certificateValidUntil,
+      plannedExpiresOn,
+    });
     const letter = renewalNotice({
       contractNo: contract.contractNo,
       organizationName: contract.organization.organizationName,
-      daysLeft: daysUntilContractExpiry(contract.signedAt.toISOString()),
+      daysLeft: expiresOn ? daysUntilDateOnly(expiresOn) : 0,
       reminderDays,
       templates,
     });

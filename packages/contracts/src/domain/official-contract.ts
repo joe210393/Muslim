@@ -1,5 +1,5 @@
 import { parse as parseHtml, type HTMLElement, type Node as HtmlNode, type TextNode } from "node-html-parser";
-import { addDaysDateOnly, dayAfterDateOnly, taipeiDateString, taipeiDaysUntil } from "./certification";
+import { addDaysDateOnly, certificateDefaultUntil, dayAfterDateOnly, taipeiDateString, taipeiDaysUntil } from "./certification";
 import { contractFieldLabel, isContractCheckboxField } from "./contract-fields";
 import { compactRuns, parseSafeStyle, type TextAlignValue, type TextRun } from "./rich-text";
 
@@ -468,6 +468,96 @@ export function partiesDateLineFromIssuedOn(issuedOn: string): string | null {
   return `中華民國 ${year - 1911} 年 ${month} 月 ${day} 日`;
 }
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 從填寫快照讀出承辦指定的合約到期日；沒有則回 null。 */
+export function plannedExpiresOnFromFill(fill: { expiresOn?: string | null } | null | undefined): string | null {
+  const value = (fill?.expiresOn ?? "").trim();
+  return DATE_ONLY.test(value) ? value : null;
+}
+
+/**
+ * 修改頁預設日期：生效日空白時沿用發出日；到期日空白時用生效日往後 N 個月的前一天。
+ * 不改已寫入快照的值。
+ */
+export function defaultContractDateFields(
+  input: { issuedOn?: string | null; startsOn?: string | null; expiresOn?: string | null },
+  months = 12,
+): { issuedOn: string; startsOn: string; expiresOn: string } {
+  const issuedOn = DATE_ONLY.test((input.issuedOn ?? "").trim()) ? input.issuedOn!.trim() : "";
+  const startsOn = DATE_ONLY.test((input.startsOn ?? "").trim()) ? input.startsOn!.trim() : issuedOn;
+  const expiresOn = DATE_ONLY.test((input.expiresOn ?? "").trim())
+    ? input.expiresOn!.trim()
+    : (startsOn ? certificateDefaultUntil(startsOn, months) : "");
+  return { issuedOn, startsOn, expiresOn };
+}
+
+/** 檢查發出／生效／到期日。required 時三欄都要有。 */
+export function contractTermDateIssue(input: {
+  issuedOn: string;
+  startsOn: string;
+  expiresOn: string;
+  required?: boolean;
+}): string | null {
+  const issuedOn = input.issuedOn.trim();
+  const startsOn = input.startsOn.trim();
+  const expiresOn = input.expiresOn.trim();
+  if (input.required) {
+    if (!DATE_ONLY.test(issuedOn)) return "請填合約發出日期";
+    if (!DATE_ONLY.test(startsOn)) return "請填合約生效日期";
+    if (!DATE_ONLY.test(expiresOn)) return "請填合約到期日期";
+  }
+  if (issuedOn && !DATE_ONLY.test(issuedOn)) return "發出日期需為 YYYY-MM-DD";
+  if (startsOn && !DATE_ONLY.test(startsOn)) return "生效日期需為 YYYY-MM-DD";
+  if (expiresOn && !DATE_ONLY.test(expiresOn)) return "到期日期需為 YYYY-MM-DD";
+  if (issuedOn && startsOn && startsOn < issuedOn) return "生效日期不可早於發出日期";
+  const start = startsOn || issuedOn;
+  if (start && expiresOn && expiresOn < start) return "到期日期不可早於生效日期";
+  return null;
+}
+
+/**
+ * 把合約全文的發出日期與立約頁日期改成系統記錄的發出日。
+ * 已寫成純文字的舊日期也會覆寫，避免只改畫面文字、快照仍留舊日。
+ */
+export function applyContractIssuedOnToBody(bodyHtml: string, issuedOn: string): string {
+  const html = ensureContractHtml(bodyHtml);
+  if (!DATE_ONLY.test(issuedOn)) return sanitizeContractHtml(html);
+  return sanitizeContractHtml(rewriteContractIssuedOn(html, issuedOn));
+}
+
+function rewriteContractIssuedOn(html: string, issuedOn: string): string {
+  const root = parseHtml(`<div id="root">${html}</div>`);
+  const container = root.querySelector("#root");
+  if (!container) return html;
+  for (const el of container.querySelectorAll("[data-contract-field='issuedOn']")) {
+    el.replaceWith(issuedOn);
+  }
+  let out = container.innerHTML;
+  out = out.replace(
+    /(<p\b[^>]*>\s*發出日期[：:])([\s\S]*?)(<\/p>)/giu,
+    (_, open: string, _mid: string, close: string) => `${open}${escapeHtml(issuedOn)}${close}`,
+  );
+  if (!out.includes(`發出日期：${issuedOn}`) && !out.includes(`發出日期:${issuedOn}`)) {
+    out = out.replace(
+      /(發出日期[：:])(?:&nbsp;|\s|　|<[^>]+>|\d{4}-\d{2}-\d{2})*/giu,
+      (_, label: string) => label + escapeHtml(issuedOn),
+    );
+  }
+  const partiesDate = partiesDateLineFromIssuedOn(issuedOn);
+  if (partiesDate) {
+    if (/contract-parties-date/i.test(out)) {
+      out = out.replace(
+        /(<p[^>]*class="[^"]*contract-parties-date[^"]*"[^>]*>)([\s\S]*?)(<\/p>)/iu,
+        `$1${partiesDate}$3`,
+      );
+    } else {
+      out = out.replace(/中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日/u, partiesDate);
+    }
+  }
+  return out;
+}
+
 /**
  * 對已產生的合約 HTML 再填一次黃底欄位（仍留著 data-contract-field 的槽）。
  * 用於複審通過後寫入起算日，不整份重產、盡量保留確認時微調。
@@ -495,22 +585,7 @@ export function refillContractBodyFields(bodyHtml: string, values: ContractFillV
     out = out.replace(/(合約編號[：:]\s*)（確認後產生）/gu, (_, label: string) => label + escapeHtml(values.contractNo));
   }
   if (values.issuedOn) {
-    // 舊快照槽位已變純文字時：只補空白發出日期，重複執行不可再插入一次。
-    out = out.replace(
-      /(發出日期[：:])(?:&nbsp;|\s|　)*(?:<span\b[^>]*>(?:&nbsp;|\s|　)*<\/span>)?(?=<\/p>|<br\s*\/?>|$)/giu,
-      (_, label: string) => label + escapeHtml(values.issuedOn),
-    );
-    const partiesDate = partiesDateLineFromIssuedOn(values.issuedOn);
-    if (partiesDate) {
-      if (/contract-parties-date/i.test(out)) {
-        out = out.replace(
-          /(<p[^>]*class="[^"]*contract-parties-date[^"]*"[^>]*>)([\s\S]*?)(<\/p>)/iu,
-          `$1${partiesDate}$3`,
-        );
-      } else {
-        out = out.replace(/中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日/u, partiesDate);
-      }
-    }
+    out = rewriteContractIssuedOn(out, values.issuedOn);
   } else if (!touched) {
     return sanitizeContractHtml(out);
   }
@@ -797,14 +872,17 @@ export function isContractRenewalDue(signedAtIso: string | null | undefined, now
 
 /**
  * 合約／續約用的到期日：有證書時以證書到期日為準（與核發效期對齊，可在核發表調整）；
- * 尚無證書才退回簽署日＋365。
+ * 尚無證書時先用承辦寫入的合約到期日，再退回簽署日＋365。
  */
 export function resolveContractExpiresOn(input: {
   signedAt?: string | null;
   certificateValidUntil?: string | null;
+  plannedExpiresOn?: string | null;
 }): string | null {
   const cert = (input.certificateValidUntil || "").trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(cert)) return cert;
+  const planned = (input.plannedExpiresOn || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(planned)) return planned;
   if (input.signedAt) return contractExpiryDateOnly(input.signedAt);
   return null;
 }
@@ -820,13 +898,17 @@ export function isExpiryDateRenewalDue(
   return days >= 0 && days <= windowDays;
 }
 
-/** 合約是否可續約：優先證書到期日，否則簽署日＋365。 */
+/** 合約是否可續約：優先已算好的到期日，否則證書、承辦到期日、簽署日＋365。 */
 export function isContractOrCertificateRenewalDue(input: {
   signedAt?: string | null;
   certificateValidUntil?: string | null;
+  plannedExpiresOn?: string | null;
+  expiresOn?: string | null;
   status?: string | null;
 }, now = new Date(), windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): boolean {
   if (input.status && input.status !== "SIGNED") return false;
-  const expiresOn = resolveContractExpiresOn(input);
+  const expiresOn = (input.expiresOn && /^\d{4}-\d{2}-\d{2}$/.test(input.expiresOn))
+    ? input.expiresOn
+    : resolveContractExpiresOn(input);
   return isExpiryDateRenewalDue(expiresOn, now, windowDays);
 }

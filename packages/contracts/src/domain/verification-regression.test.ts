@@ -6,6 +6,10 @@ import {
   isExpiryDateRenewalDue,
   productFormNamesFromItems,
   refillContractBodyFields,
+  applyContractIssuedOnToBody,
+  contractTermDateIssue,
+  defaultContractDateFields,
+  resolveContractExpiresOn,
 } from "../index";
 
 describe("續約與合約回歸", () => {
@@ -48,6 +52,38 @@ describe("續約與合約回歸", () => {
     expect(second).toContain("CT-TEST");
     expect(second).not.toContain("確認後產生");
     expect(second.match(/2026-12-21/g)).toHaveLength(1);
+  });
+
+  it("已寫入的發出日期可改成新日期，且只留一筆", () => {
+    const values = { organizationName: "測試", taxId: "00000000", contractNo: "CT-TEST", issuedOn: "2026-12-21" };
+    const filled = refillContractBodyFields("<p>合約編號：CT-TEST</p><p>發出日期：2026-12-21</p><p class=\"contract-parties-date\">中華民國 115 年 12 月 21 日</p>", values);
+    const revised = applyContractIssuedOnToBody(filled, "2026-12-20");
+    expect(revised).toContain("發出日期：2026-12-20");
+    expect(revised).not.toContain("2026-12-21");
+    expect(revised).toContain("中華民國 115 年 12 月 20 日");
+    expect(revised.match(/2026-12-20/g)).toHaveLength(1);
+  });
+
+  it("修改頁預設生效日沿用發出日，到期日為往後一年的前一天", () => {
+    expect(defaultContractDateFields({ issuedOn: "2026-12-21" })).toEqual({
+      issuedOn: "2026-12-21",
+      startsOn: "2026-12-21",
+      expiresOn: "2027-12-20",
+    });
+    expect(contractTermDateIssue({ issuedOn: "2026-12-21", startsOn: "2026-12-20", expiresOn: "2027-12-20", required: true })).toBe("生效日期不可早於發出日期");
+  });
+
+  it("證書到期日優先於承辦寫入的合約到期日", () => {
+    expect(resolveContractExpiresOn({
+      signedAt: "2026-01-01T00:00:00.000Z",
+      certificateValidUntil: "2027-01-29",
+      plannedExpiresOn: "2027-12-20",
+    })).toBe("2027-01-29");
+    expect(resolveContractExpiresOn({
+      signedAt: null,
+      certificateValidUntil: null,
+      plannedExpiresOn: "2027-12-20",
+    })).toBe("2027-12-20");
   });
 
   it("依申請類別對到產品、旅行社或場域合約", () => {

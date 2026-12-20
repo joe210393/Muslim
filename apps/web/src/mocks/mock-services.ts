@@ -518,6 +518,7 @@ function mockRenewalPrior(state: State, app: DemoDataset["applications"][number]
     return resolveContractExpiresOn({
       signedAt: contract?.signedAt ?? null,
       certificateValidUntil: cert?.validUntilDate ?? null,
+      plannedExpiresOn: contract?.fill?.expiresOn ?? null,
     });
   };
   let priorApplicationId = app.priorApplicationId ?? null;
@@ -1526,7 +1527,7 @@ export async function createMockServices(): Promise<Services> {
         return {
           ...row,
           certificateValidUntil,
-          expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil }),
+          expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil, plannedExpiresOn: row.fill?.expiresOn ?? null }),
           hasSignature: Boolean(row.signatureFileId),
           hasFace: Boolean(row.faceFileId),
           hasPdf: Boolean(row.pdfFileId),
@@ -1806,8 +1807,9 @@ export async function createMockServices(): Promise<Services> {
       app.updatedAt = now;
       if (decision.toStatus === ApplicationStatus.APPROVED || decision.toStatus === ApplicationStatus.REJECTED) app.decidedAt = now;
       if (input.action === "PASS_SECOND") {
-        const { contractFillSnapshotSchema, dayAfterDateOnly, refillContractBodyFields, taipeiDateLabel } = await import("@mf/contracts");
+        const { contractFillSnapshotSchema, dayAfterDateOnly, refillContractBodyFields, taipeiDateLabel, certificateDefaultUntil } = await import("@mf/contracts");
         const startsOn = mockRenewalPrior(state, app)?.consecutiveValidity.issuedOnDate ?? dayAfterDateOnly(taipeiDateLabel());
+        const months = state.platform.operationSetting?.certificateTermMonths ?? 12;
         const { matchContractForExactLink } = await import("@mf/contracts");
         const contract = matchContractForExactLink(
           state.platform.contracts.filter((row) =>
@@ -1818,28 +1820,39 @@ export async function createMockServices(): Promise<Services> {
         );
         if (contract?.fill && startsOn) {
           const parsed = contractFillSnapshotSchema.safeParse(contract.fill);
-          if (parsed.success && !/^\d{4}-\d{2}-\d{2}$/.test(parsed.data.issuedOn || "")) {
-            const fill = { ...parsed.data, issuedOn: startsOn };
-            const org = state.data.organizations.find((item) => item.id === app.organizationId);
-            contract.fill = fill;
-            contract.body = refillContractBodyFields(contract.body, {
-              organizationName: org?.organizationName ?? "",
-              taxId: org?.taxId ?? "",
-              contractNo: contract.contractNo,
-              ...fill,
-            });
-            contract.applicationId = contract.applicationId ?? id;
-            contract.version += 1;
-            state.data.auditLogs.unshift({
-              id: crypto.randomUUID(),
-              actorId: actor.id,
-              action: "CONTRACT_START_AFTER_SECOND_REVIEW",
-              entityType: "ContractRecord",
-              entityId: contract.id,
-              requestId: input.requestId,
-              safeChanges: { issuedOn: startsOn, applicationId: id },
-              createdAt: now,
-            });
+          if (parsed.success) {
+            const alreadyIssued = /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.issuedOn || "");
+            if (!(alreadyIssued && parsed.data.startsOn && parsed.data.expiresOn)) {
+              const issuedOn = alreadyIssued ? parsed.data.issuedOn : startsOn;
+              const fill = {
+                ...parsed.data,
+                issuedOn,
+                startsOn: parsed.data.startsOn || issuedOn,
+                expiresOn: parsed.data.expiresOn || certificateDefaultUntil(issuedOn, months),
+              };
+              const org = state.data.organizations.find((item) => item.id === app.organizationId);
+              contract.fill = fill;
+              if (!alreadyIssued) {
+                contract.body = refillContractBodyFields(contract.body, {
+                  organizationName: org?.organizationName ?? "",
+                  taxId: org?.taxId ?? "",
+                  contractNo: contract.contractNo,
+                  ...fill,
+                });
+              }
+              contract.applicationId = contract.applicationId ?? id;
+              contract.version += 1;
+              state.data.auditLogs.unshift({
+                id: crypto.randomUUID(),
+                actorId: actor.id,
+                action: "CONTRACT_START_AFTER_SECOND_REVIEW",
+                entityType: "ContractRecord",
+                entityId: contract.id,
+                requestId: input.requestId,
+                safeChanges: { issuedOn: startsOn, applicationId: id },
+                createdAt: now,
+              });
+            }
           }
         }
       }
@@ -4213,7 +4226,7 @@ export async function createMockServices(): Promise<Services> {
         body,
         fill: row.fill ?? null,
         certificateValidUntil,
-        expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil }),
+        expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil, plannedExpiresOn: row.fill?.expiresOn ?? null }),
         hasSignature: Boolean(row.signatureFileId),
         hasFace: Boolean(row.faceFileId),
         hasPdf: Boolean(row.pdfFileId),
@@ -4792,6 +4805,12 @@ export async function createMockServices(): Promise<Services> {
         status: contract.status,
         signedAt: contract.signedAt,
         certificateValidUntil,
+        plannedExpiresOn: contract.fill?.expiresOn ?? null,
+        expiresOn: resolveContractExpiresOn({
+          signedAt: contract.signedAt,
+          certificateValidUntil,
+          plannedExpiresOn: contract.fill?.expiresOn ?? null,
+        }),
       }, new Date(), reminderDays)) continue;
       const declined = (state.platform.renewalCases ?? []).some(
         (item) => item.contractId === contract.id && item.intentStatus === "DECLINED",
@@ -4801,7 +4820,7 @@ export async function createMockServices(): Promise<Services> {
         (item) => item.contractId === contract.id && item.intentStatus === "DEFERRED",
       );
       if (deferred?.nextRemindOn && deferred.nextRemindOn > today) continue;
-      const expiresOn = resolveContractExpiresOn({ signedAt: contract.signedAt, certificateValidUntil });
+      const expiresOn = resolveContractExpiresOn({ signedAt: contract.signedAt, certificateValidUntil, plannedExpiresOn: contract.fill?.expiresOn ?? null });
       const letter = renewalNotice({
         contractNo: contract.contractNo,
         organizationName: contract.organizationName,
