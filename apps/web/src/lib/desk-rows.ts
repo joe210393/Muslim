@@ -190,6 +190,7 @@ export function businessStage(
   if (contract && contractNeedsRenewalReminder(contract, renewalCases, new Date(), reminderDays)) return "續約提醒";
   const preparedOrBeyond = contractPreparedForPayment(payment, contract)
     || contract?.status === "ISSUED"
+    || contract?.status === "PENDING_SEAL"
     || contract?.status === "SIGNED"
     || contract?.status === "RENEWED";
   if (!app && payment?.status === "PAID" && !preparedOrBeyond) {
@@ -201,6 +202,7 @@ export function businessStage(
   }
   if (!app) {
     if (contract?.status === "ISSUED") return area === "portal" ? "未簽約" : "未核合約";
+    if (contract?.status === "PENDING_SEAL") return "未核簽約";
     if (payment?.status === "PAID") return "待確認合約";
     return "—";
   }
@@ -212,6 +214,7 @@ export function businessStage(
   if (app.status === "APPROVED" && !app.certificateNo) {
     // 申請通過後：先簽約／發約，再核發證書。
     if (contract?.status === "ISSUED") return area === "portal" ? "未簽約" : "未核合約";
+    if (contract?.status === "PENDING_SEAL") return "未核簽約";
     return area === "portal" ? "查核結果" : "未核證書";
   }
   if (app.certificateNo) return "核發證書";
@@ -230,6 +233,7 @@ function contractLabelOf(area: "portal" | "admin", contract: ContractItem | null
   if (!contract) return "—";
   if (contract.status === "PREPARED") return "已確認內容";
   if (contract.status === "ISSUED") return area === "portal" ? "未簽約" : "未核合約";
+  if (contract.status === "PENDING_SEAL") return "未核簽約";
   if (contract.status === "SIGNED") return "已簽約";
   if (contract.status === "RENEWED") return "已續約";
   if (contract.status === "NOT_RENEWED") return "未續約";
@@ -455,7 +459,7 @@ function fromContract(
       : goLearn
         ? "/portal/training/basic"
         : contractHref ?? (app ? appHref(area, app) : "/admin/cases"),
-    actionHref: contract.status === "ISSUED"
+    actionHref: contract.status === "ISSUED" || contract.status === "PENDING_SEAL"
       ? contractHref
       : canStartApply
         ? "/portal/applications/new"
@@ -464,6 +468,8 @@ function fromContract(
           : contractHref,
     actionLabel: contract.status === "ISSUED"
       ? (area === "portal" ? "簽約" : "預覽合約")
+      : contract.status === "PENDING_SEAL"
+        ? (area === "portal" ? "查看合約" : "核對用印")
       : canStartApply
         ? "申請"
         : goLearn
@@ -508,7 +514,7 @@ export function buildDeskRows(
     case "payment-review":
       return verificationPayments.filter((item) => item.status === "PAID_PENDING").map(mapPay);
     case "unsigned":
-      return contracts.filter((item) => item.status === "ISSUED").map(mapCon);
+      return contracts.filter((item) => item.status === "ISSUED" || item.status === "PENDING_SEAL").map(mapCon);
     case "renewal":
       return contracts
         .filter((item) => contractNeedsRenewalReminder(item, renewalCases, now, reminderDays))

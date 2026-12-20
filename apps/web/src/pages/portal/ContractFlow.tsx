@@ -27,6 +27,7 @@ export function ContractPage() {
     contractNeedsRenewalReminder(item, renewalCases, new Date(), reminderDays);
   const counts = {
     pending: all.filter((item) => item.status === "ISSUED").length,
+    pending_seal: all.filter((item) => item.status === "PENDING_SEAL").length,
     signed: all.filter((item) => item.status === "SIGNED" || item.status === "RENEWED").length,
     renewable: all.filter((item) => renewable(item)).length,
     not_renewed: all.filter((item) => item.status === "NOT_RENEWED").length,
@@ -34,6 +35,7 @@ export function ContractPage() {
   const rows = tab
     ? all.filter((item) => {
         if (tab === "pending") return item.status === "ISSUED";
+        if (tab === "pending_seal") return item.status === "PENDING_SEAL";
         if (tab === "signed") return item.status === "SIGNED" || item.status === "RENEWED";
         if (tab === "renewable") return renewable(item);
         if (tab === "not_renewed") return item.status === "NOT_RENEWED";
@@ -46,7 +48,7 @@ export function ContractPage() {
       <PageHeader eyebrow="業者會員區" title="合約" lede="指揮台：先看各狀態筆數，點上方塊後才展開列表。未簽訂請下載 PDF 蓋章後上傳。" />
       {query.isLoading ? <p>載入中…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "無法載入合約"} /> : null}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {contractPortalTabs.map((item) => (
           <button
             key={item.id}
@@ -63,12 +65,13 @@ export function ContractPage() {
         ))}
       </div>
       {!tab ? (
-        <p className="text-sm text-[var(--muted)]">請點上方狀態方塊，展開未簽訂、已簽、可續約或未續約列表。</p>
+        <p className="text-sm text-[var(--muted)]">請點上方狀態方塊，展開未簽訂、未核簽約、已簽、可續約或未續約列表。</p>
       ) : (
         <>
           <p className="text-sm text-[var(--muted)]">
             {tab === "pending" ? "請下載 PDF、蓋上大小章後上傳。" : null}
-            {tab === "signed" ? "已簽約以實際上傳 PDF 當日為簽約日期。" : null}
+            {tab === "pending_seal" ? "已上傳蓋章 PDF，等待承辦確認用印。確認前還不算已簽約。" : null}
+            {tab === "signed" ? "承辦確認用印後才算已簽約。上傳日期仍保留。" : null}
             {tab === "renewable" ? "效期剩餘約兩個月內，可登記續約或未續約。" : null}
             {tab === "not_renewed" ? "已登記為未續約的合約。" : null}
           </p>
@@ -131,6 +134,7 @@ export function ContractPage() {
 
 function PortalContractPreviewModal({ contractId, onClose }: { contractId: string; onClose: () => void }) {
   const services = useServices();
+  const client = useQueryClient();
   const detail = useQuery({ queryKey: ["contract", contractId], queryFn: () => services.contract(contractId) });
   const item = detail.data;
   return (
@@ -140,7 +144,11 @@ function PortalContractPreviewModal({ contractId, onClose }: { contractId: strin
       {item ? (
         <div className="max-h-[75vh] space-y-3 overflow-y-auto pr-1">
           <div className="flex flex-wrap gap-3">
-            <Button onClick={async () => downloadBlob(await services.contractDocument(item.id))}>
+            <Button onClick={async () => {
+              await downloadBlob(await services.contractDocument(item.id));
+              await client.invalidateQueries({ queryKey: ["contract", contractId] });
+              await client.invalidateQueries({ queryKey: ["contracts", "mine"] });
+            }}>
               {item.hasPdf ? "下載已上傳 PDF" : "下載 PDF"}
             </Button>
             <Link to={`/portal/contracts/${item.id}`} className="btn rounded-md px-3 py-2 text-sm no-underline" onClick={onClose}>
@@ -168,10 +176,14 @@ export function ContractSignPage() {
     mutationFn: (pdf: Blob) => {
       const item = query.data;
       if (!item) throw new ClientError("找不到合約");
-      return services.uploadSignedContract(item.id, { expectedVersion: item.version, pdf });
+      return services.uploadSignedContract(item.id, {
+        expectedVersion: item.version,
+        expectedContentRevision: item.contentRevision,
+        pdf,
+      });
     },
     onSuccess: async () => {
-      setMessage("已上傳蓋章 PDF。");
+      setMessage("已上傳蓋章 PDF，等待承辦確認用印。");
       await client.invalidateQueries({ queryKey: ["contract", contractId] });
       await client.invalidateQueries({ queryKey: ["contracts", "mine"] });
       await invalidateWorkspaceDesk(client);
@@ -182,15 +194,16 @@ export function ContractSignPage() {
   const item = query.data;
   return (
     <div className="space-y-8">
-      <PageHeader eyebrow="合約" title={item?.title ?? "合約"} lede="先下載 PDF，蓋上公司大章與負責人小章後，再上傳同一份 PDF。" />
+      <PageHeader eyebrow="合約" title={item?.title ?? "合約"} lede="先下載目前這一版 PDF，蓋上公司大章與負責人小章後，再上傳同一份 PDF。承辦若修改內容，須重新下載。" />
       <Link to="/portal/contracts" className="text-sm text-[var(--link)] underline">回到合約指揮台</Link>
       {query.isLoading ? <p>載入中…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "找不到合約"} /> : null}
       {item ? (
         <>
           <p className="text-sm text-[var(--muted)]">
-            {item.contractNo} · {portalContractStatusLabel(item.status)}
-            {item.signedAt ? ` · 簽約日期 ${formatSignedDate(item.signedAt)}` : ""}
+            {item.contractNo} · {portalContractStatusLabel(item.status)} · 目前應簽署文件第 {item.contentRevision} 版
+            {item.status === "ISSUED" && item.downloadedContentRevision !== item.contentRevision ? " · 請先下載這一版" : ""}
+            {item.signedAt ? ` · ${item.status === "PENDING_SEAL" ? "上傳日期" : "簽約日期"} ${formatSignedDate(item.signedAt)}` : ""}
             {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays)
               ? ` · 到期 ${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天可續約${item.certificateValidUntil ? "｜依證書效期" : ""}）`
               : item.expiresOn
@@ -210,7 +223,9 @@ export function ContractSignPage() {
                 setBusy(true);
                 try {
                   await downloadBlob(await services.contractDocument(item.id));
-                  setMessage(item.status === "ISSUED" ? "已下載待蓋章 PDF。" : "已下載合約 PDF。");
+                  await client.invalidateQueries({ queryKey: ["contract", contractId] });
+                  await client.invalidateQueries({ queryKey: ["contracts", "mine"] });
+                  setMessage(item.status === "ISSUED" ? `已下載第 ${item.contentRevision} 版待蓋章 PDF。` : "已下載合約 PDF。");
                 } catch (error) {
                   setMessage(error instanceof ClientError ? error.message : "無法下載 PDF");
                 } finally {
@@ -221,16 +236,21 @@ export function ContractSignPage() {
               {item.hasPdf ? "下載已上傳 PDF" : "下載 PDF"}
             </Button>
             {item.status === "ISSUED" ? (
-              <label className="btn inline-flex cursor-pointer">
+              <label className={`btn inline-flex ${item.downloadedContentRevision === item.contentRevision ? "cursor-pointer" : "pointer-events-none opacity-50"}`}>
                 上傳蓋章後 PDF
                 <input
                   className="hidden"
                   type="file"
                   accept="application/pdf,.pdf"
+                  disabled={item.downloadedContentRevision !== item.contentRevision}
                   onChange={async (event) => {
                     const file = event.target.files?.[0];
                     event.target.value = "";
                     if (!file) return;
+                    if (item.downloadedContentRevision !== item.contentRevision) {
+                      setMessage(`請先下載目前第 ${item.contentRevision} 版合約，蓋章後再上傳`);
+                      return;
+                    }
                     setMessage("");
                     upload.mutate(file);
                   }}
@@ -239,7 +259,10 @@ export function ContractSignPage() {
             ) : null}
           </div>
           {item.status === "ISSUED" ? (
-            <p className="text-sm text-[var(--muted)]">立約方在 PDF 最後一頁。請在乙方（申請業者）的名稱與負責人位置分別蓋公司大章與負責人小章後再上傳。</p>
+            <p className="text-sm text-[var(--muted)]">立約方在 PDF 最後一頁。請在乙方（申請業者）的名稱與負責人位置分別蓋公司大章與負責人小章後再上傳。請只上傳目前第 {item.contentRevision} 版下載後蓋章的檔案。</p>
+          ) : null}
+          {item.status === "PENDING_SEAL" ? (
+            <p className="text-sm text-[var(--muted)]">已收到您上傳的蓋章 PDF，承辦確認用印後才會改為已簽約。若被退回，請重新下載目前版次後再上傳。</p>
           ) : null}
           {item.hasPdf ? (
             <p className="text-sm text-[var(--muted)]">以下為您上傳的蓋章 PDF 原檔（含雙方印章），不是範本畫面。</p>

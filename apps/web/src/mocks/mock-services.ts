@@ -124,6 +124,9 @@ import {
   fillCertificateHtml,
   findCertificateTemplateDef,
   matchCertificateTemplates,
+  needsProductAnnex,
+  parseProductAnnex,
+  productAnnexFromFormData,
   parseCsv,
   rowsToObjects,
   isServiceUnlocked,
@@ -180,6 +183,7 @@ import {
   repairDemoStaffFeatures,
   createTemplate,
   createTemplateVersion,
+  activateTemplate,
   getContractSeals,
   issueContract,
   recallContract,
@@ -201,6 +205,8 @@ import {
   saveSite,
   saveTemplate,
   uploadSignedContractPdf,
+  confirmContractSeal,
+  returnContractSeal,
   updateFeature,
   updateIntegration,
   uploadEntryImage,
@@ -1524,6 +1530,8 @@ export async function createMockServices(): Promise<Services> {
           hasSignature: Boolean(row.signatureFileId),
           hasFace: Boolean(row.faceFileId),
           hasPdf: Boolean(row.pdfFileId),
+          contentRevision: row.contentRevision ?? 1,
+          downloadedContentRevision: row.downloadedContentRevision ?? 0,
         };
       });
       const platformPayments = (state.platform.payments ?? []) as PaymentItem[];
@@ -1800,10 +1808,13 @@ export async function createMockServices(): Promise<Services> {
       if (input.action === "PASS_SECOND") {
         const { contractFillSnapshotSchema, dayAfterDateOnly, refillContractBodyFields, taipeiDateLabel } = await import("@mf/contracts");
         const startsOn = mockRenewalPrior(state, app)?.consecutiveValidity.issuedOnDate ?? dayAfterDateOnly(taipeiDateLabel());
-        const contract = state.platform.contracts.find((row) =>
-          (row.status === "PREPARED" || row.status === "ISSUED")
-          && row.organizationId === app.organizationId
-          && (row.applicationId === id || !row.applicationId)
+        const { matchContractForExactLink } = await import("@mf/contracts");
+        const contract = matchContractForExactLink(
+          state.platform.contracts.filter((row) =>
+            (row.status === "PREPARED" || row.status === "ISSUED")
+            && row.organizationId === app.organizationId
+          ),
+          { applicationId: id, paymentId: state.platform.contracts.find((row) => row.applicationId === id)?.paymentId ?? null },
         );
         if (contract?.fill && startsOn) {
           const parsed = contractFillSnapshotSchema.safeParse(contract.fill);
@@ -1833,9 +1844,10 @@ export async function createMockServices(): Promise<Services> {
         }
       }
       if (decision.toStatus === ApplicationStatus.APPROVED) {
-        const prepared = state.platform.contracts.find((row) =>
-          row.status === "PREPARED"
-          && (row.applicationId === id || row.organizationId === app.organizationId)
+        const { matchContractForExactLink } = await import("@mf/contracts");
+        const prepared = matchContractForExactLink(
+          state.platform.contracts.filter((row) => row.status === "PREPARED" && row.organizationId === app.organizationId),
+          { applicationId: id, paymentId: state.platform.contracts.find((row) => row.applicationId === id)?.paymentId ?? null },
         );
         if (prepared) {
           prepared.status = "ISSUED";
@@ -2358,6 +2370,8 @@ export async function createMockServices(): Promise<Services> {
       if (issues.length) throw new ClientError("證書日期不正確", { fieldErrors: issues });
       const app = state.data.applications.find((item) => item.id === applicationId);
       if (!app || app.status !== ApplicationStatus.APPROVED) throw new ClientError("只有已核定案件可以登錄證書", { code: "INVALID_TRANSITION" });
+      const signedContract = state.platform.contracts.find((item) => item.applicationId === applicationId && (item.status === "SIGNED" || item.status === "RENEWED"));
+      if (!signedContract) throw new ClientError("請先完成簽約確認後再核發證書", { status: 409, code: "INVALID_TRANSITION" });
       const renewal = mockRenewalPrior(state, app);
       const renewalIssue = renewal ? renewalCertificateStartIssue(input.issuedOnDate, renewal.previousEndsOn) : null;
       if (renewalIssue) throw new ClientError(renewalIssue, { status: 400, code: "VALIDATION_ERROR" });
@@ -2394,6 +2408,7 @@ export async function createMockServices(): Promise<Services> {
         template: def,
       });
       const bodyHtml = fillCertificateHtml(template.body, values, template.logoUrl, template.signatureUrl);
+      const productAnnex = needsProductAnnex(templateKey, category?.code) ? productAnnexFromFormData(app.formData) : null;
       const now = new Date().toISOString();
       const current = state.data.certifications.find((item) => item.applicationId === applicationId);
       if (current) {
@@ -2403,6 +2418,7 @@ export async function createMockServices(): Promise<Services> {
           validUntilDate: input.validUntilDate,
           templateKey,
           bodyHtml,
+          productAnnex,
           updatedAt: now,
         });
       } else {
@@ -2414,6 +2430,7 @@ export async function createMockServices(): Promise<Services> {
           validUntilDate: input.validUntilDate,
           templateKey,
           bodyHtml,
+          productAnnex,
           registeredById: actor.id,
           registeredAt: now,
           updatedAt: now,
@@ -2494,12 +2511,21 @@ export async function createMockServices(): Promise<Services> {
       const template = item.templateKey
         ? ensureCertificateTemplates(state.platform).find((row) => row.key === item.templateKey)
         : null;
+      let annex = parseProductAnnex(item.productAnnex);
+      if (!annex && needsProductAnnex(item.templateKey, app.categoryId ? state.data.categories.find((row) => row.id === app.categoryId)?.code : null)) {
+        annex = productAnnexFromFormData(app.formData);
+        item.productAnnex = annex;
+        await save();
+      }
       const bytes = await renderCertificateBrowserPdf({
         title,
         certificateNo: item.certificateNo,
         body: item.bodyHtml,
         logoUrl: template?.logoUrl ?? null,
         signatureUrl: template?.signatureUrl ?? null,
+        annex: annex
+          ? { organizationName: app.organizationNameSnapshot || state.data.organizations.find((org) => org.id === app.organizationId)?.organizationName || "", items: annex.items }
+          : null,
       });
       return { blob: new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" }), name: `${item.certificateNo}.pdf` };
     },
@@ -4191,13 +4217,29 @@ export async function createMockServices(): Promise<Services> {
         hasSignature: Boolean(row.signatureFileId),
         hasFace: Boolean(row.faceFileId),
         hasPdf: Boolean(row.pdfFileId),
+        contentRevision: row.contentRevision ?? 1,
+        downloadedContentRevision: row.downloadedContentRevision ?? 0,
       };
     },
     async uploadSignedContract(id, input) {
       assertMockServiceUnlocked(state.platform, requireActor(state));
       const actor = requireActor(state);
       const saved = await uploadSignedContractPdf(state.platform, actor, state.data, id, input);
-      state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_SIGN", entityType: "ContractRecord", entityId: id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo, status: "SIGNED", method: "upload_pdf" }, createdAt: new Date().toISOString() });
+      state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_SIGN", entityType: "ContractRecord", entityId: id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo, status: "PENDING_SEAL", method: "upload_pdf" }, createdAt: new Date().toISOString() });
+      await save();
+      return saved;
+    },
+    async confirmContractSeal(id, input) {
+      const actor = requireActor(state);
+      const saved = confirmContractSeal(state.platform, actor, id, input.expectedVersion);
+      state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_SEAL_CONFIRM", entityType: "ContractRecord", entityId: id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo, status: "SIGNED" }, createdAt: new Date().toISOString() });
+      await save();
+      return saved;
+    },
+    async returnContractSeal(id, input) {
+      const actor = requireActor(state);
+      const saved = returnContractSeal(state.platform, actor, id, input.expectedVersion);
+      state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_SEAL_RETURN", entityType: "ContractRecord", entityId: id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo, status: "ISSUED" }, createdAt: new Date().toISOString() });
       await save();
       return saved;
     },
@@ -4301,6 +4343,11 @@ export async function createMockServices(): Promise<Services> {
     },
     async createContractTemplateVersion(id, input) {
       const saved = createTemplateVersion(state.platform, requireActor(state), id, input);
+      await save();
+      return saved;
+    },
+    async activateContractTemplate(id) {
+      const saved = activateTemplate(state.platform, requireActor(state), id);
       await save();
       return saved;
     },

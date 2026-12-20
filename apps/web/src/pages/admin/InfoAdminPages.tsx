@@ -3,10 +3,12 @@ import {
   CONTRACT_CHECKBOX_GROUPS,
   CONTRACT_RENEWAL_WINDOW_DAYS,
   contractTemplateCodeForCategory,
+  isOfficialContractTemplateCode,
+  OFFICIAL_CONTRACT_TEMPLATE_CODES,
+  OFFICIAL_CONTRACT_TEMPLATE_META,
+  resolveContractCategoryCode,
   contractChecksFromRecord,
   mealChecksFromLabels,
-  DEFAULT_CONTRACT_BODY,
-  DEFAULT_CONTRACT_TITLE,
   productCountFromChecks,
   REPORT_SOURCES,
   STAFF_FEATURES,
@@ -58,6 +60,7 @@ import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, extraMain, extraJumps = [] }: { item: ApplicationDetail; onChanged: () => Promise<void>; onFlash?: (message: string) => void; embedded?: boolean; extraMain?: ReactNode; extraJumps?: CaseJump[] }) {
   const services = useServices();
   const session = useSession();
+  const client = useQueryClient();
   const [note, setNote] = useState("");
   const [openNote, setOpenNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +71,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const [signingBusy, setSigningBusy] = useState(false);
   /** 簽名視窗關閉後短暫忽略再開，避免平板 touch 殘留 click 誤觸「通過」。 */
   const signCooldownUntilRef = useRef(0);
+  const signSessionRef = useRef(0);
+  const signOpenedAtRef = useRef(0);
   const initialSchedule = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
   const [scheduleDate, setScheduleDate] = useState(initialSchedule?.date ?? "");
   const [scheduleSlot, setScheduleSlot] = useState<SiteReviewSlot | "">(initialSchedule?.slot ?? "");
@@ -126,6 +131,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   }
   function openSign(requirementKey: string, label: string, result: "pass" | "fail") {
     if (Date.now() < signCooldownUntilRef.current) return;
+    signSessionRef.current += 1;
+    signOpenedAtRef.current = Date.now();
     setPendingCheck({ key: requirementKey, label, result });
     setAcknowledgerName(item.organizationName || "");
     setSignatureDataUrl(null);
@@ -133,12 +140,15 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   }
   function closeSign() {
     if (signingBusy) return;
+    if (Date.now() - signOpenedAtRef.current < 800) return;
+    signSessionRef.current += 1;
     signCooldownUntilRef.current = Date.now() + 700;
     setPendingCheck(null);
     setSignatureDataUrl(null);
   }
   async function confirmSign() {
     if (!pendingCheck || signingBusy) return;
+    const session = signSessionRef.current;
     const outcome = pendingCheck.result;
     const requirementKey = pendingCheck.key;
     const name = acknowledgerName.trim();
@@ -153,20 +163,23 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
     const signature = signatureDataUrl;
     setSigningBusy(true);
     try {
-      await services.saveSiteCheck(item.id, {
+      const saved = await services.saveSiteCheck(item.id, {
         expectedVersion: item.version,
         requirementKey,
         result: outcome,
         acknowledgerName: name,
         signatureDataUrl: signature,
       });
+      client.setQueryData(["application", item.id], saved);
       setError(null);
       setMessage(outcome === "pass" ? "已登錄通過，業者已簽名告知" : "已登錄沒通過，業者已簽名告知");
-      // 先刷新再關視窗，避免平板殘留 click 打到底下「通過」又開成通過簽名。
+      // 先寫入最新案件再關本筆視窗；之後的刷新不得關掉下一筆已開啟的簽名視窗。
+      if (signSessionRef.current === session) {
+        signCooldownUntilRef.current = Date.now() + 700;
+        setPendingCheck(null);
+        setSignatureDataUrl(null);
+      }
       await onChanged();
-      signCooldownUntilRef.current = Date.now() + 700;
-      setPendingCheck(null);
-      setSignatureDataUrl(null);
     } catch (reason) {
       setError(reason instanceof ClientError ? reason.message : "沒有登錄現場結果");
     } finally {
@@ -313,8 +326,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
               {files.filter((file) => file.mimeType === "application/pdf").map((file) => <OpenPdfButton key={file.id} fileId={file.fileId} name={file.originalName} />)}
               <AttachmentImages files={files} />
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant={current === "pass" ? "primary" : "secondary"} aria-pressed={current === "pass"} disabled={!canAct} onClick={() => openSign(requirement.key, requirement.label, "pass")}>通過</Button>
-                <Button type="button" variant={current === "fail" ? "danger" : "secondary"} aria-pressed={current === "fail"} disabled={!canAct} onClick={() => openSign(requirement.key, requirement.label, "fail")}>沒通過</Button>
+                <Button type="button" variant={current === "pass" ? "primary" : "secondary"} aria-pressed={current === "pass"} disabled={!canAct || signingBusy || Boolean(pendingCheck)} onClick={() => openSign(requirement.key, requirement.label, "pass")}>通過</Button>
+                <Button type="button" variant={current === "fail" ? "danger" : "secondary"} aria-pressed={current === "fail"} disabled={!canAct || signingBusy || Boolean(pendingCheck)} onClick={() => openSign(requirement.key, requirement.label, "fail")}>沒通過</Button>
               </div>
               {check ? (
                 <div className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
@@ -419,8 +432,6 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   );
 }
 
-const NEW_TEMPLATE_BODY = DEFAULT_CONTRACT_BODY;
-
 type AdminContractTab = (typeof contractAdminTabs)[number]["id"];
 
 function RenewalReminderEditor() {
@@ -481,6 +492,7 @@ export function IssuedContractsPage() {
   const counts = {
     prepared: all.filter((item) => item.status === "PREPARED").length,
     pending: all.filter((item) => item.status === "ISSUED").length,
+    pending_seal: all.filter((item) => item.status === "PENDING_SEAL").length,
     signed: all.filter((item) => item.status === "SIGNED" || item.status === "RENEWED").length,
     renewable: all.filter((item) => renewable(item)).length,
     not_renewed: all.filter((item) => item.status === "NOT_RENEWED").length,
@@ -490,6 +502,7 @@ export function IssuedContractsPage() {
     ? all.filter((item) => {
         if (tab === "prepared") return item.status === "PREPARED";
         if (tab === "pending") return item.status === "ISSUED";
+        if (tab === "pending_seal") return item.status === "PENDING_SEAL";
         if (tab === "signed") return item.status === "SIGNED" || item.status === "RENEWED";
         if (tab === "renewable") return renewable(item);
         if (tab === "not_renewed") return item.status === "NOT_RENEWED";
@@ -506,11 +519,11 @@ export function IssuedContractsPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="合約管理"
-        description="已確認內容（PREPARED）業者尚不可見；已核定後自動送出。待上傳可改；已發給業者可收回。"
+        description="已確認內容（PREPARED）業者尚不可見；已核定後自動送出。業者上傳蓋章 PDF 後先到未核簽約，承辦確認用印才算已簽約。"
         actions={<Link to="/admin/contracts/issue" className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline">＋ 確認合約內容</Link>}
       />
       <RenewalReminderEditor />
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
         {contractAdminTabs.map((item) => (
           <StatCard key={item.id} label={item.label} value={counts[item.id]} active={tab === item.id} onClick={() => selectTab(item.id)} />
         ))}
@@ -522,7 +535,8 @@ export function IssuedContractsPage() {
             hint={
               tab === "prepared" ? "承辦已確認、業者尚不可見。申請已核定後系統會自動送出。"
                 : tab === "pending" ? "等業者下載 PDF、蓋章後上傳。用錯可以修改，或收回後重發。"
-                : tab === "signed" ? "已簽約以實際上傳 PDF 當日為簽約日期。發錯請收回後重發。"
+                : tab === "pending_seal" ? "業者已上傳蓋章 PDF。請核對用印後確認簽約，或退回請業者重傳。"
+                : tab === "signed" ? "承辦確認用印後才算已簽約。發錯請收回後重發。"
                   : tab === "renewable" ? `效期一年、剩餘 ${reminderDays} 天內的已簽約。續約付款方式尚未定。`
                     : tab === "recalled" ? "已從廠商端收回。可以再到確認合約內容，確認一份正確的。"
                       : "業者已登記為未續約的合約。"
@@ -681,7 +695,8 @@ export function IssuedContractDetailPage() {
           </div>
           <p className="mt-2 text-sm text-[var(--muted)]"><OrgLink name={item.organizationName} organizationId={item.organizationId} /></p>
           <p className="mt-3 text-sm leading-7">{statusNote(item.status)}</p>
-          {item.signedAt ? <p className="mt-3 text-sm font-medium">簽約日期（上傳 PDF）：{formatSignedDate(item.signedAt)}</p> : null}
+          <p className="mt-2 text-sm text-[var(--muted)]">目前應簽署文件：第 {item.contentRevision} 版{item.status === "ISSUED" && item.downloadedContentRevision !== item.contentRevision ? "（業者尚未下載這一版）" : ""}</p>
+          {item.signedAt ? <p className="mt-3 text-sm font-medium">{item.status === "PENDING_SEAL" ? "上傳日期" : "簽約日期（上傳 PDF）"}：{formatSignedDate(item.signedAt)}</p> : null}
           {item.signerName ? <p className="mt-1 text-sm text-[var(--muted)]">上傳人 {item.signerName}</p> : null}
           {item.expiresOn ? (
             <p className="mt-2 text-sm font-medium">
@@ -708,6 +723,46 @@ export function IssuedContractDetailPage() {
               <Button type="button" onClick={() => { setEditing((open) => !open); setParams(editing ? {} : { edit: "1" }, { replace: true }); }}>
                 {editing ? "關閉修改" : "修改合約"}
               </Button>
+            ) : null}
+            {item.status === "PENDING_SEAL" ? (
+              <>
+                <Button
+                  type="button"
+                  onClick={async () => {
+                    setNotice(null);
+                    try {
+                      await services.confirmContractSeal(item.id, { expectedVersion: item.version });
+                      await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
+                      await client.invalidateQueries({ queryKey: ["admin-contracts"] });
+                      await invalidateWorkspaceDesk(client);
+                      setNotice("已確認用印，合約改為已簽約。");
+                    } catch (error) {
+                      setNotice(failNotice(error instanceof ClientError ? error.message : "確認失敗"));
+                    }
+                  }}
+                >
+                  確認用印並簽約
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={async () => {
+                    if (!window.confirm("確定退回這份上傳檔？業者須重新下載後再上傳。")) return;
+                    setNotice(null);
+                    try {
+                      await services.returnContractSeal(item.id, { expectedVersion: item.version });
+                      await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
+                      await client.invalidateQueries({ queryKey: ["admin-contracts"] });
+                      await invalidateWorkspaceDesk(client);
+                      setNotice("已退回，業者須重新下載並上傳。");
+                    } catch (error) {
+                      setNotice(failNotice(error instanceof ClientError ? error.message : "退回失敗"));
+                    }
+                  }}
+                >
+                  退回重傳
+                </Button>
+              </>
             ) : null}
             {item.status !== "VOID" ? (
               <Button
@@ -803,7 +858,11 @@ function ContractReviseForm({
   const [bodyEditorKey, setBodyEditorKey] = useState(0);
   const [message, setMessage] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
-  const reviseCategoryCode = paymentDesk.data?.payments.find((row) => row.id === item.paymentId)?.applicantSnapshot?.categoryCode ?? null;
+  const revisePayment = paymentDesk.data?.payments.find((row) => row.id === item.paymentId);
+  const reviseCategoryCode = resolveContractCategoryCode({
+    snapshotCategoryCode: revisePayment?.applicantSnapshot?.categoryCode,
+    planCategoryCode: paymentDesk.data?.plans.find((row) => row.id === revisePayment?.planId)?.categoryCode,
+  });
   const currentTemplateCode = templates.data?.find((row) => row.id === item.templateId)?.code ?? null;
   const reviseTemplateCode = reviseCategoryCode ? contractTemplateCodeForCategory(reviseCategoryCode) : currentTemplateCode;
   const reviseTemplates = useMemo(
@@ -1060,7 +1119,8 @@ function ContractReviseForm({
 function statusNote(status: ContractStatus) {
   if (status === "PREPARED") return "承辦已確認內容，業者尚不可見。申請已核定後系統會自動送出；此時仍可修改。";
   if (status === "ISSUED") return "這份合約已發給業者，還在等下載 PDF、蓋章後上傳。用錯範本或欄位可以直接修改；若要讓業者看不到，請收回。";
-  if (status === "SIGNED") return "業者已上傳蓋章 PDF。簽約日期以實際上傳當日為準。這份不能直接改內文；若發錯，請收回後重新發送。";
+  if (status === "PENDING_SEAL") return "業者已上傳蓋章 PDF，等待確認用印。系統不會自動判定簽名或印章是否齊全，請人工核對後再確認簽約。";
+  if (status === "SIGNED") return "承辦已確認用印。這份不能直接改內文；若發錯，請收回後重新發送。";
   if (status === "RENEWED") return "業者已把這份合約登記為已續約。續約費用與是否重新現場複審仍待確認。發錯可以收回後重發。";
   if (status === "NOT_RENEWED") return "業者已把這份合約登記為未續約。發錯可以收回後重發。";
   return "這份合約已從廠商端收回。廠商看不到，也不能再上傳。可以重新發送正確的合約。";
@@ -1132,7 +1192,10 @@ export function IssueContractPage() {
   useEffect(() => {
     if (presetOrgId) setOrganizationId(presetOrgId);
   }, [presetOrgId]);
-  const issueCategoryCode = pendingPayment?.applicantSnapshot?.categoryCode ?? null;
+  const issueCategoryCode = resolveContractCategoryCode({
+    snapshotCategoryCode: pendingPayment?.applicantSnapshot?.categoryCode,
+    planCategoryCode: paymentDesk.data?.plans.find((row) => row.id === pendingPayment?.planId)?.categoryCode,
+  });
   const isProductIssue = issueCategoryCode === "CAT_02";
   const isTravelIssue = issueCategoryCode === "CAT_05";
   const issueCode = contractTemplateCodeForCategory(issueCategoryCode);
@@ -1141,7 +1204,7 @@ export function IssueContractPage() {
     [templates.data, issueCode],
   );
   useEffect(() => {
-    setIssueTemplateId(issueTemplates[0]?.id ?? "");
+    setIssueTemplateId(issueTemplates.find((item) => item.isActive)?.id ?? issueTemplates[0]?.id ?? "");
   }, [pendingPayment?.id, issueTemplates]);
   useEffect(() => {
     if (!pendingPayment) return;
@@ -1322,7 +1385,7 @@ export function IssueContractPage() {
       <Card>
         <SectionHeader
           title="方案摘要"
-          hint={`${pendingPayment.planName} · ${pendingPayment.amount === 0 ? "免費" : formatTwd(pendingPayment.amount)}${pendingPayment.applicantSnapshot?.planSummaryLabel ? ` · ${pendingPayment.applicantSnapshot.planSummaryLabel}` : ""}${pendingPayment.applicantSnapshot?.categoryCode ? ` · ${pendingPayment.applicantSnapshot.categoryCode}` : ""}${pendingPayment.assignedOfficerName ? ` · 承辦 ${pendingPayment.assignedOfficerName}` : ""}`}
+          hint={`${pendingPayment.planName} · ${pendingPayment.amount === 0 ? "免費" : formatTwd(pendingPayment.amount)}${pendingPayment.applicantSnapshot?.planSummaryLabel ? ` · ${pendingPayment.applicantSnapshot.planSummaryLabel}` : ""}${issueCategoryCode ? ` · ${issueCategoryCode}` : ""}${pendingPayment.assignedOfficerName ? ` · 承辦 ${pendingPayment.assignedOfficerName}` : ""}`}
         />
         <form className="mt-4 space-y-4" onSubmit={async (event) => {
           event.preventDefault();
@@ -1640,11 +1703,12 @@ export function ContractTemplatesPage() {
   const services = useServices();
   const client = useQueryClient();
   const templates = useQuery({ queryKey: ["contract-templates"], queryFn: () => services.contractTemplates() });
-  const [editor, setEditor] = useState<"new" | ContractTemplateItem | null>(null);
+  const [editor, setEditor] = useState<ContractTemplateItem | null>(null);
+  const [historyCode, setHistoryCode] = useState<string | null>(null);
   const [message, setMessage] = useState<Notice>(null);
   const rows = [...(templates.data ?? [])].sort((left, right) => left.title.localeCompare(right.title, "zh-Hant") || right.revision - left.revision);
   useEffect(() => {
-    if (!editor || editor === "new") return;
+    if (!editor) return;
     const fresh = templates.data?.find((item) => item.id === editor.id);
     if (fresh && fresh !== editor) setEditor(fresh);
   }, [templates.data, editor]);
@@ -1655,46 +1719,75 @@ export function ContractTemplatesPage() {
     <div className="space-y-4">
       <AdminPageHeader title="合約範本" description="用視覺編輯器排版、畫表格，可填欄位用工具列插入。已發出的合約不會跟著改。" />
       <NoticeText notice={message} />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-medium">範本列表</h2>
-          <p className="text-sm text-[var(--muted)]">同一代碼可留多版；發出時選定當下那一版。</p>
-        </div>
-        <Button onClick={() => setEditor("new")}>＋ 新增範本</Button>
+      <div>
+        <h2 className="text-lg font-medium">範本管理</h2>
+        <p className="text-sm text-[var(--muted)]">固定三種合約。新增版本會沿用原本類型；已發出的合約保留當時內容。</p>
       </div>
       {templates.isLoading ? <p>載入中…</p> : null}
-      {!templates.isLoading && rows.length === 0 ? (
-        <Empty title="還沒有合約範本" body="按右上角「＋ 新增範本」建立第一份。" />
-      ) : null}
-      {rows.length > 0 ? (
-        <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
-          <table className="min-w-full text-left text-sm">
-            <thead className="border-b border-[var(--line)] text-[var(--muted)]">
-              <tr>
-                <th className="p-3 font-medium">標題</th>
-                <th className="p-3 font-medium">版次</th>
-                <th className="p-3 font-medium">更新時間</th>
-                <th className="p-3 font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((item) => (
-                <tr key={item.id} className="border-t border-[var(--line)]">
-                  <td className="p-3">{item.title}</td>
-                  <td className="p-3">第 {item.revision} 版</td>
-                  <td className="p-3">{formatTaipei(item.updatedAt)}</td>
-                  <td className="p-3">
-                    <button type="button" className="text-[var(--link)] underline" onClick={() => setEditor(item)}>編輯</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <div className="grid gap-4">
+        {OFFICIAL_CONTRACT_TEMPLATE_CODES.map((code) => {
+          const versions = rows.filter((item) => item.code === code);
+          const active = versions.find((item) => item.isActive) ?? versions[0] ?? null;
+          const meta = OFFICIAL_CONTRACT_TEMPLATE_META[code];
+          return (
+            <Card key={code}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-medium">{active?.title ?? meta.title}</h3>
+                  <p className="mt-1 text-sm text-[var(--muted)]">{meta.appliesTo}</p>
+                  <p className="mt-1 text-sm">{active ? `使用中：第 ${active.revision} 版` : "尚未建立範本"}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" disabled={!active} onClick={() => active && setEditor(active)}>預覽範本</Button>
+                  <Button type="button" disabled={!active} onClick={() => active && setEditor(active)}>新增版本</Button>
+                  <Button type="button" disabled={versions.length === 0} onClick={() => setHistoryCode(historyCode === code ? null : code)}>歷史版本</Button>
+                </div>
+              </div>
+              {historyCode === code ? (
+                <ul className="mt-4 space-y-2 text-sm">
+                  {versions.map((item) => (
+                    <li key={item.id} className="flex flex-wrap items-center gap-3">
+                      <span>第 {item.revision} 版{item.isActive ? "（使用中）" : ""} · {formatTaipei(item.updatedAt)}</span>
+                      <button type="button" className="text-[var(--link)] underline" onClick={() => setEditor(item)}>預覽</button>
+                      {!item.isActive ? (
+                        <button
+                          type="button"
+                          className="text-[var(--link)] underline"
+                          onClick={async () => {
+                            try {
+                              await services.activateContractTemplate(item.id);
+                              setMessage(`已改用第 ${item.revision} 版`);
+                              await refresh();
+                            } catch (error) {
+                              setMessage(failNotice(error instanceof ClientError ? error.message : "無法啟用這一版"));
+                            }
+                          }}
+                        >
+                          設為使用中
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </Card>
+          );
+        })}
+      </div>
+      {rows.some((item) => !isOfficialContractTemplateCode(item.code)) ? (
+        <Card>
+          <h3 className="text-lg font-medium">舊的非正式範本</h3>
+          <p className="mt-1 text-sm text-[var(--muted)]">這些範本不能用於發約。已發出的合約仍保留當時快照。</p>
+          <ul className="mt-3 space-y-2 text-sm">
+            {rows.filter((item) => !isOfficialContractTemplateCode(item.code)).map((item) => (
+              <li key={item.id}>{item.title} · {item.code} · 第 {item.revision} 版</li>
+            ))}
+          </ul>
+        </Card>
       ) : null}
       {editor ? (
         <ContractTemplateEditorModal
-          template={editor === "new" ? null : editor}
+          template={editor}
           onClose={() => setEditor(null)}
           onMessage={setMessage}
           onSaved={async () => {
@@ -1719,31 +1812,30 @@ function ContractTemplateEditorModal({
   onSaved,
   onVersionSaved,
 }: {
-  template: ContractTemplateItem | null;
+  template: ContractTemplateItem;
   onClose: () => void;
   onMessage: (message: Notice) => void;
   onSaved: () => Promise<void>;
   onVersionSaved: (created: ContractTemplateItem) => Promise<void>;
 }) {
   const services = useServices();
-  const creating = !template;
-  const [title, setTitle] = useState(template?.title ?? DEFAULT_CONTRACT_TITLE);
-  const [body, setBody] = useState(ensureContractHtml(template?.body ?? NEW_TEMPLATE_BODY));
-  const [expectedVersion, setExpectedVersion] = useState(template?.version ?? 1);
+  const [title, setTitle] = useState(template.title);
+  const [body, setBody] = useState(ensureContractHtml(template.body));
+  const [expectedVersion, setExpectedVersion] = useState(template.version);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    setTitle(template?.title ?? DEFAULT_CONTRACT_TITLE);
-    setBody(ensureContractHtml(template?.body ?? NEW_TEMPLATE_BODY));
-    setExpectedVersion(template?.version ?? 1);
+    setTitle(template.title);
+    setBody(ensureContractHtml(template.body));
+    setExpectedVersion(template.version);
   }, [template]);
   return (
-    <Modal title={creating ? "新增範本" : "編輯範本"} onClose={onClose} wide>
+    <Modal title="編輯範本" onClose={onClose} wide>
       <div className="max-h-[75vh] space-y-3 overflow-y-auto pr-1">
-        <p className="text-sm text-[var(--muted)]">可直接編排文字與表格。立約方為左右對列；在內文排版裡拖曳甲方大小章即可調整蓋章位置。</p>
+        <p className="text-sm text-[var(--muted)]">可直接編排文字與表格。立約方為左右對列；在內文排版裡拖曳甲方大小章即可調整蓋章位置。另存新版會沿用此類型並設為使用中；已發出的合約不會跟著改。</p>
         <Field label="標題"><TextInput value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
         <Field group label="內文排版">
           <ContractRichEditor
-            contentKey={template ? `${template.id}:${template.revision}:${template.version}` : "new"}
+            contentKey={`${template.id}:${template.revision}:${template.version}`}
             value={body}
             onChange={setBody}
           />
@@ -1755,13 +1847,8 @@ function ContractTemplateEditorModal({
               setBusy(true);
               try {
                 const html = ensureContractHtml(body);
-                if (creating) {
-                  await services.createContractTemplate({ title, body: html });
-                  onMessage("已新增範本");
-                } else if (template) {
-                  await services.saveContractTemplate(template.id, { title, body: html, expectedVersion });
-                  onMessage("這一版已儲存");
-                }
+                await services.saveContractTemplate(template.id, { title, body: html, expectedVersion });
+                onMessage("這一版已儲存");
                 await onSaved();
               } catch (error) {
                 onMessage(failNotice(error instanceof ClientError ? error.message : "儲存失敗"));
@@ -1770,10 +1857,9 @@ function ContractTemplateEditorModal({
               }
             }}
           >
-            {creating ? "建立範本" : "儲存這一版"}
+            儲存這一版
           </Button>
-          {!creating && template ? (
-            <Button
+          <Button
               type="button"
               disabled={busy}
               onClick={async () => {
@@ -1790,7 +1876,6 @@ function ContractTemplateEditorModal({
             >
               另存新版
             </Button>
-          ) : null}
         </div>
         <div className="border-t border-[var(--line)] pt-4">
           <h3 className="text-lg font-medium">預覽</h3>

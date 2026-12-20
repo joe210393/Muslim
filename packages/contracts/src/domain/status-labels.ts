@@ -109,6 +109,7 @@ export const importBatchStatusLabels = record<ImportBatchStatus>({
 export const contractStatusLabels = record<ContractStatus>({
   [ContractStatus.PREPARED]: { label: "已確認內容", tone: "info" },
   [ContractStatus.ISSUED]: { label: "待上傳合約", tone: "warning" },
+  [ContractStatus.PENDING_SEAL]: { label: "未核簽約", tone: "warning" },
   [ContractStatus.SIGNED]: { label: "已簽約", tone: "success" },
   [ContractStatus.RENEWED]: { label: "已續約", tone: "success" },
   [ContractStatus.NOT_RENEWED]: { label: "未續約", tone: "neutral" },
@@ -119,6 +120,7 @@ export const contractStatusLabels = record<ContractStatus>({
 export const contractAdminTabs = [
   { id: "prepared", label: "已確認內容", status: "PREPARED" as const },
   { id: "pending", label: "待上傳合約", status: "ISSUED" as const },
+  { id: "pending_seal", label: "未核簽約", status: "PENDING_SEAL" as const },
   { id: "signed", label: "已簽約", status: "SIGNED" as const },
   { id: "renewable", label: "可續約", status: null },
   { id: "not_renewed", label: "未續約", status: "NOT_RENEWED" as const },
@@ -128,6 +130,7 @@ export const contractAdminTabs = [
 /** 業者端合約指揮台（用詞較短）。 */
 export const contractPortalTabs = [
   { id: "pending", label: "未簽訂", status: "ISSUED" as const },
+  { id: "pending_seal", label: "未核簽約", status: "PENDING_SEAL" as const },
   { id: "signed", label: "已簽", status: "SIGNED" as const },
   { id: "renewable", label: "可續約", status: null },
   { id: "not_renewed", label: "未續約", status: "NOT_RENEWED" as const },

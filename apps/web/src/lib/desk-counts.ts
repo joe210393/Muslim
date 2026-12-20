@@ -254,7 +254,7 @@ export function deskFocusCounts(input: {
     quoted: verification.filter((item) => item.status === "QUOTED").length,
     unpaid: verification.filter((item) => paymentAwaitsReceipt(item.status)).length,
     paymentReview: verification.filter((item) => item.status === "PAID_PENDING").length,
-    unsigned: contracts.filter((item) => item.status === "ISSUED").length,
+    unsigned: contracts.filter((item) => item.status === "ISSUED" || item.status === "PENDING_SEAL").length,
     /** 已核帳、尚未確認合約內容 */
     contractConfirm: awaitingContractConfirm,
     renewal: contracts.filter((item) => contractNeedsRenewalReminder(item, renewalCases, now, reminderDays)).length,

@@ -4,6 +4,8 @@
 
 | 日期 | 變更 | 處理 |
 |---|---|---|
+| 2026-12-20 | 合約狀態新增未核簽約；證書新增產品附件快照 | migration `20261220230000_pending_seal_and_product_annex`。`PENDING_SEAL`、`product_annex`。業者上傳後先未核簽約，承辦確認用印才已簽約。既有已簽約不回寫。產品證書發證時保存中英文品項清單 |
+| 2026-12-20 | 合約新增內容版次與已下載版次；範本啟用改為同一代碼一版使用中 | migration `20261220220000_contract_content_revision`。`content_revision`、`downloaded_content_revision`。既有已發出／已簽署合約視為已下載目前版次。同一範本代碼只保留最新版為使用中。已簽署快照不回寫 |
 | 2026-12-20 | 付款狀態新增 `RECEIPT_RETURNED` | migration `20261220210000_payment_receipt_returned`。退回單據改為待補繳費證明，保留原單據與付款時間；補件期限取原期限與退回日起 7 天較晚者 |
 | 2026-12-20 | 申請列表新增續約結果 `renewalOutcome` | 無新 DB 欄。計算欄 NONE／IN_PROGRESS／COMPLETED／DECLINED。驗證歷程完成後在待續約後顯示已完成續約或未完成續約 |
 | 2026-12-20 | 續約案件新增後續申請與完成時間 | migration `20261220195000_renewal_case_completion`。`resultingApplicationId`、`completedAt`。問卷送出或續約完成後不再列續約提醒 |

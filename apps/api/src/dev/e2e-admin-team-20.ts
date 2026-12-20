@@ -747,6 +747,14 @@ async function confirmSignedContracts(rt: Runtime) {
     noteOf(rt, email).contractId = row.id;
     if (row.status === "SIGNED") {
       pushStep(rt, email, `合約已簽署 ${row.contractNo}`);
+    } else if (row.status === "PENDING_SEAL") {
+      const officer = rt.officer ?? rt.admin;
+      if (officer) {
+        await contracts.confirmContractSeal(officer, row.id, row.version);
+        pushStep(rt, email, `承辦已確認用印 ${row.contractNo}`);
+      } else {
+        pushStep(rt, email, `等待確認用印（${row.contractNo}）`);
+      }
     } else if (row.status === "ISSUED") {
       pushStep(rt, email, `等待業者上傳簽約（${row.contractNo}）`);
     } else {

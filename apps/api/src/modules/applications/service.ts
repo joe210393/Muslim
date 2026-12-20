@@ -303,7 +303,7 @@ export async function persistContractApplicationLinks(organizationId?: string): 
       ...(organizationId ? { organizationId } : {}),
       applicationId: null,
       paymentId: { not: null },
-      status: { in: [ContractStatus.PREPARED, ContractStatus.ISSUED, ContractStatus.SIGNED, ContractStatus.RENEWED, ContractStatus.NOT_RENEWED] },
+      status: { in: [ContractStatus.PREPARED, ContractStatus.ISSUED, ContractStatus.PENDING_SEAL, ContractStatus.SIGNED, ContractStatus.RENEWED, ContractStatus.NOT_RENEWED] },
     },
     orderBy: { createdAt: "asc" },
     select: { id: true, organizationId: true, paymentId: true },
@@ -1293,6 +1293,10 @@ export async function reviewApplication(
   const action = input.action as ApplicationAction;
   const requestHash = await sha256Hex(JSON.stringify(input));
   const templates = await loadMailTemplates().catch(() => undefined);
+  if (action === ApplicationAction.PASS_SECOND || action === ApplicationAction.APPROVE) {
+    const pending = await prisma.application.findUnique({ where: { id }, select: { organizationId: true } });
+    if (pending) await persistContractApplicationLinks(pending.organizationId).catch(() => undefined);
+  }
   const result = await prisma.$transaction(async (tx) => {
     const existing = await tx.applicationEvent.findUnique({ where: { applicationId_requestId: { applicationId: id, requestId: input.requestId } } });
     if (existing) {
@@ -1441,10 +1445,10 @@ export async function reviewApplication(
         where: {
           organizationId: app.organizationId,
           status: { in: [ContractStatus.PREPARED, ContractStatus.ISSUED] },
-          OR: [{ applicationId: id }, { applicationId: null, paymentId: { not: null } }],
+          applicationId: id,
         },
         select: { paymentId: true },
-        orderBy: { createdAt: "desc" },
+        orderBy: { createdAt: "asc" },
       });
       await applyContractStartAfterSecondReview(tx, {
         actorId: actor.id,

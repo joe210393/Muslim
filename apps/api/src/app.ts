@@ -48,6 +48,7 @@ import {
   issueContractSchema,
   reviseContractSchema,
   voidContractSchema,
+  sealReviewContractSchema,
   contractRenewalSchema,
   featureToggleSchema,
   integrationWriteSchema,
@@ -997,12 +998,14 @@ export function createApp() {
     const file = req.file;
     if (!file) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請上傳蓋章後的 PDF");
     const expectedVersion = z.coerce.number().int().positive().parse(req.body?.expectedVersion);
-    ok(res, req, await contracts.uploadSignedContractPdf(await requireActor(req), storage, String(req.params.id), { expectedVersion }, file));
+    const expectedContentRevision = z.coerce.number().int().positive().parse(req.body?.expectedContentRevision);
+    ok(res, req, await contracts.uploadSignedContractPdf(await requireActor(req), storage, String(req.params.id), { expectedVersion, expectedContentRevision }, file));
   }));
 
   api.get("/admin/contract-templates", route(async (req, res) => ok(res, req, await contracts.listTemplates(await requireActor(req)))));
   api.post("/admin/contract-templates", route(async (req, res) => ok(res, req, await contracts.createTemplate(await requireActor(req), contractTemplateCreateSchema.parse(req.body)))));
   api.post("/admin/contract-templates/:id/versions", route(async (req, res) => ok(res, req, await contracts.createTemplateVersion(await requireActor(req), String(req.params.id), contractTemplateCreateSchema.parse(req.body)))));
+  api.post("/admin/contract-templates/:id/activate", route(async (req, res) => ok(res, req, await contracts.activateTemplate(await requireActor(req), String(req.params.id)))));
   api.patch("/admin/contract-templates/:id", route(async (req, res) => ok(res, req, await contracts.saveTemplate(await requireActor(req), String(req.params.id), contractTemplateWriteSchema.parse(req.body)))));
   api.get("/admin/contracts", route(async (req, res) => ok(res, req, await contracts.listAdminContracts(await requireActor(req)))));
   api.get("/admin/contracts/issuable-organizations", route(async (req, res) => ok(res, req, await contracts.listIssuableOrganizations(await requireActor(req)))));
@@ -1016,6 +1019,14 @@ export function createApp() {
   api.post("/admin/contracts/:id/recall", route(async (req, res) => {
     const input = voidContractSchema.parse(req.body);
     ok(res, req, await contracts.recallContract(await requireActor(req), String(req.params.id), input.expectedVersion));
+  }));
+  api.post("/admin/contracts/:id/confirm-seal", route(async (req, res) => {
+    const input = sealReviewContractSchema.parse(req.body);
+    ok(res, req, await contracts.confirmContractSeal(await requireActor(req), String(req.params.id), input.expectedVersion));
+  }));
+  api.post("/admin/contracts/:id/return-seal", route(async (req, res) => {
+    const input = sealReviewContractSchema.parse(req.body);
+    ok(res, req, await contracts.returnContractSeal(await requireActor(req), String(req.params.id), input.expectedVersion));
   }));
   api.get("/admin/application-categories/:id/form", route(async (req, res) => {
     ok(res, req, await formEditor.getCategoryForm(await requireActor(req), String(req.params.id)));

@@ -24,6 +24,8 @@ export const siteContentWriteSchema = z.object({
 export const contractTemplateCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   body: z.string().trim().min(20).max(100000),
+  /** 新增版本時指定三類正式代碼；不可再產生隨機代碼。 */
+  code: z.enum(["HALAL_SERVICE_V1", "HALAL_PRODUCT_CONTRACT_V1", "HALAL_TRAVEL_CONTRACT_V1"]).optional(),
 });
 
 export const certificateTemplateWriteSchema = z.object({
@@ -131,6 +133,9 @@ export const voidContractSchema = z.object({
 
 /** 收回已發給廠商的合約。 */
 export const recallContractSchema = voidContractSchema;
+
+/** 承辦確認或退回業者上傳的蓋章 PDF。 */
+export const sealReviewContractSchema = voidContractSchema;
 
 /** 待上傳合約改範本或黃底欄位。不改業者、申請與合約編號。 */
 export const reviseContractSchema = issueContractSchema.omit({ organizationId: true, applicationId: true }).extend({

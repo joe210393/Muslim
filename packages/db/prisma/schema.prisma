@@ -164,6 +164,8 @@ enum ContractStatus {
   /** 承辦已確認內容；業者尚不可見，已核定後才改 ISSUED 送出。 */
   PREPARED
   ISSUED
+  /** 業者已上傳蓋章 PDF，等待承辦確認用印。 */
+  PENDING_SEAL
   SIGNED
   RENEWED
   NOT_RENEWED
@@ -931,6 +933,8 @@ model Certification {
   validUntilDate String   @map("valid_until_date") @db.Char(10)
   templateKey    String?  @map("template_key") @db.VarChar(64)
   bodyHtml       String?  @map("body_html") @db.Text
+  /// 產品證書附件快照：發證當下的中英文品項。之後下載不再讀申請表。
+  productAnnex   Json?    @map("product_annex")
   registeredById String   @map("registered_by_id") @db.Uuid
   registeredAt   DateTime @default(now()) @map("registered_at") @db.Timestamptz(6)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1193,6 +1197,10 @@ model ContractRecord {
   title           String         @db.VarChar(200)
   bodySnapshot    String         @map("body_snapshot")
   fillSnapshot    Json?          @map("fill_snapshot")
+  /// 合約內容版次；承辦修改內文後加一。上傳須對上目前版次。
+  contentRevision Int            @default(1) @map("content_revision")
+  /// 業者最近一次下載待蓋章 PDF 時的內容版次；0 表示尚未下載目前流程要求的檔。
+  downloadedContentRevision Int  @default(0) @map("downloaded_content_revision")
   status          ContractStatus
   signerName      String?        @map("signer_name") @db.VarChar(100)
   signerTitle     String?        @map("signer_title") @db.VarChar(100)

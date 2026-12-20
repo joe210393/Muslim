@@ -519,7 +519,11 @@ async function main() {
           row.contractNo = issued.contractNo;
           row.contractStatus = issued.status;
           if (!scenario.includes("待上傳") && !scenario.includes("已收回")) {
-            await contracts.uploadSignedContractPdf(applicant, storage, issued.id, { expectedVersion: issued.version }, { buffer: pdfBytes(issued.contractNo), mimetype: "application/pdf", originalname: `${issued.contractNo}.pdf` });
+            await contracts.readContractPdf(applicant, storage, repoRoot(), issued.id);
+            const freshIssued = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
+            await contracts.uploadSignedContractPdf(applicant, storage, issued.id, { expectedVersion: freshIssued.version, expectedContentRevision: freshIssued.contentRevision }, { buffer: pdfBytes(issued.contractNo), mimetype: "application/pdf", originalname: `${issued.contractNo}.pdf` });
+            const pendingSeal = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
+            await contracts.confirmContractSeal(adminActor, pendingSeal.id, pendingSeal.version);
             const signed = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
             row.contractStatus = signed.status;
             if (scenario.includes("即將到期")) {

@@ -97,6 +97,7 @@
 | CertificateTemplate | 內文 | body | body | text；黃底欄位與 Logo／簽名槽 | 否 | 必填 | 必填 | 低 | 有 applications.decide 可改 |
 | Certification | 範本鍵 | templateKey | template_key | string；對應 CertificateTemplateKey | 是 | 否 | 否 | 低 | 發證時寫入 |
 | Certification | 證書內文 | bodyHtml | body_html | text；填入欄位後的 HTML 快照 | 是 | 否 | 否 | 低 | 發證時寫入 |
+| Certification | 產品附件 | productAnnex | product_annex | json；產品證書發證當下的中英文品項清單 | 是 | 否 | 否 | 低 | 發證時寫入；下載證書時一併輸出，不回讀後來的申請表 |
 | Certification | 核發日 | issuedOnDate | issued_on_date | date；YYYY-MM-DD，不可晚於到期日 | 否 | 必填 | 必填 | 低 | 管理員可更正 |
 | Certification | 到期日 | validUntilDate | valid_until_date | date；date-only；是否有效依 Asia/Taipei 計算 | 否 | 必填 | 必填 | 低 | 管理員可更正 |
 | RenewalCase | 續約意向 | intentStatus | intent_status | RenewalIntentStatus；PENDING_REMIND／WILL_RENEW／DEFERRED／DECLINED | 否 | 系統建立 | 業者決定 | 低 | 業者決定；DECLINED 停催 |
@@ -164,16 +165,19 @@
 | SitePage | 已發布背景圖 | publishedBackground | published_background | string；null 表示未發布；前台只讀這一欄 | 是 | 否 | 否 | 低 | 發布時由草稿複製，取消發布改回 null |
 | SitePage | 已發布區塊 | publishedSections | published_sections | json；null 表示未發布；前台只讀這一欄 | 是 | 否 | 否 | 低 | 發布時由草稿複製，取消發布改回 null |
 | SitePage | 發布時間 | publishedAt | published_at | timestamptz；最近一次發布 | 是 | 否 | 否 | 低 | 發布時寫入 |
-| ContractTemplate | 範本代碼 | code | code | string；同一代碼可有多版，與 revision 聯合唯一 | 否 | 必填 | 必填 | 低 | 新增範本時由系統產生，不在畫面上改 |
+| ContractTemplate | 範本代碼 | code | code | string；固定場域、產品或旅行社三類；同一代碼可有多版，與 revision 聯合唯一 | 否 | 必填 | 必填 | 低 | 新增版本沿用原代碼，不產生隨機代碼 |
 | ContractTemplate | 範本版次 | revision | revision | int；同一代碼從 1 遞增。發出合約時選定這一版 | 否 | 必填 | 必填 | 低 | 新增版本時加一，不改舊版 |
 | ContractTemplate | 範本標題 | title | title | string；1–200 字 | 否 | 必填 | 必填 | 低 | 管理員可改 |
 | ContractTemplate | 範本內文 | body | body | string；可用 {{organizationName}} 等代換欄 | 否 | 必填 | 必填 | 低 | 管理員可改，已簽署合約不回寫 |
+| ContractTemplate | 是否啟用 | isActive | is_active | boolean；同一代碼同時只有一版啟用；新案件預設用啟用版 | 否 | 否 | 否 | 低 | 新增版本或指定啟用時改寫，不改已發出合約 |
 | ContractRecord | 合約編號 | contractNo | contract_no | string；CT-西元年-序號 | 否 | server 產生 | 不可由 client 指定 | 低 | 不可改 |
 | ContractRecord | 對應申請 | applicationId | application_id | uuid；指向尚未完成合約的申請 | 是 | 否 | 發出時可選 | 中 | 發出後不改 |
 | ContractRecord | 合約標題 | title | title | string；1–200 字 | 否 | 發出時寫入 | 必填 | 低 | 待簽署可改 |
 | ContractRecord | 合約快照 | body | body_snapshot | string；API 欄位 body | 否 | 發出時寫入 | 必填 | 中 | 待上傳可改；已簽約凍結，須先收回 |
 | ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位與勾選，供修改時帶回 | 是 | 否 | 否 | 中 | 發出與修改時寫入 |
-| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；已核定後改 ISSUED。待上傳可改內文。已發給廠商可收回 |
+| ContractRecord | 內容版次 | contentRevision | content_revision | int；承辦修改合約內文後加一。上傳須對上目前版次 | 否 | 否 | 否 | 低 | 修改內文時加一，不改已簽署合約 |
+| ContractRecord | 已下載內容版次 | downloadedContentRevision | downloaded_content_revision | int；業者下載待蓋章 PDF 時寫入當時內容版次；0＝尚未下載 | 否 | 否 | 否 | 低 | 業者下載時更新；內容版次變更後須重新下載 |
+| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / PENDING_SEAL 未核簽約 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；已核定後改 ISSUED。上傳後先未核簽約，承辦確認用印才已簽約。待上傳可改內文。已發給廠商可收回 |
 | ContractRecord | 簽署人 | signerName | signer_name | string；1–100 字 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 簽署人職稱 | signerTitle | signer_title | string；1–100 字 | 是 | 否 | 簽署必填 | 中 | 簽署時寫入 |
 | ContractRecord | 人像檔 | faceFileId | face_file_id | uuid；JPEG 或 PNG，最短邊 120 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |

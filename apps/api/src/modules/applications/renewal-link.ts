@@ -210,6 +210,7 @@ async function repairOverlappingRenewalValidity(applicationId: string, link: Ren
       validUntilDate: link.consecutiveValidity.validUntilDate,
       bodyHtml: composed.bodyHtml,
       templateKey: composed.templateKey,
+      productAnnex: composed.productAnnex ?? undefined,
     },
   });
   await prisma.renewalCase.updateMany({

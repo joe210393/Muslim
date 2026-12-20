@@ -714,6 +714,7 @@ export function createHttpServices(): Services {
     async uploadSignedContract(id, input) {
       const form = new FormData();
       form.set("expectedVersion", String(input.expectedVersion));
+      form.set("expectedContentRevision", String(input.expectedContentRevision));
       form.set("pdf", input.pdf, "signed.pdf");
       return (await request("POST", `/contracts/${id}/upload-signed`, form)).data as Awaited<ReturnType<Services["uploadSignedContract"]>>;
     },
@@ -781,6 +782,9 @@ export function createHttpServices(): Services {
     async createContractTemplateVersion(id, input) {
       return (await request("POST", `/admin/contract-templates/${id}/versions`, input)).data as Awaited<ReturnType<Services["createContractTemplateVersion"]>>;
     },
+    async activateContractTemplate(id) {
+      return (await request("POST", `/admin/contract-templates/${id}/activate`, {})).data as Awaited<ReturnType<Services["activateContractTemplate"]>>;
+    },
     async saveContractTemplate(id, input) {
       return (await request("PATCH", `/admin/contract-templates/${id}`, input)).data as Awaited<ReturnType<Services["saveContractTemplate"]>>;
     },
@@ -810,6 +814,12 @@ export function createHttpServices(): Services {
     },
     async recallContract(id, input) {
       return (await request("POST", `/admin/contracts/${id}/recall`, input)).data as Awaited<ReturnType<Services["recallContract"]>>;
+    },
+    async confirmContractSeal(id, input) {
+      return (await request("POST", `/admin/contracts/${id}/confirm-seal`, input)).data as Awaited<ReturnType<Services["confirmContractSeal"]>>;
+    },
+    async returnContractSeal(id, input) {
+      return (await request("POST", `/admin/contracts/${id}/return-seal`, input)).data as Awaited<ReturnType<Services["returnContractSeal"]>>;
     },
     async contractSeals() {
       return (await request("GET", "/contract-seals")).data as Awaited<ReturnType<Services["contractSeals"]>>;

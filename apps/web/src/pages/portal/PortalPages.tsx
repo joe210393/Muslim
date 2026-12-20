@@ -1680,7 +1680,7 @@ export function CertificationPage() {
   return (
     <div className="space-y-3">
       <h1 className="text-2xl font-semibold">電子證書</h1>
-      <p className="text-sm text-[var(--muted)]">只列出已經核發的證書。已核定、尚未發證的案件在工作總覽的「已核定」。</p>
+      <p className="text-sm text-[var(--muted)]">只列出已經核發的證書。已核定、尚未發證的案件在工作總覽的「已核定」。產品證書下載的 PDF 會附上發證當時的產品清單。</p>
       {message ? <p className="text-sm">{message}</p> : null}
       {rows.isLoading ? <p>載入中…</p> : null}
       {!rows.isLoading && (rows.data ?? []).length === 0 ? <Empty title="尚無證書資料" body="管理員發證後才會出現，可以預覽與下載 PDF。" /> : null}

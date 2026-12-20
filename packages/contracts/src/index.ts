@@ -49,6 +49,7 @@ export * from "./domain/contract-seed";
 export * from "./domain/contract-applications";
 export * from "./domain/seal-layout";
 export * from "./domain/certificate-templates";
+export * from "./domain/product-annex";
 export * from "./domain/rich-text";
 export * from "./domain/official-contract";
 export * from "./domain/report-fields";

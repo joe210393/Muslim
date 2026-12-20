@@ -2,6 +2,7 @@ import { PDFDocument } from "pdf-lib";
 import { parseBlockRuns, splitContractBody, type ContractBodyPart, type ContractTableRow } from "./official-contract";
 import { normalizeSealLayout, type SealLayout } from "./seal-layout";
 import { PDF_PX_PER_PT, compactRuns, type TextAlignValue, type TextRun } from "./rich-text";
+import type { ProductAnnexItem } from "./product-annex";
 
 export const CONTRACT_PAGE_WIDTH = 1240;
 export const CONTRACT_PAGE_HEIGHT = 1754;
@@ -122,9 +123,9 @@ export function paintContract(
         const stampSize = options.seal === "company" ? 150 : 110;
         painter.drawSeal(margin + Math.min(420, line.width * 0.55), y - stampSize * 0.35, stampSize, options.seal);
       }
-      y += size + 18;
+      y += size + 14;
     });
-    y += 10;
+    y += 6;
   };
 
   const writeText = (text: string, size: number, seal?: "company" | "person") => {
@@ -164,11 +165,19 @@ export function paintContract(
       });
       y += rowHeight;
     }
-    y += 18;
+    y += 40;
+  };
+
+  const headingSize = (heading: number) => Math.max(26, 40 - heading * 2);
+
+  const estimateRunsHeight = (runs: TextRun[], size: number) => {
+    const lines = layout(runs, size, contentWidth);
+    return lines.reduce((sum, line) => sum + Math.max(line.maxPx, size) + 14, 0) + 6;
   };
 
   const paintParts = (parts: ContractBodyPart[]) => {
-    for (const part of parts) {
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index]!;
       if (part.type === "table") {
         drawTable(part.rows);
         continue;
@@ -179,8 +188,32 @@ export function paintContract(
         paintPartiesPage(part);
         continue;
       }
-      const size = part.heading ? Math.max(26, 40 - part.heading * 2) : 24;
-      writeRuns(part.runs?.length ? part.runs : [{ text: part.text, sizePt: null }], size, { seal: part.seal, align: part.align });
+      const size = part.heading ? headingSize(part.heading) : 24;
+      const runs = part.runs?.length ? part.runs : [{ text: part.text, sizePt: null }];
+      if (part.heading) {
+        const next = parts[index + 1];
+        let keep = estimateRunsHeight(runs, size);
+        if (next && next.type !== "parties") {
+          if (next.type === "table") keep += 62;
+          else keep += Math.min(80, estimateRunsHeight(next.runs?.length ? next.runs : [{ text: next.text, sizePt: null }], next.heading ? headingSize(next.heading) : 24));
+        }
+        ensure(keep);
+      } else {
+        let trailing = 0;
+        let sawParties = false;
+        for (let look = index; look < parts.length; look += 1) {
+          const follow = parts[look]!;
+          if (follow.type === "parties") {
+            sawParties = true;
+            break;
+          }
+          if (follow.type === "table") trailing += 80;
+          else trailing += estimateRunsHeight(follow.runs?.length ? follow.runs : [{ text: follow.text, sizePt: null }], follow.heading ? headingSize(follow.heading) : 24);
+        }
+        // 合約編號、發出日期等末段一起留下，避免單獨落到幾乎空白的一頁。
+        if (sawParties && trailing > 0 && trailing < 240) ensure(trailing);
+      }
+      writeRuns(runs, size, { seal: part.seal, align: part.align });
     }
   };
 
@@ -230,12 +263,19 @@ export function paintContract(
     if (painter.drawSeal && partyA.length) {
       const companySize = 168;
       const personSize = 118;
+      const stampAreaTop = y + 28;
+      const stampAreaHeight = Math.max(companySize, personSize) + 24;
+      const dateReserve = 72;
+      const maxStampBottom = CONTRACT_PAGE_HEIGHT - margin - dateReserve;
+      const stampTop = Math.min(stampAreaTop, Math.max(y + 12, maxStampBottom - stampAreaHeight));
       const companyX = leftX + (colWidth - companySize) * (sealLayout.companySealX / 100);
-      const companyY = startY + Math.max(0, blockHeight - companySize) * (sealLayout.companySealY / 100);
-      const personX = leftX + (colWidth - personSize) * (sealLayout.personSealX / 100);
-      const personY = startY + Math.max(0, blockHeight - personSize) * (sealLayout.personSealY / 100);
-      painter.drawSeal(companyX, companyY, companySize, "company");
-      painter.drawSeal(personX, personY, personSize, "person");
+      const companyY = stampTop + Math.max(0, stampAreaHeight - companySize) * (sealLayout.companySealY / 100);
+      let personX = leftX + (colWidth - personSize) * (sealLayout.personSealX / 100);
+      const personY = stampTop + Math.max(0, stampAreaHeight - personSize) * (sealLayout.personSealY / 100);
+      if (personX < companyX + companySize + 12) personX = Math.min(leftX + colWidth - personSize, companyX + companySize + 12);
+      painter.drawSeal(companyX, Math.min(companyY, maxStampBottom - companySize), companySize, "company");
+      painter.drawSeal(personX, Math.min(personY, maxStampBottom - personSize), personSize, "person");
+      y = Math.max(y, stampTop + stampAreaHeight);
     }
 
     const dateSize = 26;
@@ -569,12 +609,77 @@ function trimLeadingSpace(runs: TextRun[]): TextRun[] {
   return out;
 }
 
-export async function pngPagesToPdf(pages: Uint8Array[]): Promise<Uint8Array> {
+export type PdfTextRun = { text: string; x: number; y: number; size: number };
+
+const PDF_PAGE_WIDTH = 595.28;
+const PDF_PAGE_HEIGHT = 841.89;
+
+/** 產品證書附件頁：項次、中文名稱、英文名稱。回傳實際畫過的頁數（含第一頁）。 */
+export function paintProductAnnex(
+  painter: ContractPainter,
+  input: { certificateNo: string; organizationName: string; items: ProductAnnexItem[] },
+) {
+  const margin = 108;
+  const contentWidth = CONTRACT_PAGE_WIDTH - margin * 2;
+  const topY = 128;
+  let y = topY;
+  const cols = [120, Math.floor((contentWidth - 120) / 2), contentWidth - 120 - Math.floor((contentWidth - 120) / 2)];
+  const headers = ["項次", "產品中文名稱", "產品英文名稱"];
+  const size = 22;
+  const pad = 12;
+  const border = 2;
+
+  const ensure = (height: number) => {
+    if (y + height <= CONTRACT_PAGE_HEIGHT - margin) return;
+    painter.newPage();
+    y = topY;
+    drawHeader();
+  };
+
+  const drawHeader = () => {
+    painter.fillText("驗證產品清單", margin, y, 32);
+    y += 48;
+    painter.fillText(`證書編號 ${input.certificateNo}`, margin, y, 20);
+    y += 32;
+    painter.fillText(input.organizationName || "—", margin, y, 20);
+    y += 40;
+    drawRow(headers, true);
+  };
+
+  const drawRow = (cells: string[], header: boolean) => {
+    const rowHeight = 52;
+    ensure(rowHeight + 4);
+    if (header && painter.fillRect) painter.fillRect(margin, y, contentWidth, rowHeight, "#e7e5e4");
+    let x = margin;
+    cells.forEach((cell, index) => {
+      const width = cols[index] ?? cols[cols.length - 1]!;
+      painter.strokeRect(x, y, width, rowHeight, border);
+      painter.fillText(cell || "—", x + pad, y + 34, size);
+      x += width;
+    });
+    y += rowHeight;
+  };
+
+  drawHeader();
+  if (!input.items.length) {
+    painter.fillText("本次沒有登錄產品品項。", margin, y + 28, 22);
+    return;
+  }
+  for (const item of input.items) {
+    drawRow([String(item.index), item.nameZh, item.nameEn], false);
+  }
+}
+
+export async function pngPagesToPdf(
+  pages: Uint8Array[],
+  _options?: { textPages?: PdfTextRun[][]; fontBytes?: Uint8Array | null },
+): Promise<Uint8Array> {
+  // 目前 Noto 子集字嵌入後，部分閱讀器會判定字型無效。畫面仍以點陣頁為準，可選取文字列為後續。
   const pdf = await PDFDocument.create();
   for (const bytes of pages) {
     const image = await pdf.embedPng(bytes);
-    const page = pdf.addPage([595.28, 841.89]);
-    page.drawImage(image, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    const page = pdf.addPage([PDF_PAGE_WIDTH, PDF_PAGE_HEIGHT]);
+    page.drawImage(image, { x: 0, y: 0, width: PDF_PAGE_WIDTH, height: PDF_PAGE_HEIGHT });
   }
   return pdf.save();
 }

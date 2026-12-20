@@ -369,7 +369,7 @@ export const organizationProfileSchema = z.object({
     id: z.string().uuid(),
     contractNo: z.string(),
     title: z.string(),
-    status: z.enum(["PREPARED", "ISSUED", "SIGNED", "RENEWED", "NOT_RENEWED", "VOID"]),
+    status: z.enum(["PREPARED", "ISSUED", "PENDING_SEAL", "SIGNED", "RENEWED", "NOT_RENEWED", "VOID"]),
     hasPdf: z.boolean(),
   })),
   /** 驗證證書（依可見案件過濾）。 */

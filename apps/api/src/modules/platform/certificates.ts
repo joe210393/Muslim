@@ -12,9 +12,13 @@ import {
   fillCertificateHtml,
   findCertificateTemplateDef,
   matchCertificateTemplates,
+  needsProductAnnex,
+  parseProductAnnex,
+  productAnnexFromFormData,
   sha256Hex,
   validateCertificationDates,
   type CertificateTemplateKey,
+  type ProductAnnexSnapshot,
 } from "@mf/contracts";
 import { prisma } from "@mf/db/server";
 import { randomUUID } from "node:crypto";
@@ -249,7 +253,27 @@ export async function composeCertificateBody(applicationId: string, input: { cer
     shown.logoUrl,
     shown.signatureUrl,
   );
-  return { app, template, templateKey, bodyHtml, templateTitle: def.titleZh };
+  const productAnnex = needsProductAnnex(templateKey, app.category.code)
+    ? productAnnexFromFormData(form)
+    : null;
+  return { app, template, templateKey, bodyHtml, templateTitle: def.titleZh, productAnnex };
+}
+
+async function resolveProductAnnex(row: {
+  id: string;
+  templateKey: string | null;
+  productAnnex: unknown;
+  application: { formData: unknown; category: { code: string } };
+}): Promise<ProductAnnexSnapshot | null> {
+  if (!needsProductAnnex(row.templateKey, row.application.category.code)) return null;
+  const saved = parseProductAnnex(row.productAnnex);
+  if (saved) return saved;
+  const snapshot = productAnnexFromFormData(jsonRecord(row.application.formData));
+  await prisma.certification.update({
+    where: { id: row.id },
+    data: { productAnnex: snapshot },
+  });
+  return snapshot;
 }
 
 export async function certificationDocument(actor: SessionActor, storage: StorageAdapter, repoRoot: string, applicationId: string) {
@@ -284,7 +308,24 @@ export async function certificationDocument(actor: SessionActor, storage: Storag
     readStoredImage(storage, template?.logoFileId ?? null).then((bytes) => bytes ?? readPublicImage(repoRoot, def?.defaultLogoPath)),
     readStoredImage(storage, template?.signatureFileId ?? null).then((bytes) => bytes ?? readPublicImage(repoRoot, DEFAULT_AUDITOR_SIGNATURE_PATH)),
   ]);
-  const bytes = await renderCertificatePdf(repoRoot, { body, logo, signature });
+  const annex = await resolveProductAnnex({
+    id: row.id,
+    templateKey,
+    productAnnex: row.productAnnex,
+    application: row.application,
+  });
+  const bytes = await renderCertificatePdf(repoRoot, {
+    body,
+    logo,
+    signature,
+    annex: annex
+      ? {
+          certificateNo: row.certificateNo,
+          organizationName: row.application.organizationNameSnapshot || row.application.organization.organizationName,
+          items: annex.items,
+        }
+      : null,
+  });
   return { bytes, name: `${row.certificateNo}.pdf` };
 }
 

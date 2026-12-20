@@ -3,6 +3,8 @@ import {
   CONTRACT_TEMPLATE_CODE_PRODUCT,
   CONTRACT_TEMPLATE_CODE_TRAVEL,
   contractTemplateCodeForCategory,
+  isOfficialContractTemplateCode,
+  resolveContractCategoryCode,
   OFFICIAL_PRODUCT_CONTRACT_BODY,
   OFFICIAL_PRODUCT_CONTRACT_TITLE,
   OFFICIAL_TRAVEL_CONTRACT_BODY,
@@ -69,7 +71,10 @@ import {
   taipeiMonthTitle,
   paintContract,
   paintCertificate,
+  paintProductAnnex,
   pngPagesToPdf,
+  type PdfTextRun,
+  type ProductAnnexItem,
   detectFileSignature,
   formatContractNo,
   ensureContractHtml,
@@ -104,8 +109,8 @@ export type PlatformState = {
   contents: Array<AdminSiteSlot & { imageFileId: string | null }>;
   entries: Array<AdminEditorialEntry & { imageFileId: string | null }>;
   sitePages?: import("./site-pages").MockSitePage[];
-  template: { id: string; code: string; title: string; body: string; revision?: number; version: number; updatedAt: string };
-  templates?: Array<{ id: string; code: string; title: string; body: string; revision: number; version: number; updatedAt: string }>;
+  template: { id: string; code: string; title: string; body: string; revision?: number; version: number; isActive?: boolean; updatedAt: string };
+  templates?: Array<{ id: string; code: string; title: string; body: string; revision: number; version: number; isActive: boolean; updatedAt: string }>;
   contracts: Array<Omit<ContractItem, "hasSignature" | "hasFace" | "hasPdf" | "expiresOn" | "certificateValidUntil"> & { body: string; templateId: string; applicationId?: string | null; paymentId?: string | null; fill?: ContractFillSnapshot | null; faceFileId: string | null; signatureFileId: string | null; pdfFileId: string | null }>;
   features: Array<{ userId: string; featureKey: string; label: string; enabled: boolean }>;
   integrations: AccessSettings["integrations"];
@@ -219,6 +224,7 @@ export function createInitialPlatform(data: DemoDataset): PlatformState {
     body: DEFAULT_CONTRACT_BODY,
     revision: 1,
     version: 1,
+    isActive: true,
     updatedAt: now,
   };
   const productTemplate = {
@@ -228,6 +234,7 @@ export function createInitialPlatform(data: DemoDataset): PlatformState {
     body: OFFICIAL_PRODUCT_CONTRACT_BODY,
     revision: 1,
     version: 1,
+    isActive: true,
     updatedAt: now,
   };
   const travelTemplate = {
@@ -237,6 +244,7 @@ export function createInitialPlatform(data: DemoDataset): PlatformState {
     body: OFFICIAL_TRAVEL_CONTRACT_BODY,
     revision: 1,
     version: 1,
+    isActive: true,
     updatedAt: now,
   };
   const contracts: PlatformState["contracts"] = [];
@@ -254,6 +262,8 @@ export function createInitialPlatform(data: DemoDataset): PlatformState {
       signerTitle: null,
       signedAt: null,
       version: 1,
+      contentRevision: 1,
+      downloadedContentRevision: 1,
       createdAt: now,
       body: renderContractBody(template.body, {
         organizationName: org.organizationName,
@@ -466,7 +476,20 @@ export async function uploadCertificateSignature(
   return presentCertificateTemplate(row);
 }
 
-export async function renderCertificateBrowserPdf(input: { title: string; certificateNo: string; body: string; logoUrl?: string | null; signatureUrl?: string | null }) {
+async function browserPdfFontBytes() {
+  try {
+    return new Uint8Array(await (await fetch("/fonts/NotoSansTC-Subset.otf")).arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+function canvasPngBytes(canvas: HTMLCanvasElement) {
+  const url = canvas.toDataURL("image/png");
+  return Uint8Array.from(atob(url.split(",")[1] ?? ""), (char) => char.charCodeAt(0));
+}
+
+export async function renderCertificateBrowserPdf(input: { title: string; certificateNo: string; body: string; logoUrl?: string | null; signatureUrl?: string | null; annex?: { organizationName: string; items: ProductAnnexItem[] } | null }) {
   if (input.signatureUrl) input = { ...input, body: applyCertificateSignature(input.body, input.signatureUrl) };
   else if (!/data-certificate-signature/i.test(input.body)) input = { ...input, body: applyCertificateSignature(input.body) };
   const embeddedLogo = input.body.match(/<img[^>]+class="[^"]*certificate-logo[^"]*"[^>]+src="([^"]+)"/i)?.[1]
@@ -491,9 +514,13 @@ export async function renderCertificateBrowserPdf(input: { title: string; certif
   context.fillRect(0, 0, CONTRACT_PAGE_WIDTH, CONTRACT_PAGE_HEIGHT);
   context.fillStyle = "#1a1916";
 
+  const pages: Uint8Array[] = [];
+  const textPages: PdfTextRun[][] = [];
+  const certRuns: PdfTextRun[] = [];
   paintCertificate(
     {
       fillText(text, x, y, size) {
+        certRuns.push({ text, x, y, size });
         context.font = `${size}px NotoSansTC`;
         context.fillStyle = "#1a1916";
         context.textAlign = "left";
@@ -535,9 +562,70 @@ export async function renderCertificateBrowserPdf(input: { title: string; certif
     { body: ensureCertificateHtml(input.body) },
   );
 
-  const url = canvas.toDataURL("image/png");
-  const page = Uint8Array.from(atob(url.split(",")[1] ?? ""), (char) => char.charCodeAt(0));
-  return pngPagesToPdf([page]);
+  pages.push(canvasPngBytes(canvas));
+  textPages.push(certRuns);
+
+  if (input.annex) {
+    let annexCanvas = document.createElement("canvas");
+    annexCanvas.width = CONTRACT_PAGE_WIDTH;
+    annexCanvas.height = CONTRACT_PAGE_HEIGHT;
+    let annexContext = annexCanvas.getContext("2d");
+    if (!annexContext) throw new ClientError("無法產生證書附件 PDF");
+    let annexRuns: PdfTextRun[] = [];
+    const clearAnnex = () => {
+      if (!annexContext) return;
+      annexContext.fillStyle = "#ffffff";
+      annexContext.fillRect(0, 0, CONTRACT_PAGE_WIDTH, CONTRACT_PAGE_HEIGHT);
+      annexContext.fillStyle = "#1a1916";
+      annexContext.strokeStyle = "#1a1916";
+    };
+    clearAnnex();
+    paintProductAnnex(
+      {
+        fillText(text, x, y, size) {
+          if (!annexContext) return;
+          annexRuns.push({ text, x, y, size });
+          annexContext.font = `${size}px NotoSansTC`;
+          annexContext.fillStyle = "#1a1916";
+          annexContext.textAlign = "left";
+          annexContext.textBaseline = "alphabetic";
+          annexContext.fillText(text, x, y);
+        },
+        measureText(text, size) {
+          if (!annexContext) return text.length * size * 0.6;
+          annexContext.font = `${size}px NotoSansTC`;
+          return annexContext.measureText(text).width;
+        },
+        strokeRect(x, y, width, height, lineWidth = 2) {
+          if (!annexContext) return;
+          annexContext.strokeStyle = "#111111";
+          annexContext.lineWidth = lineWidth;
+          annexContext.strokeRect(x, y, width, height);
+        },
+        fillRect(x, y, width, height, color) {
+          if (!annexContext) return;
+          annexContext.fillStyle = color;
+          annexContext.fillRect(x, y, width, height);
+          annexContext.fillStyle = "#1a1916";
+        },
+        newPage() {
+          pages.push(canvasPngBytes(annexCanvas));
+          textPages.push(annexRuns);
+          annexCanvas = document.createElement("canvas");
+          annexCanvas.width = CONTRACT_PAGE_WIDTH;
+          annexCanvas.height = CONTRACT_PAGE_HEIGHT;
+          annexContext = annexCanvas.getContext("2d");
+          annexRuns = [];
+          clearAnnex();
+        },
+      },
+      { certificateNo: input.certificateNo, organizationName: input.annex.organizationName, items: input.annex.items },
+    );
+    pages.push(canvasPngBytes(annexCanvas));
+    textPages.push(annexRuns);
+  }
+
+  return pngPagesToPdf(pages, { textPages, fontBytes: await browserPdfFontBytes() });
 }
 
 export function assertMockServiceUnlocked(platform: PlatformState, actor: Actor, message = "請先完成方案付款與核帳後，才能使用此功能") {
@@ -1053,7 +1141,7 @@ type TemplateRow = NonNullable<PlatformState["templates"]>[number];
 
 export function templateRows(platform: PlatformState): TemplateRow[] {
   if (!platform.templates?.length) {
-    platform.templates = [{ ...platform.template, revision: platform.template.revision ?? 1 }];
+    platform.templates = [{ ...platform.template, revision: platform.template.revision ?? 1, isActive: platform.template.isActive ?? true }];
   }
   return platform.templates;
 }
@@ -1069,24 +1157,48 @@ function rememberTemplate(platform: PlatformState, row: TemplateRow) {
 
 export function listTemplates(platform: PlatformState, actor: Actor) {
   assertFeature(platform, actor, "contracts.issue");
-  return [...templateRows(platform)].sort((a, b) => a.title.localeCompare(b.title, "zh-Hant") || b.revision - a.revision);
+  return [...templateRows(platform)]
+    .map((item) => ({ ...item, isActive: item.isActive !== false }))
+    .sort((a, b) => a.title.localeCompare(b.title, "zh-Hant") || b.revision - a.revision);
 }
 
-export function createTemplate(platform: PlatformState, actor: Actor, input: { title: string; body: string }) {
-  assertFeature(platform, actor, "contracts.issue");
-  const row: TemplateRow = { id: crypto.randomUUID(), code: `TPL_${crypto.randomUUID().slice(0, 8).toUpperCase()}`, revision: 1, title: input.title, body: ensureContractHtml(input.body), version: 1, updatedAt: new Date().toISOString() };
+function createOfficialTemplateRevision(platform: PlatformState, code: string, input: { title: string; body: string }) {
+  if (!isOfficialContractTemplateCode(code)) {
+    throw new ClientError("只能為場域、產品或旅行社合約新增版本", { status: 400, code: "VALIDATION_ERROR" });
+  }
+  const revision = Math.max(0, ...templateRows(platform).filter((item) => item.code === code).map((item) => item.revision)) + 1;
+  for (const item of templateRows(platform)) {
+    if (item.code === code) item.isActive = false;
+  }
+  const row: TemplateRow = { id: crypto.randomUUID(), code, revision, title: input.title, body: ensureContractHtml(input.body), version: 1, isActive: true, updatedAt: new Date().toISOString() };
   templateRows(platform).unshift(row);
   return row;
+}
+
+export function createTemplate(platform: PlatformState, actor: Actor, input: { title: string; body: string; code?: string }) {
+  assertFeature(platform, actor, "contracts.issue");
+  if (!input.code) throw new ClientError("請指定場域、產品或旅行社合約類型", { status: 400, code: "VALIDATION_ERROR" });
+  return createOfficialTemplateRevision(platform, input.code, input);
 }
 
 export function createTemplateVersion(platform: PlatformState, actor: Actor, id: string, input: { title: string; body: string }) {
   assertFeature(platform, actor, "contracts.issue");
   const current = templateRows(platform).find((item) => item.id === id);
   if (!current) throw new ClientError("找不到合約範本", { status: 404 });
-  const revision = Math.max(...templateRows(platform).filter((item) => item.code === current.code).map((item) => item.revision)) + 1;
-  const row: TemplateRow = { id: crypto.randomUUID(), code: current.code, revision, title: input.title, body: ensureContractHtml(input.body), version: 1, updatedAt: new Date().toISOString() };
-  templateRows(platform).unshift(row);
-  return row;
+  return createOfficialTemplateRevision(platform, current.code, input);
+}
+
+export function activateTemplate(platform: PlatformState, actor: Actor, id: string) {
+  assertFeature(platform, actor, "contracts.issue");
+  const current = templateRows(platform).find((item) => item.id === id);
+  if (!current) throw new ClientError("找不到合約範本", { status: 404 });
+  if (!isOfficialContractTemplateCode(current.code)) {
+    throw new ClientError("舊的非正式範本不能設為啟用", { status: 400, code: "VALIDATION_ERROR" });
+  }
+  for (const item of templateRows(platform)) {
+    if (item.code === current.code) item.isActive = item.id === id;
+  }
+  return current;
 }
 
 export function saveTemplate(platform: PlatformState, actor: Actor, id: string, input: { title: string; body: string; expectedVersion: number }) {
@@ -1191,16 +1303,25 @@ export function issueContract(
   if (paidPayment.status !== "PAID") {
     throw new ClientError("請先完成會計核帳，再確認合約內容", { status: 409, code: "INVALID_TRANSITION" });
   }
-  const categoryCode = paidPayment.applicantSnapshot?.categoryCode
-    ?? platform.plans.find((item) => item.id === paidPayment.planId)?.categoryCode
-    ?? null;
+  if (!isOfficialContractTemplateCode(template.code)) {
+    throw new ClientError("只能使用場域、產品或旅行社合約範本", { status: 400, code: "VALIDATION_ERROR" });
+  }
+  const applicationId = input.applicationId ?? null;
+  const application = applicationId
+    ? data.applications.find((item) => item.id === applicationId && item.organizationId === organization.id)
+    : null;
+  if (applicationId && !application) throw new ClientError("找不到此業者的申請", { status: 400, code: "VALIDATION_ERROR" });
+  const categoryCode = resolveContractCategoryCode({
+    snapshotCategoryCode: paidPayment.applicantSnapshot?.categoryCode,
+    applicationCategoryCode: application
+      ? data.categories.find((item) => item.id === application.categoryId)?.code ?? null
+      : null,
+    planCategoryCode: platform.plans.find((item) => item.id === paidPayment.planId)?.categoryCode,
+  });
   if (template.code !== contractTemplateCodeForCategory(categoryCode)) {
     throw new ClientError("此申請類別應使用對應的合約範本", { status: 400, code: "VALIDATION_ERROR" });
   }
-  const applicationId = input.applicationId ?? null;
   if (applicationId) {
-    const application = data.applications.find((item) => item.id === applicationId && item.organizationId === organization.id);
-    if (!application) throw new ClientError("找不到此業者的申請", { status: 400, code: "VALIDATION_ERROR" });
     const linked = platform.contracts.some((item) => item.applicationId === applicationId && item.status !== ContractStatus.VOID);
     if (linked) throw new ClientError("這筆申請已有合約，請選其他尚未完成的申請", { status: 400, code: "VALIDATION_ERROR" });
   }
@@ -1236,6 +1357,8 @@ export function issueContract(
     signerTitle: null,
     signedAt: null,
     version: 1,
+    contentRevision: 1,
+    downloadedContentRevision: 0,
     createdAt: new Date().toISOString(),
     body,
     fill,
@@ -1264,9 +1387,16 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
   if (!template || !organization) throw new ClientError("找不到合約範本", { status: 404 });
   if (row.paymentId) {
     const payment = platform.payments.find((item) => item.id === row.paymentId);
-    const categoryCode = payment?.applicantSnapshot?.categoryCode
-      ?? platform.plans.find((item) => item.id === payment?.planId)?.categoryCode
-      ?? null;
+    if (!isOfficialContractTemplateCode(template.code)) {
+      throw new ClientError("只能使用場域、產品或旅行社合約範本", { status: 400, code: "VALIDATION_ERROR" });
+    }
+    const categoryCode = resolveContractCategoryCode({
+      snapshotCategoryCode: payment?.applicantSnapshot?.categoryCode,
+      applicationCategoryCode: row.applicationId
+        ? data.categories.find((item) => item.id === data.applications.find((app) => app.id === row.applicationId)?.categoryId)?.code ?? null
+        : null,
+      planCategoryCode: platform.plans.find((item) => item.id === payment?.planId)?.categoryCode,
+    });
     if (payment && template.code !== contractTemplateCodeForCategory(categoryCode)) {
       throw new ClientError("此申請類別應使用對應的合約範本", { status: 400, code: "VALIDATION_ERROR" });
     }
@@ -1291,6 +1421,7 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
       contractNo: row.contractNo,
       ...fill,
     });
+  row.contentRevision = (row.contentRevision ?? 1) + 1;
   row.version += 1;
   return { ...strip(row), body: row.body, templateId: row.templateId, fill };
 }
@@ -1364,12 +1495,19 @@ export async function uploadSignedContractPdf(
   actor: Actor,
   data: DemoDataset,
   id: string,
-  input: { expectedVersion: number; pdf: Blob },
+  input: { expectedVersion: number; expectedContentRevision: number; pdf: Blob },
 ) {
   // 權限由 contractOf 檢查：業者 contracts.sign、內部 contracts.issue。
   const row = contractOf(platform, actor, id);
   if (row.status !== ContractStatus.ISSUED || row.version !== input.expectedVersion) {
     throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  }
+  const contentRevision = row.contentRevision ?? 1;
+  if (contentRevision !== input.expectedContentRevision) {
+    throw new ClientError(`合約內容已更新為第 ${contentRevision} 版，請重新下載後再上傳`, { status: 409, code: "VERSION_CONFLICT" });
+  }
+  if ((row.downloadedContentRevision ?? 0) !== contentRevision) {
+    throw new ClientError(`請先下載目前第 ${contentRevision} 版合約，蓋章後再上傳`, { status: 409, code: "VERSION_CONFLICT" });
   }
   const bytes = new Uint8Array(await input.pdf.arrayBuffer());
   if (detectFileSignature(bytes) !== "application/pdf") throw new ClientError("請上傳 PDF 檔", { code: "UNSUPPORTED_FILE_TYPE" });
@@ -1379,7 +1517,33 @@ export async function uploadSignedContractPdf(
   row.signerName = actor.displayName;
   row.signerTitle = "蓋章上傳";
   row.signedAt = new Date().toISOString();
+  row.status = ContractStatus.PENDING_SEAL;
+  row.version += 1;
+  return detail(row);
+}
+
+export function confirmContractSeal(platform: PlatformState, actor: Actor, id: string, expectedVersion: number) {
+  assertFeature(platform, actor, "contracts.issue");
+  const row = contractOf(platform, actor, id);
+  if (row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約目前不是未核簽約", { status: 409, code: "INVALID_TRANSITION" });
+  if (!row.pdfFileId) throw new ClientError("這份合約還沒有業者上傳的 PDF", { status: 409, code: "INVALID_TRANSITION" });
+  if (row.version !== expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
   row.status = ContractStatus.SIGNED;
+  row.version += 1;
+  return detail(row);
+}
+
+export function returnContractSeal(platform: PlatformState, actor: Actor, id: string, expectedVersion: number) {
+  assertFeature(platform, actor, "contracts.issue");
+  const row = contractOf(platform, actor, id);
+  if (row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約目前不是未核簽約", { status: 409, code: "INVALID_TRANSITION" });
+  if (row.version !== expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  row.status = ContractStatus.ISSUED;
+  row.pdfFileId = null;
+  row.signedAt = null;
+  row.signerName = null;
+  row.signerTitle = null;
+  row.downloadedContentRevision = 0;
   row.version += 1;
   return detail(row);
 }
@@ -1387,7 +1551,7 @@ export async function uploadSignedContractPdf(
 export async function contractDocument(platform: PlatformState, actor: Actor, data: DemoDataset, id: string) {
   const row = contractOf(platform, actor, id);
   if (row.pdfFileId) return contractFile(platform, actor, data, id, "pdf");
-  if (row.status !== ContractStatus.ISSUED) throw new ClientError("這份合約還沒有 PDF", { status: 404 });
+  if (row.status !== ContractStatus.ISSUED && row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約還沒有 PDF", { status: 404 });
   const body = ensureContractHtml(row.body);
   if (body !== row.body) row.body = body;
   const pdf = await renderIssuedBrowserPdf(
@@ -1398,6 +1562,9 @@ export async function contractDocument(platform: PlatformState, actor: Actor, da
       layout: normalizeSealLayout(platform.seals),
     },
   );
+  if (actor.role === UserRole.APPLICANT && row.status === ContractStatus.ISSUED) {
+    row.downloadedContentRevision = row.contentRevision ?? 1;
+  }
   const copy = new Uint8Array(pdf.byteLength);
   copy.set(pdf);
   return { blob: new Blob([copy], { type: "application/pdf" }), name: `${row.contractNo}.pdf` };
@@ -1496,6 +1663,8 @@ function strip(row: PlatformState["contracts"][number], data?: DemoDataset): Con
     hasFace: Boolean(row.faceFileId),
     hasPdf: Boolean(row.pdfFileId),
     version: row.version,
+    contentRevision: row.contentRevision ?? 1,
+    downloadedContentRevision: row.downloadedContentRevision ?? 0,
     createdAt: row.createdAt,
   };
 }
@@ -1611,6 +1780,8 @@ async function renderIssuedBrowserPdf(
   document.fonts.add(font);
   const [companySeal, personSeal] = await Promise.all([loadBrowserImage(sealUrls.company), loadBrowserImage(sealUrls.person)]);
   const pages: Uint8Array[] = [];
+  const textPages: PdfTextRun[][] = [];
+  let runs: PdfTextRun[] = [];
   let canvas = document.createElement("canvas");
   canvas.width = CONTRACT_PAGE_WIDTH;
   canvas.height = CONTRACT_PAGE_HEIGHT;
@@ -1628,6 +1799,7 @@ async function renderIssuedBrowserPdf(
     {
       fillText(text, x, y, size) {
         if (!context) return;
+        runs.push({ text, x, y, size });
         context.font = `${size}px NotoSansTC`;
         context.fillStyle = "#1a1916";
         context.textAlign = "left";
@@ -1680,20 +1852,21 @@ async function renderIssuedBrowserPdf(
         context.restore();
       },
       newPage() {
-        const url = canvas.toDataURL("image/png");
-        pages.push(Uint8Array.from(atob(url.split(",")[1] ?? ""), (char) => char.charCodeAt(0)));
+        pages.push(canvasPngBytes(canvas));
+        textPages.push(runs);
         canvas = document.createElement("canvas");
         canvas.width = CONTRACT_PAGE_WIDTH;
         canvas.height = CONTRACT_PAGE_HEIGHT;
         context = canvas.getContext("2d");
+        runs = [];
         clear();
       },
     },
     { ...input, mode: "unsigned", sealLayout: sealUrls.layout },
   );
-  const url = canvas.toDataURL("image/png");
-  pages.push(Uint8Array.from(atob(url.split(",")[1] ?? ""), (char) => char.charCodeAt(0)));
-  return pngPagesToPdf(pages);
+  pages.push(canvasPngBytes(canvas));
+  textPages.push(runs);
+  return pngPagesToPdf(pages, { textPages, fontBytes: await browserPdfFontBytes() });
 }
 
 function presentPayment(row: PlatformState["payments"][number], platform?: PlatformState): PaymentItem {

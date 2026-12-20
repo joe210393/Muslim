@@ -321,13 +321,17 @@ async function main() {
       row.paymentStatus = "PAID";
       row.contractStatus = issued.status;
       if (scenario !== "未核合約") {
+        await contracts.readContractPdf(applicant, storage, repoRoot(), issued.id);
+        const freshIssued = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
         await contracts.uploadSignedContractPdf(
           applicant,
           storage,
           issued.id,
-          { expectedVersion: issued.version },
+          { expectedVersion: freshIssued.version, expectedContentRevision: freshIssued.contentRevision },
           { buffer: pdfBytes(issued.contractNo), mimetype: "application/pdf", originalname: `${issued.contractNo}.pdf` },
         );
+        const pendingSeal = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
+        await contracts.confirmContractSeal(adminActor, pendingSeal.id, pendingSeal.version);
         row.contractStatus = "SIGNED";
         if (scenario === "續約提醒") {
           await prisma.contractRecord.update({

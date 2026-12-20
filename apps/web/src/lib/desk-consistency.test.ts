@@ -101,6 +101,8 @@ function contract(partial: Partial<ContractItem> & Pick<ContractItem, "id" | "st
     hasFace: true,
     hasPdf: true,
     version: 1,
+    contentRevision: 1,
+    downloadedContentRevision: 1,
     createdAt: "2026-12-10T02:58:00.000Z",
     ...partial,
   };
@@ -317,6 +319,29 @@ describe("desk 狀態矩陣：列數＝側欄計數", () => {
     });
     expect(businessStage("portal", approved, pay, con, REMINDER_DAYS, CTX)).toBe("未簽約");
     expect(businessStage("admin", approved, pay, con, REMINDER_DAYS, CTX)).toBe("未核合約");
+  });
+
+  it("APPROVED ＋ PENDING_SEAL：階段為未核簽約", () => {
+    const approved = app({
+      id: "app-seal",
+      applicationNo: "MF-2026-00301",
+      status: "APPROVED",
+      categoryCode: "CAT_02",
+      certificateNo: null,
+    });
+    const pay = payment({ id: "pay-seal", status: "PAID" });
+    const con = contract({
+      id: "con-seal",
+      status: "PENDING_SEAL",
+      paymentId: pay.id,
+      applicationId: approved.id,
+      signedAt: "2026-12-20T00:00:00.000Z",
+      hasSignature: false,
+      hasFace: false,
+      hasPdf: true,
+    });
+    expect(businessStage("portal", approved, pay, con, REMINDER_DAYS, CTX)).toBe("未核簽約");
+    expect(businessStage("admin", approved, pay, con, REMINDER_DAYS, CTX)).toBe("未核簽約");
   });
 
   it("TRAINING 付款不進驗證歷程／未申請計數", () => {

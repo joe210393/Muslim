@@ -364,6 +364,7 @@ function CaseOverviewCard({
   const unpaid = Boolean(payment && (paymentAwaitsReceipt(payment.status) || payment.status === "PAID_PENDING"));
   const quoted = payment?.status === "QUOTED";
   const signed = contract?.status === "SIGNED" || contract?.status === "RENEWED";
+  const pendingSeal = contract?.status === "PENDING_SEAL";
   const hasContract = Boolean(contract);
   // PREPARED 不在業者合約列表；認付款列 contractPrepared。
   const contractPrepared = Boolean(payment?.contractPrepared || contract?.status === "PREPARED");
@@ -755,14 +756,16 @@ function CaseOverviewCard({
               <span className="co-value">
                 {signed
                   ? dashDate(contract!.signedAt)
-                  : auditPassed
-                    ? (hasContract ? "待簽約" : "等候發約")
-                    : "申請通過後辦理"}
+                  : pendingSeal
+                    ? "待承辦確認用印"
+                    : auditPassed
+                      ? (hasContract ? "待簽約" : "等候發約")
+                      : "申請通過後辦理"}
               </span>
             </div>
             <div className="co-btns">
               <MiniBtn to={contractHref} disabled={!auditPassed || signed || !hasContract}>
-                {hasContract && !signed ? "立即簽約" : "編輯"}
+                {pendingSeal ? "查看合約" : hasContract && !signed ? "立即簽約" : "編輯"}
               </MiniBtn>
               <MiniBtn
                 disabled={!signed || !contract || busyKey === `contract-preview-${contract?.id}`}

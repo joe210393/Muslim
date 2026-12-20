@@ -275,6 +275,7 @@ export type DemoDataset = {
     validUntilDate: string;
     templateKey?: string | null;
     bodyHtml?: string | null;
+    productAnnex?: { items: Array<{ index: number; nameZh: string; nameEn: string }> } | null;
     registeredById: string;
     registeredAt: string;
     updatedAt: string;

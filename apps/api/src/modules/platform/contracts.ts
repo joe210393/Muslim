@@ -15,7 +15,10 @@ import {
   resolveContractExpiresOn,
   contractFillSnapshotSchema,
   contractTemplateCodeForCategory,
+  isOfficialContractTemplateCode,
+  matchContractForExactLink,
   paymentApplicantSnapshotSchema,
+  resolveContractCategoryCode,
   refillContractBodyFields,
   renderContractBody,
   sha256Hex,
@@ -53,6 +56,8 @@ function summary(row: {
   faceFileId?: string | null;
   pdfFileId?: string | null;
   version: number;
+  contentRevision?: number;
+  downloadedContentRevision?: number;
   createdAt: Date;
   organization: { organizationName: string };
 }, certificateValidUntil: string | null = null) {
@@ -75,6 +80,8 @@ function summary(row: {
     hasFace: Boolean(row.faceFileId),
     hasPdf: Boolean(row.pdfFileId),
     version: row.version,
+    contentRevision: row.contentRevision ?? 1,
+    downloadedContentRevision: row.downloadedContentRevision ?? 0,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -82,13 +89,15 @@ function summary(row: {
 async function assertTemplateMatchesPayment(
   templateCode: string,
   payment: { applicantSnapshot: unknown; planId: string },
+  applicationCategoryCode?: string | null,
 ) {
   const snap = paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot);
-  let categoryCode: string | null = snap.success ? snap.data.categoryCode : null;
-  if (!categoryCode) {
-    const plan = await prisma.servicePlan.findUnique({ where: { id: payment.planId }, select: { categoryCode: true } });
-    categoryCode = plan?.categoryCode ?? null;
-  }
+  const plan = await prisma.servicePlan.findUnique({ where: { id: payment.planId }, select: { categoryCode: true } });
+  const categoryCode = resolveContractCategoryCode({
+    snapshotCategoryCode: snap.success ? snap.data.categoryCode : null,
+    applicationCategoryCode,
+    planCategoryCode: plan?.categoryCode ?? null,
+  });
   if (templateCode !== contractTemplateCodeForCategory(categoryCode)) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此申請類別應使用對應的合約範本");
   }
@@ -104,8 +113,8 @@ async function certificateUntilByApplicationIds(applicationIds: Array<string | n
   return new Map(rows.map((row) => [row.applicationId, row.validUntilDate]));
 }
 
-function presentTemplate(template: { id: string; code: string; revision: number; title: string; body: string; version: number; updatedAt: Date }) {
-  return { id: template.id, code: template.code, revision: template.revision, title: template.title, body: template.body, version: template.version, updatedAt: template.updatedAt.toISOString() };
+function presentTemplate(template: { id: string; code: string; revision: number; title: string; body: string; version: number; isActive: boolean; updatedAt: Date }) {
+  return { id: template.id, code: template.code, revision: template.revision, title: template.title, body: template.body, version: template.version, isActive: template.isActive, updatedAt: template.updatedAt.toISOString() };
 }
 
 export async function listTemplates(actor: SessionActor) {
@@ -115,23 +124,58 @@ export async function listTemplates(actor: SessionActor) {
   return rows.map(presentTemplate);
 }
 
-export async function createTemplate(actor: SessionActor, input: ContractTemplateCreate) {
-  await assertFeature(actor, "contracts.issue");
-  const created = await prisma.contractTemplate.create({
-    data: { code: `TPL_${randomUUID().slice(0, 8).toUpperCase()}`, revision: 1, title: input.title, body: ensureContractHtml(input.body), updatedById: actor.id },
+async function createOfficialTemplateRevision(
+  actor: SessionActor,
+  code: string,
+  input: ContractTemplateCreate,
+) {
+  if (!isOfficialContractTemplateCode(code)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "只能為場域、產品或旅行社合約新增版本");
+  }
+  const latest = await prisma.contractTemplate.aggregate({ where: { code }, _max: { revision: true } });
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.contractTemplate.updateMany({ where: { code }, data: { isActive: false } });
+    return tx.contractTemplate.create({
+      data: {
+        code,
+        revision: (latest._max.revision ?? 0) + 1,
+        title: input.title,
+        body: ensureContractHtml(input.body),
+        isActive: true,
+        updatedById: actor.id,
+      },
+    });
   });
   return presentTemplate(created);
+}
+
+export async function createTemplate(actor: SessionActor, input: ContractTemplateCreate) {
+  await assertFeature(actor, "contracts.issue");
+  if (!input.code) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請指定場域、產品或旅行社合約類型");
+  return createOfficialTemplateRevision(actor, input.code, input);
 }
 
 export async function createTemplateVersion(actor: SessionActor, id: string, input: ContractTemplateCreate) {
   await assertFeature(actor, "contracts.issue");
   const current = await prisma.contractTemplate.findUnique({ where: { id } });
   if (!current) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約範本");
-  const latest = await prisma.contractTemplate.aggregate({ where: { code: current.code }, _max: { revision: true } });
-  const created = await prisma.contractTemplate.create({
-    data: { code: current.code, revision: (latest._max.revision ?? current.revision) + 1, title: input.title, body: ensureContractHtml(input.body), updatedById: actor.id },
+  return createOfficialTemplateRevision(actor, current.code, input);
+}
+
+export async function activateTemplate(actor: SessionActor, id: string) {
+  await assertFeature(actor, "contracts.issue");
+  const current = await prisma.contractTemplate.findUnique({ where: { id } });
+  if (!current) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約範本");
+  if (!isOfficialContractTemplateCode(current.code)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "舊的非正式範本不能設為啟用");
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.contractTemplate.updateMany({ where: { code: current.code }, data: { isActive: false } });
+    await tx.contractTemplate.update({ where: { id }, data: { isActive: true, updatedById: actor.id } });
   });
-  return presentTemplate(created);
+  const updated = await prisma.contractTemplate.findUnique({ where: { id } });
+  if (!updated) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約範本");
+  return presentTemplate(updated);
 }
 
 export async function saveTemplate(actor: SessionActor, id: string, input: ContractTemplateWrite) {
@@ -361,18 +405,23 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
     prisma.contractTemplate.findUnique({ where: { id: input.templateId } }),
   ]);
   if (!organization || !template) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者或合約範本");
-  await assertTemplateMatchesPayment(template.code, payment);
+  if (!isOfficialContractTemplateCode(template.code)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "只能使用場域、產品或旅行社合約範本");
+  }
   let applicationId: string | null = input.applicationId ?? null;
+  let applicationCategoryCode: string | null = null;
   if (applicationId) {
-    const application = await prisma.application.findUnique({ where: { id: applicationId } });
+    const application = await prisma.application.findUnique({ where: { id: applicationId }, include: { category: { select: { code: true } } } });
     if (!application || application.organizationId !== organization.id) {
       throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "找不到此業者的申請");
     }
+    applicationCategoryCode = application.category.code;
     const linked = await prisma.contractRecord.findFirst({
       where: { applicationId, status: { not: ContractStatus.VOID } },
     });
     if (linked) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這筆申請已有合約，請選其他尚未完成的申請");
   }
+  await assertTemplateMatchesPayment(template.code, payment, applicationCategoryCode);
   const existingForPayment = await prisma.contractRecord.findFirst({
     where: { paymentId, status: { not: ContractStatus.VOID } },
     select: { id: true },
@@ -451,20 +500,30 @@ export async function applyContractStartAfterSecondReview(
   });
   const startsOn = renewal?.consecutiveValidity.issuedOnDate ?? dayAfterDateOnly(taipeiDateLabel());
   if (!startsOn) return null;
-  const contract = await tx.contractRecord.findFirst({
+  const candidates = await tx.contractRecord.findMany({
     where: {
       organizationId: opts.organizationId,
       status: { in: [ContractStatus.PREPARED, ContractStatus.ISSUED] },
-      OR: [
-        { applicationId: opts.applicationId },
-        ...(opts.paymentId ? [{ paymentId: opts.paymentId }] : []),
-        { applicationId: null, paymentId: { not: null } },
-      ],
     },
-    orderBy: { createdAt: "desc" },
     include: { organization: true },
   });
-  if (!contract) return null;
+  const contract = matchContractForExactLink(candidates, {
+    applicationId: opts.applicationId,
+    paymentId: opts.paymentId,
+  });
+  if (!contract) {
+    await tx.auditLog.create({
+      data: {
+        actorId: opts.actorId,
+        action: "CONTRACT_START_SKIPPED",
+        entityType: "Application",
+        entityId: opts.applicationId,
+        requestId: crypto.randomUUID(),
+        safeChanges: { reason: "no_exact_contract", paymentId: opts.paymentId ?? undefined },
+      },
+    });
+    return null;
+  }
   const previous = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
   if (!previous.success) return null;
   if (previous.data.issuedOn && /^\d{4}-\d{2}-\d{2}$/.test(previous.data.issuedOn)) {
@@ -576,9 +635,15 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
   }
   const template = await prisma.contractTemplate.findUnique({ where: { id: input.templateId } });
   if (!template) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約範本");
+  if (!isOfficialContractTemplateCode(template.code)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "只能使用場域、產品或旅行社合約範本");
+  }
   if (contract.paymentId) {
     const payment = await prisma.paymentRecord.findUnique({ where: { id: contract.paymentId } });
-    if (payment) await assertTemplateMatchesPayment(template.code, payment);
+    const applicationCategoryCode = contract.applicationId
+      ? (await prisma.application.findUnique({ where: { id: contract.applicationId }, include: { category: { select: { code: true } } } }))?.category.code ?? null
+      : null;
+    if (payment) await assertTemplateMatchesPayment(template.code, payment, applicationCategoryCode);
   }
   const previous = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
   const fill = fillOf({
@@ -604,6 +669,7 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
         title: template.title,
         bodySnapshot,
         fillSnapshot: fill as Prisma.InputJsonValue,
+        contentRevision: { increment: 1 },
         version: { increment: 1 },
       },
     });
@@ -716,7 +782,7 @@ export async function readContractPdf(actor: SessionActor, storage: StorageAdapt
     const bytes = await storage.read(file.storageKey);
     return { bytes, name: file.originalName, mimeType: file.mimeType };
   }
-  if (contract.status !== ContractStatus.ISSUED && contract.status !== ContractStatus.VOID) {
+  if (contract.status !== ContractStatus.ISSUED && contract.status !== ContractStatus.PENDING_SEAL && contract.status !== ContractStatus.VOID) {
     throw new ApiError(404, ErrorCodes.NOT_FOUND, "這份合約還沒有 PDF");
   }
   const body = ensureContractHtml(contract.bodySnapshot);
@@ -734,15 +800,21 @@ export async function readContractPdf(actor: SessionActor, storage: StorageAdapt
     },
     seals,
   );
+  if (actor.role === UserRole.APPLICANT && contract.status === ContractStatus.ISSUED) {
+    await prisma.contractRecord.updateMany({
+      where: { id: contract.id, status: ContractStatus.ISSUED },
+      data: { downloadedContentRevision: contract.contentRevision },
+    });
+  }
   return { bytes, name: `${contract.contractNo}.pdf`, mimeType: "application/pdf" };
 }
 
-/** 業者蓋章後上傳 PDF，改為已繳回。 */
+/** 業者蓋章後上傳 PDF，改為未核簽約，等承辦確認用印。 */
 export async function uploadSignedContractPdf(
   actor: SessionActor,
   storage: StorageAdapter,
   id: string,
-  input: { expectedVersion: number },
+  input: { expectedVersion: number; expectedContentRevision: number },
   pdf: { buffer: Buffer; mimetype: string; originalname?: string },
 ) {
   // 權限由 loadReadable 檢查：業者需 contracts.sign，內部需 contracts.issue。
@@ -750,6 +822,12 @@ export async function uploadSignedContractPdf(
   const contract = await loadReadable(actor, id);
   if (contract.status !== ContractStatus.ISSUED) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "這份合約目前不能上傳");
   if (contract.version !== input.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "合約已被更新，請重新載入");
+  if (contract.contentRevision !== input.expectedContentRevision) {
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, `合約內容已更新為第 ${contract.contentRevision} 版，請重新下載後再上傳`);
+  }
+  if (contract.downloadedContentRevision !== contract.contentRevision) {
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, `請先下載目前第 ${contract.contentRevision} 版合約，蓋章後再上傳`);
+  }
   const bytes = new Uint8Array(pdf.buffer);
   const mime = detectFileSignature(bytes);
   if (mime !== "application/pdf" || pdf.mimetype !== "application/pdf") {
@@ -759,9 +837,9 @@ export async function uploadSignedContractPdf(
   const pdfFile = await storeFile(actor.id, storage, `contracts/${id}`, `${contract.contractNo}-signed.pdf`, "application/pdf", bytes);
   try {
     const result = await prisma.contractRecord.updateMany({
-      where: { id, status: ContractStatus.ISSUED, version: input.expectedVersion },
+      where: { id, status: ContractStatus.ISSUED, version: input.expectedVersion, contentRevision: input.expectedContentRevision },
       data: {
-        status: ContractStatus.SIGNED,
+        status: ContractStatus.PENDING_SEAL,
         pdfFileId: pdfFile.id,
         signedById: actor.id,
         signedAt: new Date(),
@@ -782,13 +860,77 @@ export async function uploadSignedContractPdf(
       entityType: "ContractRecord",
       entityId: id,
       requestId: crypto.randomUUID(),
-      safeChanges: { contractNo: contract.contractNo, status: ContractStatus.SIGNED, method: "upload_pdf" },
+      safeChanges: { contractNo: contract.contractNo, status: ContractStatus.PENDING_SEAL, method: "upload_pdf" },
     },
   });
   if (contract.organizationId) {
     const { persistContractApplicationLinks } = await import("../applications/service");
     await persistContractApplicationLinks(contract.organizationId).catch(() => undefined);
   }
+  return getContract(actor, id);
+}
+
+/** 承辦確認用印後才改為已簽約。既有已簽約紀錄不回寫。 */
+export async function confirmContractSeal(actor: SessionActor, id: string, expectedVersion: number) {
+  await assertFeature(actor, "contracts.issue");
+  assertContractId(id);
+  const contract = await prisma.contractRecord.findUnique({ where: { id } });
+  if (!contract) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
+  if (contract.status !== ContractStatus.PENDING_SEAL) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這份合約目前不是未核簽約");
+  if (!contract.pdfFileId) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這份合約還沒有業者上傳的 PDF");
+  const result = await prisma.contractRecord.updateMany({
+    where: { id, status: ContractStatus.PENDING_SEAL, version: expectedVersion },
+    data: { status: ContractStatus.SIGNED, version: { increment: 1 } },
+  });
+  if (result.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "合約已被更新，請重新載入");
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "CONTRACT_SEAL_CONFIRM",
+      entityType: "ContractRecord",
+      entityId: id,
+      requestId: crypto.randomUUID(),
+      safeChanges: { contractNo: contract.contractNo, status: ContractStatus.SIGNED },
+    },
+  });
+  if (contract.organizationId) {
+    const { persistContractApplicationLinks } = await import("../applications/service");
+    await persistContractApplicationLinks(contract.organizationId).catch(() => undefined);
+  }
+  return getContract(actor, id);
+}
+
+/** 用印不合格時退回待上傳，業者須重新下載後再上傳。 */
+export async function returnContractSeal(actor: SessionActor, id: string, expectedVersion: number) {
+  await assertFeature(actor, "contracts.issue");
+  assertContractId(id);
+  const contract = await prisma.contractRecord.findUnique({ where: { id } });
+  if (!contract) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約");
+  if (contract.status !== ContractStatus.PENDING_SEAL) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這份合約目前不是未核簽約");
+  const result = await prisma.contractRecord.updateMany({
+    where: { id, status: ContractStatus.PENDING_SEAL, version: expectedVersion },
+    data: {
+      status: ContractStatus.ISSUED,
+      pdfFileId: null,
+      signedById: null,
+      signedAt: null,
+      signerName: null,
+      signerTitle: null,
+      downloadedContentRevision: 0,
+      version: { increment: 1 },
+    },
+  });
+  if (result.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "合約已被更新，請重新載入");
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "CONTRACT_SEAL_RETURN",
+      entityType: "ContractRecord",
+      entityId: id,
+      requestId: crypto.randomUUID(),
+      safeChanges: { contractNo: contract.contractNo, status: ContractStatus.ISSUED },
+    },
+  });
   return getContract(actor, id);
 }
 

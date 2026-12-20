@@ -270,8 +270,12 @@ export function AdminApplicationDetail() {
   const client = useQueryClient();
   const navFrom = (useLocation().state as NavFromState | null)?.navFrom;
   const [flash, setFlash] = useState<Notice>(null);
-  const application = useQuery({ queryKey: ["application", applicationId], queryFn: () => services.application(applicationId) });
-  if (!application.data) return application.isLoading ? <p>載入中…</p> : <ErrorText message="找不到案件" />;
+  const application = useQuery({
+    queryKey: ["application", applicationId],
+    queryFn: () => services.application(applicationId),
+    placeholderData: (previous) => previous,
+  });
+  if (!application.data) return application.isLoading || application.isFetching ? <p>載入中…</p> : <ErrorText message="找不到案件" />;
   const item = application.data;
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["application", applicationId] });
@@ -366,7 +370,7 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
   return (
     <div className="space-y-2">
       <h2 className="text-lg font-semibold">核發證書</h2>
-      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發日／到期日可自行選擇；合約到期日與證書到期日一致。</p>
+      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發前須合約已確認簽約。產品證書下載會附上發證當時的產品清單。核發日／到期日可自行選擇；合約到期日與證書到期日一致。</p>
       {consecutive && !application.certificateNo ? (
         <p className="text-sm text-[var(--muted)]">
           續約案效期：前案 {application.priorApplicationNo ?? "前案"} 到期 {consecutive.previousEndsOn} 的隔日起算（{consecutive.issuedOnDate}～{consecutive.validUntilDate}）。核發日須在前案效期之後；未到起算日會顯示「尚未生效」。

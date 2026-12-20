@@ -119,7 +119,7 @@ export type ContractItem = {
   /** 綁定的方案付款；一案一約，不可沿用別案合約狀態。 */
   paymentId: string | null;
   title: string;
-  status: "PREPARED" | "ISSUED" | "SIGNED" | "RENEWED" | "NOT_RENEWED" | "VOID";
+  status: "PREPARED" | "ISSUED" | "PENDING_SEAL" | "SIGNED" | "RENEWED" | "NOT_RENEWED" | "VOID";
   signerName: string | null;
   signerTitle: string | null;
   signedAt: string | null;
@@ -134,9 +134,13 @@ export type ContractItem = {
   hasFace: boolean;
   hasPdf: boolean;
   version: number;
+  /** 合約內容版次；修改後加一。 */
+  contentRevision: number;
+  /** 業者最近下載待蓋章 PDF 時的內容版次。 */
+  downloadedContentRevision: number;
   createdAt: string;
 };
-export type ContractTemplateItem = { id: string; code: string; title: string; body: string; revision: number; version: number; updatedAt: string };
+export type ContractTemplateItem = { id: string; code: string; title: string; body: string; revision: number; version: number; isActive: boolean; updatedAt: string };
 export type AccessSettings = {
   accounts: Array<{
     id: string;
@@ -424,7 +428,7 @@ export type Services = {
   uploadSitePageImage: (file: File) => Promise<{ url: string }>;
   myContracts: () => Promise<ContractItem[]>;
   contract: (id: string) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
-  uploadSignedContract: (id: string, input: { expectedVersion: number; pdf: Blob }) => Promise<ContractItem & { body: string }>;
+  uploadSignedContract: (id: string, input: { expectedVersion: number; expectedContentRevision: number; pdf: Blob }) => Promise<ContractItem & { body: string }>;
   contractDocument: (id: string) => Promise<{ blob: Blob; name: string }>;
   recordRenewal: (id: string, input: { decision: "RENEWED" | "NOT_RENEWED"; expectedVersion: number }) => Promise<ContractItem & { body: string; renewalApplicationNo: string | null; renewalApplicationId: string | null; renewalNote: string | null }>;
   myRenewals: () => Promise<import("@mf/contracts").RenewalCaseItem[]>;
@@ -444,8 +448,9 @@ export type Services = {
   previewSurveyData: (columns: string[]) => Promise<{ columns: Array<{ key: string; label: string }>; rows: Array<Record<string, string>> }>;
   exportSurveyData: (columns: string[]) => Promise<string>;
   contractTemplates: () => Promise<ContractTemplateItem[]>;
-  createContractTemplate: (input: { title: string; body: string }) => Promise<ContractTemplateItem>;
+  createContractTemplate: (input: { title: string; body: string; code: "HALAL_SERVICE_V1" | "HALAL_PRODUCT_CONTRACT_V1" | "HALAL_TRAVEL_CONTRACT_V1" }) => Promise<ContractTemplateItem>;
   createContractTemplateVersion: (id: string, input: { title: string; body: string }) => Promise<ContractTemplateItem>;
+  activateContractTemplate: (id: string) => Promise<ContractTemplateItem>;
   saveContractTemplate: (id: string, input: { title: string; body: string; expectedVersion: number }) => Promise<ContractTemplateItem>;
   adminContracts: () => Promise<ContractItem[]>;
   operationSetting: () => Promise<OperationSetting>;
@@ -584,6 +589,8 @@ export type Services = {
     bodySnapshot?: string;
   }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   recallContract: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
+  confirmContractSeal: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
+  returnContractSeal: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   contractSeals: () => Promise<{
     companySealUrl: string | null;
     personSealUrl: string | null;

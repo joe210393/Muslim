@@ -91,6 +91,7 @@ type Step =
   | "upload_receipt"
   | "awaiting_contract"
   | "sign_contract"
+  | "confirm_seal"
   | "basic_training"
   | "draft"
   | "submit"
@@ -1045,14 +1046,14 @@ async function main() {
         where: {
           organizationId: user.organizationId!,
           paymentId: row.paymentId,
-          status: { in: ["ISSUED", "SIGNED", "RENEWED", "NOT_RENEWED"] },
+          status: { in: ["ISSUED", "PENDING_SEAL", "SIGNED", "RENEWED", "NOT_RENEWED"] },
         },
         orderBy: { createdAt: "desc" },
       })) ??
       (await prisma.contractRecord.findFirst({
         where: {
           organizationId: user.organizationId!,
-          status: { in: ["ISSUED", "SIGNED", "RENEWED", "NOT_RENEWED"] },
+          status: { in: ["ISSUED", "PENDING_SEAL", "SIGNED", "RENEWED", "NOT_RENEWED"] },
         },
         orderBy: { createdAt: "desc" },
       }));
@@ -1077,6 +1078,17 @@ async function main() {
       return "wait";
     }
     row.contractId = issued.id;
+    if (issued.status === "PENDING_SEAL") {
+      row.step = "confirm_seal";
+      const officer = await prisma.user.findFirst({ where: { email: { in: ["admin@example.test", "officer.lin@example.test"] }, isActive: true } });
+      if (!officer) return "wait";
+      const pending = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
+      if (pending.status === "PENDING_SEAL") {
+        await contracts.confirmContractSeal(actorOf(officer), pending.id, pending.version);
+        note(row, `承辦已確認用印 ${pending.contractNo}`);
+      }
+      return "moved";
+    }
     if (issued.status === "ISSUED") {
       row.step = "sign_contract";
       const fresh = await prisma.contractRecord.findUniqueOrThrow({ where: { id: issued.id } });
@@ -1098,13 +1110,19 @@ async function main() {
           applicant,
           storage,
           fresh.id,
-          { expectedVersion: fresh.version },
+          { expectedVersion: fresh.version, expectedContentRevision: fresh.contentRevision },
           { buffer: signedBuffer, mimetype: "application/pdf", originalname: `${fresh.contractNo}-sealed.pdf` },
         );
         note(row, `合約已上傳蓋章 → ${signed.status}`);
+        const officer = await prisma.user.findFirst({ where: { email: { in: ["admin@example.test", "officer.lin@example.test"] }, isActive: true } });
+        const pending = await prisma.contractRecord.findUniqueOrThrow({ where: { id: fresh.id } });
+        if (officer && pending.status === "PENDING_SEAL") {
+          await contracts.confirmContractSeal(actorOf(officer), pending.id, pending.version);
+          note(row, `承辦已確認用印 ${pending.contractNo}`);
+        }
       } catch (error) {
         const again = await prisma.contractRecord.findUnique({ where: { id: fresh.id } });
-        if (again && (again.status === "SIGNED" || again.status === "RENEWED" || again.status === "NOT_RENEWED")) {
+        if (again && (again.status === "SIGNED" || again.status === "RENEWED" || again.status === "NOT_RENEWED" || again.status === "PENDING_SEAL")) {
           note(row, `上傳回報失敗但合約已是 ${again.status}：${errMessage(error)}`);
         } else {
           throw error;

@@ -790,7 +790,7 @@ for (const enrollment of data.enrollments) {
 for (const certification of data.certifications) {
   await prisma.certification.upsert({
     where: { applicationId: certification.applicationId },
-    create: certification,
+    create: { ...certification, productAnnex: certification.productAnnex ?? undefined },
     update: {},
   });
 }

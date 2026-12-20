@@ -302,6 +302,18 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     select: { id: true, organizationId: true, priorApplicationId: true, sourceSystem: true, sourceRecordKey: true },
   });
   if (app) {
+    const signed = await prisma.contractRecord.findFirst({
+      where: {
+        applicationId,
+        status: { in: ["SIGNED", "RENEWED"] },
+      },
+      select: { id: true },
+    });
+    if (!signed) {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "請先完成簽約確認後再核發證書");
+    }
+  }
+  if (app) {
     const { resolveRenewalPriorLink } = await import("../applications/renewal-link");
     const { renewalCertificateStartIssue } = await import("@mf/contracts");
     const link = await resolveRenewalPriorLink(app);
@@ -318,6 +330,7 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
       validUntilDate: input.validUntilDate,
       templateKey: composed.templateKey,
       bodyHtml: composed.bodyHtml,
+      productAnnex: composed.productAnnex ?? undefined,
       registeredById: actor.id,
     },
     update: {
@@ -326,6 +339,7 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
       validUntilDate: input.validUntilDate,
       templateKey: composed.templateKey,
       bodyHtml: composed.bodyHtml,
+      productAnnex: composed.productAnnex ?? undefined,
       registeredById: actor.id,
     },
   });

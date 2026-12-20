@@ -1,5 +1,6 @@
-import { CONTRACT_PAGE_HEIGHT, CONTRACT_PAGE_WIDTH, paintContract, pngPagesToPdf, type ContractPainter } from "@mf/contracts";
+import { CONTRACT_PAGE_HEIGHT, CONTRACT_PAGE_WIDTH, paintContract, pngPagesToPdf, type ContractPainter, type PdfTextRun } from "@mf/contracts";
 import { createCanvas, GlobalFonts, loadImage, type Image } from "@napi-rs/canvas";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 let fontReady = false;
@@ -15,10 +16,11 @@ type SealImages = {
   person?: Image | null;
 };
 
-function makePainter(repoRoot: string, pages: Uint8Array[], seals: SealImages = {}) {
+function makePainter(repoRoot: string, pages: Uint8Array[], textPages: PdfTextRun[][], seals: SealImages = {}) {
   ensureFont(repoRoot);
   let canvas = createCanvas(CONTRACT_PAGE_WIDTH, CONTRACT_PAGE_HEIGHT);
   let context = canvas.getContext("2d");
+  let runs: PdfTextRun[] = [];
   const clear = () => {
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, CONTRACT_PAGE_WIDTH, CONTRACT_PAGE_HEIGHT);
@@ -28,6 +30,7 @@ function makePainter(repoRoot: string, pages: Uint8Array[], seals: SealImages = 
   clear();
   const painter: ContractPainter = {
     fillText(text, x, y, size) {
+      runs.push({ text, x, y, size });
       context.font = `${size}px NotoSansTC`;
       context.fillStyle = "#1a1916";
       context.textAlign = "left";
@@ -77,14 +80,18 @@ function makePainter(repoRoot: string, pages: Uint8Array[], seals: SealImages = 
     },
     newPage() {
       pages.push(canvas.toBuffer("image/png"));
+      textPages.push(runs);
       canvas = createCanvas(CONTRACT_PAGE_WIDTH, CONTRACT_PAGE_HEIGHT);
       context = canvas.getContext("2d");
+      runs = [];
       clear();
     },
   };
-  return { painter, finish: () => {
+  return { painter, finish: async () => {
     pages.push(canvas.toBuffer("image/png"));
-    return pngPagesToPdf(pages);
+    textPages.push(runs);
+    const fontBytes = await readFile(path.join(repoRoot, "apps/web/public/fonts/NotoSansTC-Subset.otf"));
+    return pngPagesToPdf(pages, { textPages, fontBytes });
   } };
 }
 
@@ -113,8 +120,9 @@ export async function renderIssuedContractPdf(
   },
 ) {
   const pages: Uint8Array[] = [];
+  const textPages: PdfTextRun[][] = [];
   const seals = await imagesFromBytes(sealBytes);
-  const { painter, finish } = makePainter(repoRoot, pages, seals);
+  const { painter, finish } = makePainter(repoRoot, pages, textPages, seals);
   paintContract(painter, { ...input, mode: "unsigned", sealLayout: sealBytes?.layout });
   return finish();
 }
