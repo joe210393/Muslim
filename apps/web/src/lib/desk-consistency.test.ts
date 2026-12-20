@@ -475,4 +475,13 @@ describe("desk 狀態矩陣：列數＝側欄計數", () => {
     expect(failed.learning).toBe(1);
     expect(failed.draft).toBe(0);
   });
+
+  it("已付款案件在業者端不再連到未付款頁", () => {
+    const paid = payment({ id: "pay-paid", status: "PAID" });
+    const pending = payment({ id: "pay-pending", status: "PENDING", receiptUploaded: false, paidAt: null });
+    const paidRows = buildDeskRows("portal", "draft", [], [paid], [], REMINDER_DAYS, CTX);
+    const pendingRows = buildDeskRows("portal", "unpaid", [], [pending], [], REMINDER_DAYS, CTX);
+    expect(paidRows[0]?.paymentHref).toBeNull();
+    expect(pendingRows[0]?.paymentHref).toBe("/portal/payments/unpaid");
+  });
 });

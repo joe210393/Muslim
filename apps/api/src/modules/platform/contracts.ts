@@ -14,6 +14,8 @@ import {
   issuableApplicationLabel,
   resolveContractExpiresOn,
   contractFillSnapshotSchema,
+  contractTemplateCodeForCategory,
+  paymentApplicantSnapshotSchema,
   refillContractBodyFields,
   renderContractBody,
   sha256Hex,
@@ -75,6 +77,21 @@ function summary(row: {
     version: row.version,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+async function assertTemplateMatchesPayment(
+  templateCode: string,
+  payment: { applicantSnapshot: unknown; planId: string },
+) {
+  const snap = paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot);
+  let categoryCode: string | null = snap.success ? snap.data.categoryCode : null;
+  if (!categoryCode) {
+    const plan = await prisma.servicePlan.findUnique({ where: { id: payment.planId }, select: { categoryCode: true } });
+    categoryCode = plan?.categoryCode ?? null;
+  }
+  if (templateCode !== contractTemplateCodeForCategory(categoryCode)) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此申請類別應使用對應的合約範本");
+  }
 }
 
 async function certificateUntilByApplicationIds(applicationIds: Array<string | null | undefined>) {
@@ -344,6 +361,7 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
     prisma.contractTemplate.findUnique({ where: { id: input.templateId } }),
   ]);
   if (!organization || !template) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者或合約範本");
+  await assertTemplateMatchesPayment(template.code, payment);
   let applicationId: string | null = input.applicationId ?? null;
   if (applicationId) {
     const application = await prisma.application.findUnique({ where: { id: applicationId } });
@@ -558,6 +576,10 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
   }
   const template = await prisma.contractTemplate.findUnique({ where: { id: input.templateId } });
   if (!template) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到合約範本");
+  if (contract.paymentId) {
+    const payment = await prisma.paymentRecord.findUnique({ where: { id: contract.paymentId } });
+    if (payment) await assertTemplateMatchesPayment(template.code, payment);
+  }
   const previous = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
   const fill = fillOf({
     ...input,

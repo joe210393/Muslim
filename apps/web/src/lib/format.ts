@@ -12,6 +12,12 @@ export function toneClass(tone: StatusTone): string {
   return tones[tone];
 }
 
+/** 與選方案頁相同的展示用會員編號，不是統一編號。 */
+export function organizationMemberNo(orgId: string | undefined) {
+  if (!orgId) return "—";
+  return `MEM-${orgId.slice(0, 8).toUpperCase()}`;
+}
+
 export function formatTaipei(iso: string | null | undefined): string {
   if (!iso) return "—";
   return new Intl.DateTimeFormat("zh-TW", {

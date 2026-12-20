@@ -35,6 +35,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useServices } from "../../app/session";
 import { CategoryStaffFields } from "../../components/CategoryStaffFields";
+import { formatTaipei, organizationMemberNo } from "../../lib/format";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 import "../../styles/plan-wizard.css";
@@ -140,11 +141,6 @@ function writeDetailValue(details: DetailsState, key: string, value: string | st
     return { ...details, meals: Array.isArray(value) ? value : [] };
   }
   return { ...details, extras: { ...details.extras, [key]: value } };
-}
-
-function memberNo(orgId: string | undefined) {
-  if (!orgId) return "—";
-  return `MEM-${orgId.slice(0, 8).toUpperCase()}`;
 }
 
 function docKind(docs: OrganizationDocument[] | undefined, kind: OrganizationDocumentKind) {
@@ -290,10 +286,10 @@ export function PlanSelectionWizard() {
       priorDetails: renewalCase.priorDetails,
       priorCardName: renewalCase.priorDetails.planSummaryLabel || renewalCase.priorDetails.wizardCardId,
       nextCardId: cardId || "",
-      nextDetails: details,
+      nextDetails: { ...details, products: card?.hasProducts ? details.products : [] },
       nextCardName: card?.name,
     });
-  }, [renewMode, renewalCase, cardId, details, card?.name]);
+  }, [renewMode, renewalCase, cardId, details, card?.name, card?.hasProducts]);
 
   const staffChanged = useMemo(() => {
     if (!renewMode || !renewalCase) return false;
@@ -477,7 +473,7 @@ export function PlanSelectionWizard() {
         id: saved.id,
         summary: saved.applicantSnapshot?.planSummaryLabel ?? planWizardSummaryLabel(cardId, details),
         identity: saved.applicantSnapshot?.identityLabel ?? planWizardIdentityLabel(identityKind),
-        at: new Date().toISOString().slice(0, 16).replace("T", " "),
+        at: formatTaipei(saved.createdAt),
         projectFree: identitySkipsPayment(identityKind) || saved.status === "PAID",
       });
       go(4);
@@ -824,7 +820,7 @@ export function PlanSelectionWizard() {
               <div className="pw-g6">
                 <div className="pw-fld pw-s2">
                   <label>會員編號<small>(系統生成)</small></label>
-                  <input className="pw-input" readOnly value={memberNo(org.data?.id)} />
+                  <input className="pw-input" readOnly value={organizationMemberNo(org.data?.id)} />
                 </div>
                 <div className="pw-fld pw-s2">
                   <label className="pw-req" htmlFor="pw-nzh">單位名稱(中文)<small>※證書呈現名稱</small>{renewMode && renewalCase && orgFieldChanged(renewalCase.priorDetails.organizationName, orgForm.organizationName) ? <em> 已修改</em> : null}</label>

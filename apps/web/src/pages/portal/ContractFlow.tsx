@@ -239,7 +239,7 @@ export function ContractSignPage() {
             ) : null}
           </div>
           {item.status === "ISSUED" ? (
-            <p className="text-sm text-[var(--muted)]">立約方在 PDF 最後一頁。請在「甲方名稱」與「負責人」位置蓋公司大章與負責人小章後再上傳。</p>
+            <p className="text-sm text-[var(--muted)]">立約方在 PDF 最後一頁。請在乙方（申請業者）的名稱與負責人位置分別蓋公司大章與負責人小章後再上傳。</p>
           ) : null}
           {item.hasPdf ? (
             <p className="text-sm text-[var(--muted)]">以下為您上傳的蓋章 PDF 原檔（含雙方印章），不是範本畫面。</p>

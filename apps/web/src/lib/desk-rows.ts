@@ -12,6 +12,14 @@ import {
   type RenewalCaseItem,
 } from "@mf/contracts";
 import { paymentHasActiveApplication } from "./desk-counts";
+
+function paymentHrefOf(area: "portal" | "admin", payment: { status: PaymentStatusValue } | null | undefined) {
+  if (!payment) return null;
+  if (area === "admin") return "/admin/payments/reconciliation";
+  if (payment.status === "QUOTED" || payment.status === "PAID" || payment.status === "VOID") return null;
+  if (paymentAwaitsReceipt(payment.status) || payment.status === "PAID_PENDING") return "/portal/payments/unpaid";
+  return null;
+}
 import type { ContractItem } from "../services/types";
 
 type RenewalCaseHint = Pick<RenewalCaseItem, "contractId" | "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">;
@@ -261,7 +269,6 @@ function fromApplication(
     : null) ?? contractByApp;
   const stage = businessStage(area, app, payment, contract, reminderDays, ctx, renewalCases);
   const pay = paymentDisplay(payment);
-  const payHref = area === "portal" ? "/portal/payments/unpaid" : "/admin/payments/reconciliation";
   return {
     key: `app-${app.id}`,
     kind: "application",
@@ -283,7 +290,7 @@ function fromApplication(
     applyAt: app.submittedAt ?? app.createdAt,
     stage,
     paymentLabel: pay.label,
-    paymentHref: payment ? payHref : null,
+    paymentHref: paymentHrefOf(area, payment),
     contractLabel: contractLabelOf(area, contract),
     contractHref: contractHrefOf(area, contract),
     contractId: contract?.id ?? null,
@@ -323,7 +330,6 @@ function fromPayment(
   });
   const app = linkedActiveApplication(apps, contract?.applicationId);
   const stage = businessStage(area, app, payment, contract, reminderDays, ctx, renewalCases);
-  const payHref = area === "portal" ? "/portal/payments/unpaid" : "/admin/payments/reconciliation";
   const canStartApply = area === "portal" && stage === "未申請" && !app;
   const goLearn = area === "portal" && stage === "未學習";
   return {
@@ -347,7 +353,7 @@ function fromPayment(
     applyAt: payment.createdAt,
     stage,
     paymentLabel: paymentStatusLabels[payment.status].label,
-    paymentHref: payment.status === "QUOTED" ? null : payHref,
+    paymentHref: paymentHrefOf(area, payment),
     contractLabel: contractLabelOf(area, contract),
     contractHref: contractHrefOf(area, contract),
     contractId: contract?.id ?? null,
@@ -362,7 +368,7 @@ function fromPayment(
           ? "/portal/applications/new"
           : area === "admin" && payment.status === "QUOTED"
             ? `/admin/payments/reconciliation?quotePaymentId=${payment.id}`
-            : payHref,
+            : paymentHrefOf(area, payment) ?? (area === "portal" ? "/portal/cases" : "/admin/payments/reconciliation"),
     actionHref: area === "admin" && payment.status === "PAID_PENDING"
       ? "/admin/payments/reconciliation"
       : area === "admin" && payment.status === "PAID" && contract?.status !== "PREPARED" && !app
@@ -413,7 +419,6 @@ function fromContract(
     });
   const stage = businessStage(area, app, payment, contract, reminderDays, ctx, renewalCases);
   const pay = paymentDisplay(payment);
-  const payHref = area === "portal" ? "/portal/payments/unpaid" : "/admin/payments/reconciliation";
   const contractHref = contractHrefOf(area, contract);
   const canStartApply = area === "portal" && stage === "未申請" && !app;
   const goLearn = area === "portal" && stage === "未學習";
@@ -438,7 +443,7 @@ function fromContract(
     applyAt: contract.createdAt,
     stage,
     paymentLabel: pay.label,
-    paymentHref: payment ? payHref : null,
+    paymentHref: paymentHrefOf(area, payment),
     contractLabel: contractLabelOf(area, contract),
     contractHref,
     contractId: contract.id,

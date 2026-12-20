@@ -4,6 +4,7 @@ import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction
 import { Link, NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
 import { useServices, useSession } from "../../app/session";
 import { brand } from "../../content/site-content";
+import { organizationMemberNo } from "../../lib/format";
 import { useWorkspaceBadges, type NavBadge } from "../../lib/workspace-badges";
 import { AdminPageHeader } from "../ui";
 
@@ -499,7 +500,7 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
       ? (
           <>
             <div>業者名稱：{organization.data?.organizationName ?? session.user?.displayName ?? "—"}</div>
-            <div>會員編號：{organization.data?.taxId ?? "—"}</div>
+            <div>會員編號：{organizationMemberNo(organization.data?.id)}</div>
           </>
         )
       : area === "admin"

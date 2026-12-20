@@ -80,6 +80,7 @@ import {
   formDataFromOrganization,
   formDataFromVerificationChecks,
   productApplyTypeFromPlanName,
+  productFormNamesFromItems,
   resolveApplicationCategoryCode,
   emptyMuslimTeam,
   kindFromOrganizationDocumentLabel,
@@ -1557,6 +1558,9 @@ export async function createMockServices(): Promise<Services> {
         matchingPaid.applicantSnapshot?.verificationChecks ?? {},
         { meals: matchingPaid.applicantSnapshot?.meals },
       );
+      const productNames = category.code === "CAT_02"
+        ? productFormNamesFromItems(matchingPaid.applicantSnapshot?.productItems, allowed)
+        : {};
       const matchingPlan = state.platform.plans.find((item) => item.id === matchingPaid.planId) ?? null;
       const productKind = productApplyTypeFromPlanName(matchingPaid.planName ?? matchingPlan?.name);
       const lockedApplyType = applyTypeForWizardCard(category.wizardCardId)
@@ -1567,6 +1571,7 @@ export async function createMockServices(): Promise<Services> {
         {
           ...categoryStaffToFormData(staff, allowed),
           ...Object.fromEntries(Object.entries(fromPayment).filter(([key]) => seedKeys.has(key) || allowed.has(key))),
+          ...productNames,
           ...(lockedApplyType && allowed.has("applyType") ? { applyType: lockedApplyType } : {}),
           ...(productKind && allowed.has("applyType") && !lockedApplyType ? { applyType: productKind } : {}),
         },

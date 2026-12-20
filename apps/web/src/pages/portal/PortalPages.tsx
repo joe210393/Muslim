@@ -878,6 +878,8 @@ export function ApplicationEditPage() {
       return;
     }
     if (draft.version < app.version) {
+      setPreviewed(false);
+      setConfirm(false);
       if (dirty) {
         setConflictServer(app);
         return;
@@ -888,7 +890,8 @@ export function ApplicationEditPage() {
     const sameAttachments = draft.attachments.length === app.attachments.length
       && draft.attachments.every((item, index) => item.id === app.attachments[index]?.id && item.fileId === app.attachments[index]?.fileId);
     if (sameAttachments) return;
-    if (dirty) setPreviewed(false);
+    setPreviewed(false);
+    setConfirm(false);
     setDraft({ ...draft, attachments: app.attachments });
   }, [query.data, organization.data, organization.isLoading, dirty, draft]);
   useEffect(() => {
@@ -1041,6 +1044,7 @@ export function ApplicationEditPage() {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => {
               setDraft(conflictServer);
+              setStep(0);
               setDirty(false);
               setPreviewed(false);
               setConflictServer(null);
@@ -1151,9 +1155,9 @@ export function ApplicationEditPage() {
       ) : null}
       {step === confirmStep ? (
         <Card className="space-y-2 text-sm">
-          <p>線上預覽已看過。送出後會留下這一版內容。</p>
+          <p>{previewed ? "線上預覽已看過。送出後會留下這一版內容。" : "資料已變更，請回上一步重新預覽。"}</p>
           {supplementFor("declarationAccepted") ? <p className="mb-1 text-base font-medium text-[var(--danger)]">審查請補件：{supplementFor("declarationAccepted")?.publicComment}</p> : null}
-          <label id={issueAnchorId("declarationAccepted")} className="flex scroll-mt-24 items-center gap-2"><input type="checkbox" checked={draft.declarationAccepted} onChange={(event) => { setDraft({ ...draft, declarationAccepted: event.target.checked }); markDirty(true); }} /><span><span className="text-[var(--danger)]">* </span>我確認以上資料可作為本次送件內容</span></label>
+          <label id={issueAnchorId("declarationAccepted")} className="flex scroll-mt-24 items-center gap-2"><input type="checkbox" checked={draft.declarationAccepted} onChange={(event) => { setDraft({ ...draft, declarationAccepted: event.target.checked }); setDirty(true); }} /><span><span className="text-[var(--danger)]">* </span>我確認以上資料可作為本次送件內容</span></label>
           {submitIssues.length ? (
             <div className="space-y-1 text-[var(--danger)]">
               <p>還有必填項目沒完成，不能送件。點項目會回到要填的位置。</p>
@@ -1167,7 +1171,7 @@ export function ApplicationEditPage() {
               })}
             </div>
           ) : <p>必填項目都有了，可以送件。</p>}
-          <Button disabled={submitIssues.length > 0 || blockedByConflict} onClick={() => { if (submitIssues.length === 0) setConfirm(true); }}>送出申請</Button>
+          <Button disabled={!previewed || submitIssues.length > 0 || blockedByConflict} onClick={() => { if (previewed && submitIssues.length === 0) setConfirm(true); }}>送出申請</Button>
         </Card>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -1241,8 +1245,8 @@ export function ApplicationEditPage() {
         <Modal title="確認送件" onClose={() => setConfirm(false)}>
           <p className="text-sm">送件後會建立不可覆寫的快照。若資料不完整，狀態不會改變。</p>
           <div className="mt-3 flex gap-2">
-            <Button disabled={submitIssues.length > 0 || blockedByConflict} onClick={async () => {
-              if (submitIssues.length > 0) return;
+            <Button disabled={!previewed || submitIssues.length > 0 || blockedByConflict} onClick={async () => {
+              if (!previewed || blockedByConflict || submitIssues.length > 0) return;
               try {
                 const saved = await save();
                 if (!saved) {
@@ -1548,6 +1552,8 @@ export function ApplicationDetailPage() {
   const application = useQuery({ queryKey: ["application", applicationId], queryFn: () => services.application(applicationId) });
   const events = useQuery({ queryKey: ["events", applicationId], queryFn: () => services.events(applicationId) });
   const justSubmitted = searchParams.get("submitted") === "1";
+  const latestSubmission = events.data?.filter((event) => event.action === "SUBMIT" || event.action === "RESUBMIT")
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   useEffect(() => {
     if (!application.data) return;
     if (window.location.hash !== "#site-review-record") return;
@@ -1568,7 +1574,7 @@ export function ApplicationDetailPage() {
           <p className="font-medium">您的申請已成功送出</p>
           <p className="text-sm">案件編號：{item.applicationNo}</p>
           <p className="text-sm">目前進度：{applicationStatusLabels[item.status].label}</p>
-          <p className="text-sm">送件時間：{formatTaipei(item.submittedAt ?? item.updatedAt)}</p>
+          <p className="text-sm">{latestSubmission?.action === "RESUBMIT" ? "補件送出時間" : "送件時間"}：{formatTaipei(latestSubmission?.createdAt ?? item.submittedAt ?? item.updatedAt)}</p>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>查看申請內容</Button>
             <Button variant="secondary" onClick={() => window.print()}>下載申請表</Button>

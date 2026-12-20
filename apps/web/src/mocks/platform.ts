@@ -2,6 +2,7 @@ import {
   CONTRACT_TEMPLATE_CODE,
   CONTRACT_TEMPLATE_CODE_PRODUCT,
   CONTRACT_TEMPLATE_CODE_TRAVEL,
+  contractTemplateCodeForCategory,
   OFFICIAL_PRODUCT_CONTRACT_BODY,
   OFFICIAL_PRODUCT_CONTRACT_TITLE,
   OFFICIAL_TRAVEL_CONTRACT_BODY,
@@ -1190,6 +1191,12 @@ export function issueContract(
   if (paidPayment.status !== "PAID") {
     throw new ClientError("請先完成會計核帳，再確認合約內容", { status: 409, code: "INVALID_TRANSITION" });
   }
+  const categoryCode = paidPayment.applicantSnapshot?.categoryCode
+    ?? platform.plans.find((item) => item.id === paidPayment.planId)?.categoryCode
+    ?? null;
+  if (template.code !== contractTemplateCodeForCategory(categoryCode)) {
+    throw new ClientError("此申請類別應使用對應的合約範本", { status: 400, code: "VALIDATION_ERROR" });
+  }
   const applicationId = input.applicationId ?? null;
   if (applicationId) {
     const application = data.applications.find((item) => item.id === applicationId && item.organizationId === organization.id);
@@ -1255,6 +1262,15 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
   const template = templateRows(platform).find((item) => item.id === parsed.templateId);
   const organization = data.organizations.find((item) => item.id === row.organizationId);
   if (!template || !organization) throw new ClientError("找不到合約範本", { status: 404 });
+  if (row.paymentId) {
+    const payment = platform.payments.find((item) => item.id === row.paymentId);
+    const categoryCode = payment?.applicantSnapshot?.categoryCode
+      ?? platform.plans.find((item) => item.id === payment?.planId)?.categoryCode
+      ?? null;
+    if (payment && template.code !== contractTemplateCodeForCategory(categoryCode)) {
+      throw new ClientError("此申請類別應使用對應的合約範本", { status: 400, code: "VALIDATION_ERROR" });
+    }
+  }
   const previous = contractFillSnapshotSchema.safeParse(row.fill);
   const fill = contractFillSnapshotSchema.parse({
     ...parsed,
