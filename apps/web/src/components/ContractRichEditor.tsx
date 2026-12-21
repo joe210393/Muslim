@@ -1,4 +1,4 @@
-import { CONTRACT_FIELD_DEFS, ensureContractHtml } from "@mf/contracts";
+import { CONTRACT_FIELD_DEFS, CONTRACT_REMITTANCE_FIELD_DEFS, ensureContractHtml } from "@mf/contracts";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Table } from "@tiptap/extension-table";
 import TableCell from "@tiptap/extension-table-cell";
@@ -280,6 +280,7 @@ export function ContractRichEditor({
           <ToolbarButton label="刪欄" onClick={() => editor.chain().focus().deleteColumn().run()} />
           <ToolbarButton label="刪表" onClick={() => editor.chain().focus().deleteTable().run()} />
           <FieldInsertTools editor={editor} fields={CONTRACT_FIELD_DEFS} />
+          <RemittanceInsertTools editor={editor} />
           <ToolbarButton label="立約方區塊" onClick={() => editor.chain().focus().insertContent(partiesInsertContent()).run()} />
         </div>
         <div ref={shellRef} className="contract-rich-editor-shell relative">
@@ -316,5 +317,30 @@ function ToolbarButton({ label, onClick, active }: { label: string; onClick: () 
     <button type="button" className={`btn rounded px-2 py-1 text-sm ${active ? "is-selected" : ""}`} onClick={onClick}>
       {label}
     </button>
+  );
+}
+
+function RemittanceInsertTools({ editor }: { editor: Editor }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1 text-sm">
+      <span className="text-[var(--muted)]">收款變數</span>
+      <select
+        className="rounded border border-[var(--line)] bg-white px-2 py-1"
+        aria-label="插入收款變數"
+        defaultValue=""
+        onChange={(event) => {
+          const key = event.target.value;
+          event.target.value = "";
+          const def = CONTRACT_REMITTANCE_FIELD_DEFS.find((item) => item.key === key);
+          if (!def || editor.isDestroyed) return;
+          editor.chain().focus().insertContent(def.token).run();
+        }}
+      >
+        <option value="">插入…</option>
+        {CONTRACT_REMITTANCE_FIELD_DEFS.map((item) => (
+          <option key={item.key} value={item.key}>{item.label} {item.token}</option>
+        ))}
+      </select>
+    </span>
   );
 }

@@ -1,6 +1,12 @@
 import { parse as parseHtml, type HTMLElement, type Node as HtmlNode, type TextNode } from "node-html-parser";
 import { addDaysDateOnly, certificateDefaultUntil, dayAfterDateOnly, isValidDateOnly, taipeiDateString, taipeiDaysUntil } from "./certification";
-import { contractFieldLabel, isContractCheckboxField } from "./contract-fields";
+import {
+  CONTRACT_REMITTANCE_FIELD_DEFS,
+  CONTRACT_REMITTANCE_REQUIRED_KEYS,
+  contractFieldLabel,
+  isContractCheckboxField,
+  isContractRemittanceField,
+} from "./contract-fields";
 import { compactRuns, parseSafeStyle, type TextAlignValue, type TextRun } from "./rich-text";
 
 /** 依《2.穆斯林友善驗證合約書_空白》（旅宿資料夾版本）整理的正式合約範本。 */
@@ -13,6 +19,13 @@ function field(key: string) {
 function seal(kind: "company" | "person") {
   return `<span data-contract-seal="${kind}" class="contract-seal" contenteditable="false">${kind === "company" ? "公司大章" : "負責人小章"}</span>`;
 }
+
+/** 正式範本收款區塊。只放變數，發約時再帶入銀行、分行、代碼、帳號與戶名。 */
+export const OFFICIAL_CONTRACT_REMITTANCE_HTML =
+  "銀行：{{bankName}}<br>分行：{{branchName}}<br>銀行代碼：{{bankCode}}<br>戶名：{{accountName}}<br>帳號：{{accountNo}}";
+
+const LEGACY_OFFICIAL_REMITTANCE_HTML =
+  "銀行：中國信託羅東分行 822<br>戶名：伊斯蘭商務發展有限公司<br>帳號：164-540260259";
 
 /**
  * 預設合約為 HTML：可在範本編輯器直接排版／畫表格。
@@ -36,7 +49,7 @@ export const OFFICIAL_CONTRACT_BODY = `<p>立約方：</p>
 <p>二、費用總價與續約費用：</p>
 <p>（一）乙方申請輔導與驗證費用總金額為新臺幣 ${field("feeAmount")} 元。（稅外加）</p>
 <p>（二）甲方於完成本合約之簽署並收訖合約款項後始進行本合約相關之輔導驗證服務。</p>
-<p>（三）甲方匯款帳號<br>銀行：中國信託羅東分行 822<br>戶名：伊斯蘭商務發展有限公司<br>帳號：164-540260259</p>
+<p>（三）甲方匯款帳號<br>${OFFICIAL_CONTRACT_REMITTANCE_HTML}</p>
 <p>（四）合約期間屆滿後，如雙方有意續約者，則另以書面議定之。</p>
 <p>三、有效期限：</p>
 <p>本合約有效期間自中華民國　年　月　日起，至中華民國　年　月　日止。</p>
@@ -156,8 +169,11 @@ export function isContractHtml(body: string): boolean {
   const trimmed = body.trim();
   // 舊標記含 <<<TABLE>>>，字面上看起來像 <table，不可誤判成 HTML
   if (trimmed.includes("<<<TABLE>>>") || trimmed.includes("<<<PARTIES>>>") || trimmed.includes("<<<ENDTABLE>>>")) return false;
+  const looksHtml = /<(?:p|table|h[1-6]|ul|ol|section|div)\b/i.test(trimmed) || trimmed.includes("data-contract-field");
+  // HTML 範本可同時保留 {{bankName}} 這類收款變數，不可因此改走舊標記轉換。
+  if (looksHtml) return true;
   if (/\{\{\w+\}\}/.test(trimmed) || trimmed.includes("〈大章〉") || trimmed.includes("〈小章〉")) return false;
-  return /<(?:p|table|h[1-6]|ul|ol|section|div)\b/i.test(trimmed) || trimmed.includes("data-contract-field");
+  return false;
 }
 
 /** 舊標記／純文字轉成可編輯 HTML。 */
@@ -580,17 +596,106 @@ export function formatContractRemittanceBank(info: ContractRemittance): string {
   return parts.join(" ");
 }
 
-/** 把合約裡的甲方匯款帳號改成當下收款資料。已簽署快照不要呼叫這個函式覆寫。 */
-export function applyContractRemittanceToBody(bodyHtml: string, info: ContractRemittance): string {
-  const html = ensureContractHtml(bodyHtml);
+export function remittanceFillMap(info: ContractRemittance): Record<(typeof CONTRACT_REMITTANCE_FIELD_DEFS)[number]["key"], string> {
+  return {
+    bankName: info.bankName.trim(),
+    branchName: (info.branchName ?? "").trim(),
+    bankCode: (info.bankCode ?? "").trim(),
+    accountNo: info.accountNo.trim(),
+    accountName: info.accountName.trim(),
+  };
+}
+
+const REMITTANCE_VAR_RE = /\{\{\s*(bankName|branchName|bankCode|accountNo|accountName)\s*\}\}/g;
+const REMITTANCE_FIELD_RE = /data-contract-field="(?:bankName|branchName|bankCode|accountNo|accountName)"/;
+const LEGACY_REMITTANCE_BLOCK_RE =
+  /銀行：[\s\S]*?(?:<br\s*\/?>|\n)\s*戶名：[\s\S]*?(?:<br\s*\/?>|\n)\s*帳號：[^<]*/giu;
+
+export function contractBodyHasRemittanceVars(body: string): boolean {
+  return /\{\{\s*(?:bankName|branchName|bankCode|accountNo|accountName)\s*\}\}/.test(body)
+    || REMITTANCE_FIELD_RE.test(body);
+}
+
+export function unresolvedContractRemittanceVars(body: string): string[] {
+  const found = new Set<string>();
+  for (const match of body.matchAll(REMITTANCE_VAR_RE)) found.add(match[1]!);
+  for (const match of body.matchAll(/data-contract-field="(bankName|branchName|bankCode|accountNo|accountName)"/g)) {
+    found.add(match[1]!);
+  }
+  return [...found];
+}
+
+/** 必要收款資料：銀行、帳號、戶名。分行與代碼可空白。 */
+export function contractRemittanceDataIssue(info: ContractRemittance): string | null {
+  const missing: string[] = [];
+  if (!info.bankName.trim()) missing.push("銀行名稱");
+  if (!info.accountNo.trim()) missing.push("銀行帳號");
+  if (!info.accountName.trim()) missing.push("收款戶名");
+  if (!missing.length) return null;
+  return `收款資料尚未設定：${missing.join("、")}。請先到全域設定補齊後再發約。`;
+}
+
+export function upgradeOfficialContractRemittance(body: string): string {
+  if (body.includes("{{bankName}}") || body.includes('data-contract-field="bankName"')) return body;
+  if (!body.includes(LEGACY_OFFICIAL_REMITTANCE_HTML)) return body;
+  return body.replaceAll(LEGACY_OFFICIAL_REMITTANCE_HTML, OFFICIAL_CONTRACT_REMITTANCE_HTML);
+}
+
+function fillRemittanceVars(html: string, info: ContractRemittance): string {
+  const map = remittanceFillMap(info);
+  const root = parseHtml(`<div id="root">${html}</div>`);
+  const container = root.querySelector("#root");
+  if (container) {
+    for (const el of container.querySelectorAll("[data-contract-field]")) {
+      const key = el.getAttribute("data-contract-field") ?? "";
+      if (!isContractRemittanceField(key)) continue;
+      el.replaceWith(escapeHtml(map[key as keyof typeof map] ?? ""));
+    }
+  }
+  let out = container?.innerHTML ?? html;
+  for (const [key, value] of Object.entries(map)) {
+    out = out.replaceAll(`{{${key}}}`, escapeHtml(value));
+    out = out.replace(new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, "g"), escapeHtml(value));
+  }
+  return out;
+}
+
+function applyLegacyRemittanceBlock(html: string, info: ContractRemittance): string {
   const bank = formatContractRemittanceBank(info) || "待管理員設定";
   const accountName = info.accountName.trim() || "待管理員設定";
   const accountNo = info.accountNo.trim() || "待管理員設定";
-  const next = html.replace(
-    /銀行：[\s\S]*?(?:<br\s*\/?>|\n)\s*戶名：[\s\S]*?(?:<br\s*\/?>|\n)\s*帳號：[^<]*/giu,
+  return html.replace(
+    LEGACY_REMITTANCE_BLOCK_RE,
     `銀行：${escapeHtml(bank)}<br>戶名：${escapeHtml(accountName)}<br>帳號：${escapeHtml(accountNo)}`,
   );
+}
+
+/** 把合約裡的收款變數或舊版寫死帳號改成當下收款資料。已簽署快照不要呼叫這個函式覆寫。 */
+export function applyContractRemittanceToBody(bodyHtml: string, info: ContractRemittance): string {
+  const html = ensureContractHtml(bodyHtml);
+  const hadVars = contractBodyHasRemittanceVars(html);
+  let next = fillRemittanceVars(html, info);
+  // 舊範本或舊合約快照仍可能寫死「銀行／戶名／帳號」；只有沒有變數時才走這條相容路徑。
+  if (!hadVars) next = applyLegacyRemittanceBlock(next, info);
   return sanitizeContractHtml(next);
+}
+
+/** 正式確認／發出合約前檢查收款資料與變數是否都能帶入。 */
+export function contractPrepareRemittanceIssue(bodyHtml: string, info: ContractRemittance): string | null {
+  const dataIssue = contractRemittanceDataIssue(info);
+  if (dataIssue) return dataIssue;
+  const source = ensureContractHtml(bodyHtml);
+  const filled = applyContractRemittanceToBody(source, info);
+  const leftover = unresolvedContractRemittanceVars(filled);
+  if (leftover.length) {
+    return `合約收款變數無法帶入：${leftover.map((key) => `{{${key}}}`).join("、")}。請檢查範本後再發約。`;
+  }
+  const map = remittanceFillMap(info);
+  const missingInBody = CONTRACT_REMITTANCE_REQUIRED_KEYS.filter((key) => !filled.includes(map[key]));
+  if (missingInBody.length) {
+    return "合約尚未帶入完整收款資料。請在範本插入銀行名稱、銀行帳號與收款戶名變數後再發約。";
+  }
+  return null;
 }
 
 function rewriteContractIssuedOn(html: string, issuedOn: string): string {
@@ -638,6 +743,7 @@ export function refillContractBodyFields(bodyHtml: string, values: ContractFillV
   let touched = false;
   for (const el of container.querySelectorAll("[data-contract-field]")) {
     const key = el.getAttribute("data-contract-field") ?? "";
+    if (isContractRemittanceField(key)) continue;
     const value = map[key] ?? "";
     if (isContractCheckboxField(key)) continue;
     if (!value) {
@@ -671,6 +777,7 @@ export function renderContractBody(template: string, values: ContractFillValues)
   if (!container) return html;
   for (const el of container.querySelectorAll("[data-contract-field]")) {
     const key = el.getAttribute("data-contract-field") ?? "";
+    if (isContractRemittanceField(key)) continue;
     const value = map[key] ?? "";
     if (isContractCheckboxField(key)) {
       el.replaceWith(value);

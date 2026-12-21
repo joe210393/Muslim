@@ -76,10 +76,28 @@ export function productCountFromChecks(checks: Record<string, boolean | undefine
   return 0;
 }
 
+/** 合約範本收款變數。編輯器插入 {{bankName}} 這類標記，發約時依繳費單快照或全域設定帶入。 */
+export const CONTRACT_REMITTANCE_FIELD_DEFS = [
+  { key: "bankName", label: "銀行名稱", token: "{{bankName}}" },
+  { key: "branchName", label: "分行名稱", token: "{{branchName}}" },
+  { key: "bankCode", label: "銀行代碼", token: "{{bankCode}}" },
+  { key: "accountNo", label: "銀行帳號", token: "{{accountNo}}" },
+  { key: "accountName", label: "收款戶名", token: "{{accountName}}" },
+] as const;
+
+export const CONTRACT_REMITTANCE_REQUIRED_KEYS = ["bankName", "accountNo", "accountName"] as const;
+
 export type ContractFieldKey = (typeof CONTRACT_FIELD_DEFS)[number]["key"];
+export type ContractRemittanceFieldKey = (typeof CONTRACT_REMITTANCE_FIELD_DEFS)[number]["key"];
 
 export function contractFieldLabel(key: string): string {
-  return CONTRACT_FIELD_DEFS.find((item) => item.key === key)?.label ?? key;
+  return CONTRACT_FIELD_DEFS.find((item) => item.key === key)?.label
+    ?? CONTRACT_REMITTANCE_FIELD_DEFS.find((item) => item.key === key)?.label
+    ?? key;
+}
+
+export function isContractRemittanceField(key: string): boolean {
+  return CONTRACT_REMITTANCE_FIELD_DEFS.some((item) => item.key === key);
 }
 
 export function isContractCheckboxField(key: string): boolean {

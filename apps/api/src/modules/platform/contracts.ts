@@ -22,6 +22,7 @@ import {
   resolveContractCategoryCode,
   refillContractBodyFields,
   applyContractRemittanceToBody,
+  contractPrepareRemittanceIssue,
   applyContractTermDatesToBody,
   returnContractSealSchema,
   contractTermDateIssue,
@@ -414,6 +415,18 @@ async function presentContractBody(row: {
   return body;
 }
 
+async function filledContractBody(
+  drafted: string,
+  fill: { issuedOn?: string | null; startsOn?: string | null; expiresOn?: string | null },
+  paymentId: string | null | undefined,
+) {
+  const remittance = await remittanceForContract(paymentId);
+  const bodySnapshot = applyContractRemittanceToBody(applyContractTermDatesToBody(drafted, fill), remittance);
+  const issue = contractPrepareRemittanceIssue(bodySnapshot, remittance);
+  if (issue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, issue);
+  return bodySnapshot;
+}
+
 export async function getContract(actor: SessionActor, id: string) {
   const row = await loadReadable(actor, id);
   const stored = ensureContractHtml(row.bodySnapshot);
@@ -548,10 +561,7 @@ export async function issueContract(actor: SessionActor, input: IssueContractInp
   const drafted = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
     : renderedBody(template.body, organization, contractNo, fill);
-  const bodySnapshot = applyContractRemittanceToBody(
-    applyContractTermDatesToBody(drafted, fill),
-    await remittanceForContract(paymentId),
-  );
+  const bodySnapshot = await filledContractBody(drafted, fill, paymentId);
   const created = await prisma.$transaction(async (tx) => {
     const row = await tx.contractRecord.create({
       data: {
@@ -657,6 +667,8 @@ export async function applyContractStartAfterSecondReview(
     });
   const remittance = await remittanceForContract(contract.paymentId);
   const bodySnapshot = applyContractRemittanceToBody(applyContractTermDatesToBody(drafted, fill), remittance);
+  const remittanceIssue = contractPrepareRemittanceIssue(bodySnapshot, remittance);
+  if (remittanceIssue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, remittanceIssue);
   const updated = await tx.contractRecord.update({
     where: { id: contract.id },
     data: {
@@ -718,6 +730,10 @@ export async function promotePreparedContractOnApproval(
     });
     return null;
   }
+  const remittance = await remittanceForContract(prepared.paymentId);
+  const presented = applyContractRemittanceToBody(prepared.bodySnapshot, remittance);
+  const remittanceIssue = contractPrepareRemittanceIssue(presented, remittance);
+  if (remittanceIssue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, remittanceIssue);
   const updated = await tx.contractRecord.updateMany({
     where: { id: prepared.id, status: ContractStatus.PREPARED },
     data: {
@@ -789,8 +805,7 @@ export async function reviseContract(actor: SessionActor, id: string, input: Rev
   const draftedBody = input.bodySnapshot?.trim()
     ? ensureContractHtml(input.bodySnapshot)
     : renderedBody(template.body, contract.organization, contract.contractNo, fill);
-  const datedBody = applyContractTermDatesToBody(draftedBody, fill);
-  const bodySnapshot = applyContractRemittanceToBody(datedBody, await remittanceForContract(contract.paymentId));
+  const bodySnapshot = await filledContractBody(draftedBody, fill, contract.paymentId);
   await prisma.$transaction(async (tx) => {
     const result = await tx.contractRecord.updateMany({
       where: {
@@ -929,6 +944,11 @@ export async function readContractPdf(actor: SessionActor, storage: StorageAdapt
     throw new ApiError(404, ErrorCodes.NOT_FOUND, "這份合約還沒有 PDF");
   }
   const body = await presentContractBody(contract);
+  if (contract.status === ContractStatus.ISSUED) {
+    const remittance = await remittanceForContract(contract.paymentId);
+    const remittanceIssue = contractPrepareRemittanceIssue(body, remittance);
+    if (remittanceIssue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, remittanceIssue);
+  }
   const { loadSealBytes } = await import("./contract-seals");
   const seals = await loadSealBytes(storage);
   const bytes = await renderIssuedContractPdf(

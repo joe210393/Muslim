@@ -82,6 +82,7 @@ import {
   ensureCertificateHtml,
   resolveContractExpiresOn,
   applyContractRemittanceToBody,
+  contractPrepareRemittanceIssue,
   applyContractTermDatesToBody,
   contractTermDateIssue,
   returnContractSealSchema,
@@ -1375,10 +1376,13 @@ export function issueContract(
       contractNo,
       ...fill,
     });
+  const remittance = remittanceForMockContract(platform, paymentId);
   const body = applyContractRemittanceToBody(
     applyContractTermDatesToBody(drafted, fill),
-    remittanceForMockContract(platform, paymentId),
+    remittance,
   );
+  const remittanceIssue = contractPrepareRemittanceIssue(body, remittance);
+  if (remittanceIssue) throw new ClientError(remittanceIssue, { status: 400, code: "VALIDATION_ERROR" });
   const created: PlatformState["contracts"][number] = {
     id: crypto.randomUUID(),
     contractNo,
@@ -1461,10 +1465,13 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
       contractNo: row.contractNo,
       ...fill,
     });
+  const remittance = remittanceForMockContract(platform, row.paymentId);
   row.body = applyContractRemittanceToBody(
     applyContractTermDatesToBody(draftedBody, fill),
-    remittanceForMockContract(platform, row.paymentId),
+    remittance,
   );
+  const remittanceIssue = contractPrepareRemittanceIssue(row.body, remittance);
+  if (remittanceIssue) throw new ClientError(remittanceIssue, { status: 400, code: "VALIDATION_ERROR" });
   row.contentRevision = (row.contentRevision ?? 1) + 1;
   row.version += 1;
   return { ...detail(row, undefined, platform), templateId: row.templateId, fill };

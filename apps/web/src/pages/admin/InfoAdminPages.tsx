@@ -25,6 +25,8 @@ import {
   daysUntilDateOnly,
   renderContractBody,
   applyContractTermDatesToBody,
+  applyContractRemittanceToBody,
+  contractPrepareRemittanceIssue,
   defaultContractDateFields,
   contractTermDateIssue,
   CONTRACT_SEAL_RETURN_REASONS,
@@ -60,6 +62,22 @@ import { ClientError, type ContractTemplateItem, type Services } from "../../ser
 import { formatTaipei } from "../../lib/format";
 import { paymentHasOpenContract } from "../../lib/desk-counts";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
+
+function remittanceFromSetting(setting?: {
+  remitBankName: string;
+  remitBranchName?: string;
+  remitBankCode?: string;
+  remitAccountNo: string;
+  remitAccountName: string;
+} | null) {
+  return {
+    bankName: setting?.remitBankName ?? "",
+    branchName: setting?.remitBranchName ?? "",
+    bankCode: setting?.remitBankCode ?? "",
+    accountNo: setting?.remitAccountNo ?? "",
+    accountName: setting?.remitAccountName ?? "",
+  };
+}
 
 export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, extraMain, extraJumps = [] }: { item: ApplicationDetail; onChanged: () => Promise<void>; onFlash?: (message: string) => void; embedded?: boolean; extraMain?: ReactNode; extraJumps?: CaseJump[] }) {
   const services = useServices();
@@ -930,6 +948,7 @@ function ContractReviseForm({
   const [message, setMessage] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
   const revisePayment = paymentDesk.data?.payments.find((row) => row.id === item.paymentId);
+  const reviseRemittance = revisePayment?.remittance ?? remittanceFromSetting(setting.data);
   const reviseCategoryCode = resolveContractCategoryCode({
     snapshotCategoryCode: revisePayment?.applicantSnapshot?.categoryCode,
     planCategoryCode: paymentDesk.data?.plans.find((row) => row.id === revisePayment?.planId)?.categoryCode,
@@ -949,7 +968,7 @@ function ContractReviseForm({
   const selectedTemplate = reviseTemplates.find((row) => row.id === templateId) ?? templates.data?.find((row) => row.id === templateId) ?? null;
   const autoRenderedBody = useMemo(() => {
     if (!selectedTemplate) return "";
-    return renderContractBody(selectedTemplate.body, {
+    return applyContractRemittanceToBody(renderContractBody(selectedTemplate.body, {
       organizationName: item.organizationName,
       taxId: partyBTaxId || "",
       contractNo: item.contractNo,
@@ -1003,7 +1022,7 @@ function ContractReviseForm({
       partyBAddress,
       partyBOwner,
       partyBTaxId,
-    });
+    }), reviseRemittance);
   }, [
     selectedTemplate,
     item.organizationName,
@@ -1017,6 +1036,7 @@ function ContractReviseForm({
     partyBAddress,
     partyBOwner,
     partyBTaxId,
+    reviseRemittance,
   ]);
   useEffect(() => {
     if (!autoRenderedBody || bodyDirty) return;
@@ -1027,6 +1047,9 @@ function ContractReviseForm({
     setBodySnapshot((current) => applyContractTermDatesToBody(current, { issuedOn, startsOn, expiresOn }));
     setBodyEditorKey((key) => key + 1);
   }, [issuedOn, startsOn, expiresOn]);
+  const reviseRemittanceIssue = bodySnapshot.trim()
+    ? contractPrepareRemittanceIssue(bodySnapshot, reviseRemittance)
+    : null;
   return (
     <form
       className="mt-4 space-y-4 rounded-md border border-amber-200 bg-amber-50 p-3"
@@ -1043,6 +1066,11 @@ function ContractReviseForm({
           });
           if (dateIssue) {
             setMessage(failNotice(dateIssue));
+            return;
+          }
+          const remittanceIssue = contractPrepareRemittanceIssue(bodySnapshot, reviseRemittance);
+          if (remittanceIssue) {
+            setMessage(failNotice(remittanceIssue));
             return;
           }
           await services.reviseContract(item.id, {
@@ -1213,8 +1241,9 @@ function ContractReviseForm({
           }}
         />
       </div>
+      {reviseRemittanceIssue ? <p className="text-sm text-[var(--danger)]">{reviseRemittanceIssue}</p> : null}
       <div className="flex flex-wrap gap-3">
-        <Button type="submit" disabled={busy || !templateId || bodySnapshot.trim().length < 20}>儲存修改</Button>
+        <Button type="submit" disabled={busy || !templateId || bodySnapshot.trim().length < 20 || Boolean(reviseRemittanceIssue)}>儲存修改</Button>
         <Button type="button" onClick={onClose}>取消</Button>
       </div>
       <NoticeText notice={message} />
@@ -1247,6 +1276,7 @@ export function IssueContractPage() {
     queryKey: ["payment-desk"],
     queryFn: () => services.paymentDesk(),
   });
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const adminContracts = useQuery({
     queryKey: ["admin-contracts", "issue-prepare"],
     queryFn: () => services.adminContracts(),
@@ -1343,9 +1373,10 @@ export function IssueContractPage() {
   const productCount = productCountFromChecks(categoryChecks);
   const checksFromApplicant = Object.values(categoryChecks).some(Boolean);
   const selectedTemplate = issueTemplates.find((item) => item.id === issueTemplateId) ?? null;
+  const issueRemittance = pendingPayment?.remittance ?? remittanceFromSetting(setting.data);
   const autoRenderedBody = useMemo(() => {
     if (!selectedTemplate || !selectedOrg) return "";
-    return renderContractBody(selectedTemplate.body, {
+    return applyContractRemittanceToBody(renderContractBody(selectedTemplate.body, {
       organizationName: selectedOrg.organizationName,
       taxId: selectedOrg.taxId ?? "",
       contractNo: "（確認後產生）",
@@ -1400,7 +1431,7 @@ export function IssueContractPage() {
       partyBAddress: partyBAddress || selectedOrg.address || "",
       partyBOwner: partyBOwner || selectedOrg.contactName || "",
       partyBTaxId: partyBTaxId || selectedOrg.taxId || "",
-    });
+    }), issueRemittance);
   }, [
     selectedTemplate,
     selectedOrg,
@@ -1412,6 +1443,7 @@ export function IssueContractPage() {
     partyBAddress,
     partyBOwner,
     partyBTaxId,
+    issueRemittance,
   ]);
   useEffect(() => {
     // 換付款／範本時重開全文；微調過則保留，直到按「依欄位重新產生」。
@@ -1422,6 +1454,9 @@ export function IssueContractPage() {
     if (!autoRenderedBody || bodyDirty) return;
     setBodySnapshot(autoRenderedBody);
   }, [autoRenderedBody, bodyDirty]);
+  const issueRemittanceIssue = (bodySnapshot || autoRenderedBody).trim()
+    ? contractPrepareRemittanceIssue(bodySnapshot || autoRenderedBody, issueRemittance)
+    : null;
   const loading = paymentDesk.isLoading || adminContracts.isLoading;
   const loadError = paymentDesk.error ?? adminContracts.error;
   const prepareAlreadyDone = fromPayment
@@ -1497,6 +1532,11 @@ export function IssueContractPage() {
           event.preventDefault();
           setSubmitting(true);
           try {
+            const remittanceIssue = contractPrepareRemittanceIssue(bodySnapshot || autoRenderedBody, issueRemittance);
+            if (remittanceIssue) {
+              setMessage(failNotice(remittanceIssue));
+              return;
+            }
             const created = await services.issueContract({
               organizationId,
               templateId: issueTemplateId,
@@ -1688,11 +1728,12 @@ export function IssueContractPage() {
               <ContractBodyViewWithSeals body={bodySnapshot || autoRenderedBody} />
             </div>
           </div>
+          {issueRemittanceIssue ? <p className="text-sm text-[var(--danger)]">{issueRemittanceIssue}</p> : null}
           <p className="text-sm text-[var(--muted)]">
             確認後寫入內部確認狀態，業者看不到。須等申請複審已核定，系統才會自動把此內容送出給業者簽署。
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={submitting || !organizationId || !selectedTemplate || !siteName.trim() || !feeAmount.trim() || !resolvedPaymentId || bodySnapshot.trim().length < 20}>
+            <Button type="submit" disabled={submitting || !organizationId || !selectedTemplate || !siteName.trim() || !feeAmount.trim() || !resolvedPaymentId || bodySnapshot.trim().length < 20 || Boolean(issueRemittanceIssue)}>
               {submitting ? "處理中…" : "確認合約內容"}
             </Button>
             <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/contracts/issue">取消，回列表</Link>
@@ -1942,10 +1983,14 @@ function ContractTemplateEditorModal({
   onVersionSaved: (created: ContractTemplateItem) => Promise<void>;
 }) {
   const services = useServices();
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const [title, setTitle] = useState(template.title);
   const [body, setBody] = useState(ensureContractHtml(template.body));
   const [expectedVersion, setExpectedVersion] = useState(template.version);
   const [busy, setBusy] = useState(false);
+  const previewRemittance = remittanceFromSetting(setting.data);
+  const previewBody = applyContractRemittanceToBody(body, previewRemittance);
+  const previewIssue = setting.data ? contractPrepareRemittanceIssue(body, previewRemittance) : null;
   useEffect(() => {
     setTitle(template.title);
     setBody(ensureContractHtml(template.body));
@@ -1954,7 +1999,7 @@ function ContractTemplateEditorModal({
   return (
     <Modal title="編輯範本" onClose={onClose} wide>
       <div className="max-h-[75vh] space-y-3 overflow-y-auto pr-1">
-        <p className="text-sm text-[var(--muted)]">可直接編排文字與表格。立約方為左右對列；在內文排版裡拖曳甲方大小章即可調整蓋章位置。另存新版會沿用此類型並設為使用中；已發出的合約不會跟著改。</p>
+        <p className="text-sm text-[var(--muted)]">可直接編排文字與表格。收款資料請插入 {"{{bankName}}"}、{"{{branchName}}"}、{"{{bankCode}}"}、{"{{accountNo}}"}、{"{{accountName}}"}。立約方為左右對列；在內文排版裡拖曳甲方大小章即可調整蓋章位置。另存新版會沿用此類型並設為使用中；已發出的合約不會跟著改。</p>
         <Field label="標題"><TextInput value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
         <Field group label="內文排版">
           <ContractRichEditor
@@ -2002,8 +2047,9 @@ function ContractTemplateEditorModal({
         </div>
         <div className="border-t border-[var(--line)] pt-4">
           <h3 className="text-lg font-medium">預覽</h3>
-          <p className="mb-2 text-sm text-[var(--muted)]">預覽僅供查看；大小章位置請在上方內文排版調整。</p>
-          <ContractBodyViewWithSeals body={body} />
+          <p className="mb-2 text-sm text-[var(--muted)]">預覽會帶入目前全域設定的收款資料。正式案件合約優先使用該案繳費單快照。大小章位置請在上方內文排版調整。</p>
+          {previewIssue ? <p className="mb-2 text-sm text-[var(--danger)]">{previewIssue}</p> : null}
+          <ContractBodyViewWithSeals body={previewBody} />
         </div>
       </div>
     </Modal>

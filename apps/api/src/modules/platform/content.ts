@@ -9,6 +9,7 @@ import {
   OFFICIAL_TRAVEL_CONTRACT_TITLE,
   DEFAULT_CONTRACT_BODY,
   DEFAULT_CONTRACT_TITLE,
+  upgradeOfficialContractRemittance,
   DEFAULT_EDITORIAL,
   DEFAULT_SITE_CONTENT,
   EditorialKind,
@@ -120,6 +121,14 @@ export async function ensureContent() {
       where: { id: template.id },
       data: { title: DEFAULT_CONTRACT_TITLE, body: DEFAULT_CONTRACT_BODY, version: { increment: 1 } },
     });
+  } else {
+    const upgraded = upgradeOfficialContractRemittance(template.body);
+    if (upgraded !== template.body) {
+      await prisma.contractTemplate.update({
+        where: { id: template.id },
+        data: { body: upgraded, version: { increment: 1 } },
+      });
+    }
   }
   const productTemplate = await prisma.contractTemplate.findFirst({
     where: { code: CONTRACT_TEMPLATE_CODE_PRODUCT },
@@ -143,6 +152,14 @@ export async function ensureContent() {
         version: { increment: 1 },
       },
     });
+  } else {
+    const upgraded = upgradeOfficialContractRemittance(productTemplate.body);
+    if (upgraded !== productTemplate.body) {
+      await prisma.contractTemplate.update({
+        where: { id: productTemplate.id },
+        data: { body: upgraded, version: { increment: 1 } },
+      });
+    }
   }
   const travelTemplate = await prisma.contractTemplate.findFirst({
     where: { code: CONTRACT_TEMPLATE_CODE_TRAVEL },
@@ -166,6 +183,14 @@ export async function ensureContent() {
         version: { increment: 1 },
       },
     });
+  } else {
+    const upgraded = upgradeOfficialContractRemittance(travelTemplate.body);
+    if (upgraded !== travelTemplate.body) {
+      await prisma.contractTemplate.update({
+        where: { id: travelTemplate.id },
+        data: { body: upgraded, version: { increment: 1 } },
+      });
+    }
   }
 }
 

@@ -10,7 +10,14 @@ import {
   applyContractRemittanceToBody,
   applyContractTermDatesToBody,
   basicGateModuleIds,
+  contractPrepareRemittanceIssue,
   contractTermDateIssue,
+  isContractHtml,
+  OFFICIAL_CONTRACT_BODY,
+  OFFICIAL_PRODUCT_CONTRACT_BODY,
+  OFFICIAL_TRAVEL_CONTRACT_BODY,
+  renderContractBody,
+  upgradeOfficialContractRemittance,
   defaultContractDateFields,
   isValidDateOnly,
   renewalApplicantCanContinue,
@@ -128,6 +135,85 @@ describe("續約與合約回歸", () => {
     expect(body).toContain("戶名：測試戶名");
     expect(body).toContain("帳號：123");
     expect(body).not.toContain("中國信託羅東分行");
+  });
+
+  it("正式範本用收款變數帶入，不靠固定銀行文字取代", () => {
+    expect(isContractHtml(OFFICIAL_CONTRACT_BODY)).toBe(true);
+    expect(OFFICIAL_CONTRACT_BODY).toContain("{{bankName}}");
+    expect(OFFICIAL_PRODUCT_CONTRACT_BODY).toContain("{{accountNo}}");
+    expect(OFFICIAL_TRAVEL_CONTRACT_BODY).toContain("{{accountName}}");
+    expect(OFFICIAL_CONTRACT_BODY).not.toContain("中國信託羅東分行");
+    const remittance = { bankName: "土地銀行", branchName: "", bankCode: "", accountNo: "123", accountName: "測試戶名" };
+    const rendered = applyContractRemittanceToBody(
+      renderContractBody(OFFICIAL_CONTRACT_BODY, {
+        organizationName: "示範單位",
+        taxId: "12345678",
+        contractNo: "CT-TEST",
+        issuedOn: "",
+        siteName: "示範場域",
+        feeAmount: "1000",
+        partyBName: "示範單位",
+        partyBAddress: "",
+        partyBOwner: "",
+        partyBTaxId: "12345678",
+      }),
+      remittance,
+    );
+    expect(rendered).toContain("銀行：土地銀行");
+    expect(rendered).toContain("戶名：測試戶名");
+    expect(rendered).toContain("帳號：123");
+    expect(rendered).not.toContain("{{bankName}}");
+    expect(contractPrepareRemittanceIssue(OFFICIAL_CONTRACT_BODY, remittance)).toBeNull();
+  });
+
+  it("管理員改收款欄位名稱後，變數仍可帶入", () => {
+    const body = "<p>匯款銀行名稱：{{bankName}}<br>收款帳號：{{accountNo}}<br>收款戶名：{{accountName}}</p>";
+    const remittance = { bankName: "土地銀行", branchName: "宜蘭分行", bankCode: "005", accountNo: "123", accountName: "測試戶名" };
+    const filled = applyContractRemittanceToBody(body, remittance);
+    expect(filled).toContain("匯款銀行名稱：土地銀行");
+    expect(filled).toContain("收款帳號：123");
+    expect(filled).toContain("收款戶名：測試戶名");
+    expect(filled).not.toContain("{{bankName}}");
+    expect(contractPrepareRemittanceIssue(body, remittance)).toBeNull();
+  });
+
+  it("舊版寫死帳號的範本仍可相容代入", () => {
+    const legacy = "<p>銀行：中國信託羅東分行 822<br>戶名：伊斯蘭商務發展有限公司<br>帳號：164-540260259</p>";
+    expect(upgradeOfficialContractRemittance(legacy)).toContain("{{bankName}}");
+    const filled = applyContractRemittanceToBody(legacy, {
+      bankName: "土地銀行",
+      branchName: "",
+      bankCode: "",
+      accountNo: "123",
+      accountName: "測試戶名",
+    });
+    expect(filled).toContain("銀行：土地銀行");
+    expect(filled).toContain("帳號：123");
+    expect(filled).not.toContain("164-540260259");
+  });
+
+  it("收款資料缺漏或變數無法解析時阻擋正式發約", () => {
+    expect(contractPrepareRemittanceIssue(OFFICIAL_CONTRACT_BODY, {
+      bankName: "",
+      branchName: "",
+      bankCode: "",
+      accountNo: "",
+      accountName: "",
+    })).toContain("收款資料尚未設定");
+    expect(contractPrepareRemittanceIssue("<p>銀行：{{bankName}}</p>", {
+      bankName: "土地銀行",
+      branchName: "",
+      bankCode: "",
+      accountNo: "123",
+      accountName: "測試戶名",
+    })).toContain("尚未帶入完整收款資料");
+    expect(contractPrepareRemittanceIssue("<p>{{unknownRemit}}</p>", {
+      bankName: "土地銀行",
+      branchName: "",
+      bankCode: "",
+      accountNo: "123",
+      accountName: "測試戶名",
+    })).toContain("尚未帶入完整收款資料");
   });
 
   it("證書展延超出提醒窗後，尚未決定的續約不再列出", () => {

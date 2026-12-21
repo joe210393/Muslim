@@ -1,4 +1,5 @@
 import { contractFieldLabel } from "./contract-fields";
+import { OFFICIAL_CONTRACT_REMITTANCE_HTML } from "./official-contract";
 
 /** 依《2.穆斯林MFTA友善旅行社合約書_公版0916》整理的旅行社驗證合約。 */
 export const OFFICIAL_TRAVEL_CONTRACT_TITLE = "穆斯林友善旅行社驗證合約書";
@@ -24,7 +25,7 @@ export const OFFICIAL_TRAVEL_CONTRACT_BODY = `<p>立約方：</p>
 <p>（二）項目：旅行社：從業人員所開立之穆斯林旅遊行程產品。</p>
 <p>二、輔導、驗證、續約費用：</p>
 <p>（一）驗證費用為新臺幣 ${field("feeAmount")} 元整。（稅外加）</p>
-<p>（二）甲方匯款帳號<br>銀行：中國信託羅東分行 822<br>戶名：伊斯蘭商務發展有限公司<br>帳號：164-540260259</p>
+<p>（二）甲方匯款帳號<br>${OFFICIAL_CONTRACT_REMITTANCE_HTML}</p>
 <p>（三）合約期間屆滿後，如雙方有意續約者，則另以書面議定之。</p>
 <p>三、有效期限：</p>
 <p>本合約有效期間自中華民國　年　月　日起，至中華民國　年　月　日止。</p>

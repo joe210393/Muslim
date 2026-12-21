@@ -120,6 +120,7 @@ import {
   DEFAULT_CONTRACT_BODY,
   DEFAULT_CONTRACT_TITLE,
   ensureContractHtml,
+  upgradeOfficialContractRemittance,
   applyContractTermDatesToBody,
   applyContractRemittanceToBody,
   buildCertificateFillValues,
@@ -1099,7 +1100,7 @@ export async function createMockServices(): Promise<Services> {
       template.version += 1;
       template.updatedAt = new Date().toISOString();
     } else {
-      template.body = ensureContractHtml(template.body);
+      template.body = upgradeOfficialContractRemittance(ensureContractHtml(template.body));
     }
   }
   if (
@@ -1118,7 +1119,7 @@ export async function createMockServices(): Promise<Services> {
     state.platform.template.version += 1;
     state.platform.template.updatedAt = new Date().toISOString();
   } else if (state.platform.template) {
-    state.platform.template.body = ensureContractHtml(state.platform.template.body);
+    state.platform.template.body = upgradeOfficialContractRemittance(ensureContractHtml(state.platform.template.body));
   }
   state.platform.seals ??= {
     companySealFileId: null,
