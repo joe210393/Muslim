@@ -13,6 +13,7 @@ import {
   planWizardCardById,
   planWizardIdentityLabel,
   planWizardSummaryLabel,
+  restoreWizardDetailsFromSnapshot,
   trainingTrackLabels,
   type ApplicationDetail,
   type ApplicationListItem,
@@ -175,13 +176,7 @@ function resolveCategoryDisplay(payment: PaymentItem | null, application: Applic
   const cardId = resolveWizardCardId(payment);
   if (cardId) {
     return planWizardSummaryLabel(cardId, {
-      venue: snap?.venueName ?? "",
-      meals: snap?.meals ?? [],
-      size: snap?.sizeLabel ?? "",
-      bf: snap?.sizeLabel ?? "",
-      food: snap?.sizeLabel ?? "",
-      products: snap?.productItems ?? [],
-      extras: {},
+      ...restoreWizardDetailsFromSnapshot(snap),
     });
   }
   if (application?.categoryName) return application.categoryName;
@@ -202,8 +197,9 @@ function stageIndex(bundle: OverviewBundle): number {
   if (application?.certificateNo) {
     if (application.renewalOutcome === "COMPLETED" || application.renewalOutcome === "DECLINED") return 6;
     if (application.renewalOutcome === "IN_PROGRESS") return 5;
-    if (application.validUntilDate) {
-      const until = new Date(`${application.validUntilDate}T00:00:00+08:00`).getTime();
+    const untilDate = application.contractExpiresOn || application.validUntilDate;
+    if (untilDate) {
+      const until = new Date(`${untilDate}T00:00:00+08:00`).getTime();
       const days = (until - Date.now()) / 86400000;
       if (days <= 60) return 5;
     }
@@ -373,31 +369,33 @@ function CaseOverviewCard({
   );
   const auditPassed = application?.status === "APPROVED" || Boolean(application?.certificateNo);
   const certified = Boolean(application?.certificateNo);
-  const validity = application?.issuedOnDate && application?.validUntilDate
-    ? certificationValidity({ issuedOnDate: application.issuedOnDate, validUntilDate: application.validUntilDate })
+  const termUntil = application?.contractExpiresOn || application?.validUntilDate;
+  const validity = application?.issuedOnDate && termUntil
+    ? certificationValidity({ issuedOnDate: application.issuedOnDate, validUntilDate: termUntil, startsOnDate: application.contractStartsOn || application.startsOnDate })
     : null;
-  const validityRange = application?.issuedOnDate && application?.validUntilDate
-    ? `${dashDate(application.issuedOnDate)} ～ ${dashDate(application.validUntilDate)}${validity && !validity.isCurrent ? `（${validity.label}）` : ""}`
-    : application?.validUntilDate
-      ? dashDate(application.validUntilDate)
+  const validityStart = application?.contractStartsOn || application?.startsOnDate || application?.issuedOnDate;
+  const validityRange = validityStart && termUntil
+    ? `${dashDate(validityStart)} ～ ${dashDate(termUntil)}${validity && !validity.isCurrent ? `（${validity.label}）` : ""}`
+    : termUntil
+      ? dashDate(termUntil)
       : "—";
-  const bannerValidity = application?.issuedOnDate && application?.validUntilDate
+  const bannerValidity = validityStart && termUntil
     ? (
       <>
-        {slashDate(application.issuedOnDate)}
+        {slashDate(validityStart)}
         <br />
-        ~{slashDate(application.validUntilDate)}
+        ~{slashDate(termUntil)}
       </>
     )
-    : application?.validUntilDate
-      ? slashDate(application.validUntilDate)
+    : termUntil
+      ? slashDate(termUntil)
       : "—";
 
   let expiryNotice: string | null = null;
-  if (application?.validUntilDate) {
-    const until = new Date(`${application.validUntilDate}T00:00:00+08:00`).getTime();
+  if (termUntil) {
+    const until = new Date(`${termUntil}T00:00:00+08:00`).getTime();
     const days = Math.ceil((until - Date.now()) / 86400000);
-    if (days <= 0) expiryNotice = "證書效期已屆滿";
+    if (days <= 0) expiryNotice = "合約效期已屆滿";
     else if (days <= 60) expiryNotice = `效期將於 ${days} 天後屆滿`;
   }
 
@@ -519,7 +517,7 @@ function CaseOverviewCard({
         </div>
         <div className="co-row">
           <span className="co-label">驗證效期</span>
-          <span className="co-value">{certified || application?.validUntilDate ? validityRange : "發證後顯示"}</span>
+          <span className="co-value">{certified || termUntil ? validityRange : "發證後顯示"}</span>
         </div>
 
         <div className="co-status">

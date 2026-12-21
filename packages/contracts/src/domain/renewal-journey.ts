@@ -10,6 +10,7 @@ type RenewalCompareDetails = {
   bf?: string;
   food?: string;
   products?: Array<{ zh: string; en: string }>;
+  extras?: Record<string, string | string[]>;
   planSummaryLabel?: string;
 };
 
@@ -254,12 +255,11 @@ export function applyRenewalDiscountAmount(catalogAmount: number, discountPercen
  * 已選「要續約」或已送出選方案、已不續約 → 不算提醒（後續走問卷／付款／申請徽章）。
  * 「暫不決定」僅在下次提醒日已到（或未排下次）才再掛。
  */
-/** 問卷已送出、已開後續案件，或續約已完成：不再出現在續約提醒。 */
+/** 已送出續約方案、已開後續案件、已完成或已不續約：續約提醒流程結束。問卷送出後仍須選方案，不算結束。 */
 export function renewalCaseClosed(
   item: Pick<RenewalCaseItem, "intentStatus" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt">,
 ): boolean {
   if (item.completedAt || item.resultingApplicationId || item.resultingPaymentId) return true;
-  if (item.surveyStatus === "SUBMITTED") return true;
   if (item.intentStatus === "DECLINED") return true;
   return false;
 }
@@ -284,7 +284,7 @@ export function renewalApplicantCanContinue(
   return true;
 }
 
-/** 續約提醒頁仍要處理的案件：待決定、到期的暫不決定、要續約但問卷尚未送出。 */
+/** 續約提醒頁仍要處理的案件：待決定、到期的暫不決定、要續約且尚未送出方案。 */
 export function renewalCaseListedOnReminder(
   item: Pick<RenewalCaseItem, "intentStatus" | "nextRemindOn" | "surveyStatus" | "resultingPaymentId" | "resultingApplicationId" | "completedAt"> & { daysRemaining?: number },
   today = new Date(),
@@ -292,7 +292,7 @@ export function renewalCaseListedOnReminder(
 ): boolean {
   if (renewalPendingOutsideWindow(item, windowDays)) return false;
   if (renewalCaseClosed(item)) return false;
-  if (item.intentStatus === "WILL_RENEW") return item.surveyStatus !== "SUBMITTED";
+  if (item.intentStatus === "WILL_RENEW") return true;
   return renewalCaseNeedsReminder(item, today, windowDays);
 }
 
@@ -419,6 +419,11 @@ export function computeRenewalDiff(args: {
     JSON.stringify((items ?? []).map((item) => [item.zh?.trim() ?? "", item.en?.trim() ?? ""]).filter(([zh, en]) => zh || en));
   if (productNames(args.priorDetails.products) !== productNames(args.nextDetails.products)) {
     lines.push({ label: "產品項", detail: "產品名稱或項數已修改", isPlanChange: true });
+  }
+  const extrasKey = (extras: RenewalCompareDetails["extras"]) =>
+    JSON.stringify(Object.entries(extras ?? {}).sort(([left], [right]) => left.localeCompare(right)));
+  if (extrasKey(args.priorDetails.extras) !== extrasKey(args.nextDetails.extras)) {
+    lines.push({ label: "其他驗證項目", detail: "已修改", isPlanChange: true });
   }
   if ((args.priorDetails.venue || "").trim() !== (args.nextDetails.venue || "").trim()) {
     lines.push({ label: "驗證場域名稱", detail: "已修改", isPlanChange: false });

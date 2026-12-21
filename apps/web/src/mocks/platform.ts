@@ -1613,6 +1613,16 @@ export function returnContractSeal(platform: PlatformState, actor: Actor, id: st
   return detail(row, undefined, platform);
 }
 
+export async function contractSealReturnDocument(platform: PlatformState, actor: Actor, data: DemoDataset, contractId: string, returnId: string) {
+  assertFeature(platform, actor, "contracts.issue");
+  contractOf(platform, actor, contractId);
+  const row = (platform.sealReturns ?? []).find((item) => item.id === returnId && item.contractId === contractId);
+  const file = row?.pdfFileId ? data.files.find((item) => item.id === row.pdfFileId) : undefined;
+  if (!file) throw new ClientError("找不到這次退回的原始檔", { status: 404 });
+  const binary = Uint8Array.from(atob(file.contentBase64), (char) => char.charCodeAt(0));
+  return { blob: new Blob([binary], { type: file.mimeType }), name: file.originalName };
+}
+
 export async function contractDocument(platform: PlatformState, actor: Actor, data: DemoDataset, id: string) {
   const row = contractOf(platform, actor, id);
   if (row.pdfFileId) return contractFile(platform, actor, data, id, "pdf");
@@ -2554,7 +2564,11 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
     venueName: parsed.details.venue || undefined,
     meals: parsed.details.meals,
     sizeLabel: parsed.details.size || parsed.details.bf || parsed.details.food || undefined,
+    size: parsed.details.size || undefined,
+    bf: parsed.details.bf || undefined,
+    food: parsed.details.food || undefined,
     productItems: parsed.details.products.length ? parsed.details.products : undefined,
+    wizardExtras: Object.keys(parsed.details.extras ?? {}).length ? parsed.details.extras : undefined,
     identityKind: parsed.identity.kind,
     identityLabel: planWizardIdentityLabel(parsed.identity.kind),
     identityExtras,

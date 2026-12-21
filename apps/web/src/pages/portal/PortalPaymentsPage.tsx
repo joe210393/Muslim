@@ -27,11 +27,17 @@ export function PortalUnpaidPaymentsPage() {
   const client = useQueryClient();
   const [message, setMessage] = useState("");
   const query = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
+  const renewals = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
   if (query.isLoading) return <p>載入中…</p>;
   if (query.isError) return <p>無法載入付款資料</p>;
   if (!query.data) return <p>無法載入付款資料</p>;
   const unpaidRows = query.data.payments.filter((row) => paymentAwaitsReceipt(row.status) || row.status === "PAID_PENDING");
   const remittance = query.data.remittance;
+  const staffConfirmPaymentIds = new Set(
+    (renewals.data ?? [])
+      .filter((item) => item.needsStaffConfirm && item.resultingPaymentId)
+      .map((item) => item.resultingPaymentId as string),
+  );
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["my-payments"] });
     await invalidateWorkspaceDesk(client);
@@ -54,6 +60,7 @@ export function PortalUnpaidPaymentsPage() {
               key={row.id}
               row={row}
               remittance={remittance}
+              staffConfirm={staffConfirmPaymentIds.has(row.id)}
               onDone={async (text) => {
                 setMessage(text);
                 await refresh();
@@ -82,7 +89,7 @@ export function PortalPaymentsPage() {
   );
 }
 
-function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance: RemittanceInfo; onDone: (message: string) => Promise<void> }) {
+function PaymentCard({ row, remittance, staffConfirm, onDone }: { row: PaymentItem; remittance: RemittanceInfo; staffConfirm?: boolean; onDone: (message: string) => Promise<void> }) {
   const services = useServices();
   const [busy, setBusy] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -137,6 +144,7 @@ function PaymentCard({ row, remittance, onDone }: { row: PaymentItem; remittance
         </div>
         <StatusBadge row={row} />
       </div>
+      {staffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。原繳費單仍保留，付款前請先聯絡承辦。</p> : null}
       {paymentAwaitsReceipt(row.status) || row.status === "PAID_PENDING" ? (
         <div className="rounded-md border border-dashed border-[var(--line)] bg-[var(--bg)] p-4" aria-label="匯款單">
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--line)] pb-2">

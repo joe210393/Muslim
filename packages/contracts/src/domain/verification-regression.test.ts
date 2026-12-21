@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeRenewalDiff,
+  restoreWizardDetailsFromSnapshot,
   contractTemplateCodeForCategory,
   daysUntilDateOnly,
   isExpiryDateRenewalDue,
@@ -86,17 +87,21 @@ describe("續約與合約回歸", () => {
     expect(contractTermDateIssue({ issuedOn: "2026-12-21", startsOn: "2026-12-20", expiresOn: "2027-12-20", required: true })).toBe("生效日期不可早於發出日期");
   });
 
-  it("證書到期日優先於承辦寫入的合約到期日", () => {
+  it("合約到期日優先於證書到期日；缺少合約日期才相容讀證書", () => {
     expect(resolveContractExpiresOn({
       signedAt: "2026-01-01T00:00:00.000Z",
       certificateValidUntil: "2027-01-29",
       plannedExpiresOn: "2027-12-20",
-    })).toBe("2027-01-29");
+    })).toBe("2027-12-20");
     expect(resolveContractExpiresOn({
       signedAt: null,
       certificateValidUntil: null,
       plannedExpiresOn: "2027-12-20",
     })).toBe("2027-12-20");
+    expect(resolveContractExpiresOn({
+      signedAt: "2026-01-01T00:00:00.000Z",
+      certificateValidUntil: "2027-01-29",
+    })).toBe("2027-01-29");
   });
 
   it("依申請類別對到產品、旅行社或場域合約", () => {
@@ -214,6 +219,35 @@ describe("續約與合約回歸", () => {
       accountNo: "123",
       accountName: "測試戶名",
     })).toContain("尚未帶入完整收款資料");
+  });
+
+  it("舊旅宿與體驗快照可還原早餐與食用品，相同選項不算異動", () => {
+    const hotel = restoreWizardDetailsFromSnapshot({
+      wizardCardId: "hotel",
+      sizeLabel: "8間以下",
+      venueName: "QA197 宜蘭測試旅宿",
+      verificationChecks: { lodgingWithoutBreakfast: true, itemGuestRoom: true },
+    });
+    expect(hotel.size).toBe("8間以下");
+    expect(hotel.bf).toBe("不含早餐");
+    expect(computeRenewalDiff({
+      priorCardId: "hotel",
+      nextCardId: "hotel",
+      priorDetails: hotel,
+      nextDetails: { venue: "QA197 宜蘭測試旅宿", size: "8間以下", bf: "不含早餐" },
+    })).toEqual([]);
+    const exp = restoreWizardDetailsFromSnapshot({
+      wizardCardId: "exp",
+      sizeLabel: "含食用品",
+      venueName: "體驗場域",
+    });
+    expect(exp.food).toBe("含食用品");
+    expect(computeRenewalDiff({
+      priorCardId: "exp",
+      nextCardId: "exp",
+      priorDetails: exp,
+      nextDetails: { venue: "體驗場域", food: "含食用品" },
+    })).toEqual([]);
   });
 
   it("證書展延超出提醒窗後，尚未決定的續約不再列出", () => {

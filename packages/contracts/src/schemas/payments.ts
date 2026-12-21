@@ -200,7 +200,15 @@ export const paymentApplicantSnapshotSchema = z.object({
   venueName: z.string().optional(),
   meals: z.array(z.string()).optional(),
   sizeLabel: z.string().optional(),
+  /** 客房數／座位數等規模；舊單可能只寫在 sizeLabel。 */
+  size: z.string().optional(),
+  /** 旅宿含早餐／不含早餐；舊單可從 verificationChecks 回推。 */
+  bf: z.string().optional(),
+  /** 體驗活動含／不含食用品；舊單可從 sizeLabel 或 verificationChecks 回推。 */
+  food: z.string().optional(),
   productItems: z.array(z.object({ zh: z.string(), en: z.string() })).optional(),
+  /** 自訂類別細項。 */
+  wizardExtras: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
   identityKind: z.enum(["group", "renew", "normal"]).optional(),
   identityLabel: z.string().optional(),
   identityExtras: z.record(z.string(), z.string()).optional(),

@@ -358,7 +358,7 @@ export function assertCanApply(
       throw new ClientError("請待承辦確認合約內容後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
     }
   }
-  // 建立／送件要求 PAID＋PREPARED；業者端簽約仍在核定後自動送出。
+  // 建立／送件要求 PAID＋PREPARED；業者端簽約須等核定後確認效期並發出。
   const policy = policyOf(data);
   const status = basicStatus(data, actor);
   const passed = Boolean(status.requiredComplete);

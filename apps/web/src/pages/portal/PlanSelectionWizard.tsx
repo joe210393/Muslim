@@ -286,7 +286,7 @@ export function PlanSelectionWizard() {
       priorDetails: renewalCase.priorDetails,
       priorCardName: renewalCase.priorDetails.planSummaryLabel || renewalCase.priorDetails.wizardCardId,
       nextCardId: cardId || "",
-      nextDetails: { ...details, products: card?.hasProducts ? details.products : [] },
+      nextDetails: { ...details, products: card?.hasProducts ? details.products : [], extras: details.extras },
       nextCardName: card?.name,
     });
   }, [renewMode, renewalCase, cardId, details, card?.name, card?.hasProducts]);
@@ -508,6 +508,11 @@ export function PlanSelectionWizard() {
       return;
     }
     if (step === 3) {
+      if (renewMode && renewalCase?.needsStaffConfirm) {
+        setError("證書效期已調整，請等待承辦確認後再建立續約付款單");
+        showToast("證書效期已調整，請等待承辦確認後再建立續約付款單");
+        return;
+      }
       if (!step3Valid()) {
         const issues = card ? validateCategoryStaffForCode(card.categoryCode, staff, staffExtras()) : [];
         setError(issues.map((item) => item.message).join("、") || "請完成人員資料");
@@ -520,6 +525,7 @@ export function PlanSelectionWizard() {
 
   const nextDisabled =
     busy ||
+    (renewMode && Boolean(renewalCase?.needsStaffConfirm) && step === 3) ||
     (step === 1 && !step1Valid()) ||
     (step === 2 && !step2Valid()) ||
     (step === 3 && !step3Valid());
@@ -542,6 +548,13 @@ export function PlanSelectionWizard() {
             );
           })}
         </div>
+
+        {renewMode && renewalCase?.needsStaffConfirm && step < 4 ? (
+          <p className="pw-note">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p>
+        ) : null}
+        {renewMode && renewalCase?.needsManualConfirm && step < 4 ? (
+          <p className="pw-note">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p>
+        ) : null}
 
         {step === 1 ? (
           <section>
@@ -1023,7 +1036,7 @@ export function PlanSelectionWizard() {
             <button
               type="button"
               className={`pw-next${nextDisabled ? " off" : ""}`}
-              disabled={busy}
+              disabled={nextDisabled}
               onClick={() => onNext()}
             >
               {busy

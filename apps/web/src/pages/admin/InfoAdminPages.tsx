@@ -29,6 +29,9 @@ import {
   contractPrepareRemittanceIssue,
   defaultContractDateFields,
   contractTermDateIssue,
+  contractTermInclusiveDays,
+  taipeiDateString,
+  certificateDefaultUntil,
   CONTRACT_SEAL_RETURN_REASONS,
   reportFieldId,
   siteCheckAcknowledged,
@@ -497,6 +500,46 @@ function RenewalReminderEditor() {
   );
 }
 
+function ContractTermMonthsEditor() {
+  const services = useServices();
+  const client = useQueryClient();
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
+  const [months, setMonths] = useState("12");
+  const [message, setMessage] = useState<Notice>(null);
+  useEffect(() => {
+    if (setting.data) setMonths(String(setting.data.certificateTermMonths));
+  }, [setting.data]);
+  if (!setting.data) return null;
+  return (
+    <Card>
+      <form
+        className="flex flex-wrap items-end gap-3"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const parsed = Number(months);
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 36) {
+            setMessage(failNotice("合約效期請填 1 到 36 個月"));
+            return;
+          }
+          try {
+            await services.saveOperationSetting({ certificateTermMonths: parsed, expectedVersion: setting.data.version });
+            setMessage("已儲存。只影響之後確認合約效期的預設到期日，已簽署合約與已核發證書沒有改。");
+            await client.invalidateQueries({ queryKey: ["operation-setting"] });
+          } catch (error) {
+            setMessage(failNotice(error instanceof ClientError ? error.message : "無法儲存"));
+          }
+        }}
+      >
+        <Field label="合約預設有效月數" hint="確認合約效期時，到期日預設為生效日往後這個月數的前一天。">
+          <TextInput inputMode="numeric" className="w-28" value={months} onChange={(event) => setMonths(event.target.value)} />
+        </Field>
+        <Button type="submit">儲存</Button>
+        <NoticeText notice={message} />
+      </form>
+    </Card>
+  );
+}
+
 export function IssuedContractsPage() {
   const services = useServices();
   const [params, setParams] = useSearchParams();
@@ -541,10 +584,11 @@ export function IssuedContractsPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="合約管理"
-        description="已確認內容（PREPARED）業者尚不可見；已核定後自動送出。業者上傳蓋章 PDF 後先到未核簽約，承辦確認用印才算已簽約。"
+        description="已確認內容（PREPARED）業者尚不可見；核定後須確認合約效期才發出。業者上傳蓋章 PDF 後先到未核簽約，承辦確認用印才算已簽約。"
         actions={<Link to="/admin/contracts/issue" className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline">＋ 確認合約內容</Link>}
       />
       <RenewalReminderEditor />
+      <ContractTermMonthsEditor />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
         {contractAdminTabs.map((item) => (
           <StatCard key={item.id} label={item.label} value={counts[item.id]} active={tab === item.id} onClick={() => selectTab(item.id)} />
@@ -555,7 +599,7 @@ export function IssuedContractsPage() {
           <SectionHeader
             title={`${tabLabel}列表`}
             hint={
-              tab === "prepared" ? "承辦已確認、業者尚不可見。申請已核定後系統會自動送出。"
+              tab === "prepared" ? "承辦已確認、業者尚不可見。申請核定後請確認效期再發出。"
                 : tab === "pending" ? "等業者下載 PDF、蓋章後上傳。用錯可以修改，或收回後重發。"
                 : tab === "pending_seal" ? "業者已上傳蓋章 PDF。請核對用印後確認簽約，或退回請業者重傳。"
                 : tab === "signed" ? "承辦確認用印後才算已簽約。發錯請收回後重發。"
@@ -681,6 +725,86 @@ function ContractPreviewModal({ contractId, onClose }: { contractId: string; onC
   );
 }
 
+function ContractIssueTermForm({
+  item,
+  onIssued,
+  onDatesChange,
+}: {
+  item: NonNullable<Awaited<ReturnType<ReturnType<typeof useServices>["contract"]>>>;
+  onIssued: (text: string) => void;
+  onDatesChange?: (dates: { issuedOn: string; startsOn: string; expiresOn: string }) => void;
+}) {
+  const services = useServices();
+  const client = useQueryClient();
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
+  const application = useQuery({
+    queryKey: ["application", item.applicationId],
+    queryFn: () => services.application(item.applicationId!),
+    enabled: Boolean(item.applicationId),
+  });
+  const months = setting.data?.certificateTermMonths ?? 12;
+  const defaults = defaultContractDateFields({
+    issuedOn: item.fill?.issuedOn || taipeiDateString(),
+    startsOn: item.fill?.startsOn,
+    expiresOn: item.fill?.expiresOn,
+  }, months);
+  const [issuedOn, setIssuedOn] = useState(defaults.issuedOn);
+  const [startsOn, setStartsOn] = useState(defaults.startsOn);
+  const [expiresOn, setExpiresOn] = useState(defaults.expiresOn);
+  const [expiresTouched, setExpiresTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Notice>(null);
+  const days = contractTermInclusiveDays(startsOn, expiresOn);
+  const approved = application.data?.status === "APPROVED";
+  useEffect(() => {
+    onDatesChange?.({ issuedOn, startsOn, expiresOn });
+  }, [issuedOn, startsOn, expiresOn, onDatesChange]);
+  return (
+    <div className="mt-4 space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3">
+      <p className="text-sm font-medium text-amber-950">確認合約效期並發出</p>
+      {!item.applicationId ? <p className="text-sm">這份合約尚未對應申請，核定後才能發出。</p> : null}
+      {item.applicationId && application.isLoading ? <p className="text-sm">載入案件中…</p> : null}
+      {item.applicationId && application.data && !approved ? <p className="text-sm">申請尚未核定，目前還不能發出給業者。</p> : null}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="合約發出日期"><TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} /></Field>
+        <Field label="合約生效日期">
+          <TextInput type="date" value={startsOn} onChange={(event) => {
+            const next = event.target.value;
+            setStartsOn(next);
+            if (!expiresTouched && next) setExpiresOn(certificateDefaultUntil(next, months));
+          }} />
+        </Field>
+        <Field label="合約到期日期">
+          <TextInput type="date" value={expiresOn} onChange={(event) => { setExpiresTouched(true); setExpiresOn(event.target.value); }} />
+        </Field>
+      </div>
+      <p className="text-sm">有效期間 {startsOn || "—"}～{expiresOn || "—"}{days ? ` · 共 ${days} 天` : ""} · 預設 {months} 個月。可先預覽下方完整合約。</p>
+      <Button
+        type="button"
+        disabled={busy || !approved}
+        onClick={async () => {
+          setBusy(true);
+          setMessage(null);
+          try {
+            await services.issuePreparedContract(item.id, { expectedVersion: item.version, issuedOn, startsOn, expiresOn });
+            await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
+            await client.invalidateQueries({ queryKey: ["admin-contracts"] });
+            await invalidateWorkspaceDesk(client);
+            onIssued("已確認效期並發出合約。業者現在可以下載。");
+          } catch (error) {
+            setMessage(failNotice(error instanceof ClientError ? error.message : "發出失敗"));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        確認並發出合約
+      </Button>
+      <NoticeText notice={message} />
+    </div>
+  );
+}
+
 export function IssuedContractDetailPage() {
   const { contractId = "" } = useParams();
   const [params, setParams] = useSearchParams();
@@ -693,19 +817,28 @@ export function IssuedContractDetailPage() {
   const [editing, setEditing] = useState(params.get("edit") === "1");
   const [notice, setNotice] = useState<Notice>(null);
   const [recalling, setRecalling] = useState(false);
+  const [sealing, setSealing] = useState(false);
+  const contractIdRef = useRef(contractId);
+  contractIdRef.current = contractId;
+  const [previewDates, setPreviewDates] = useState<{ issuedOn: string; startsOn: string; expiresOn: string } | null>(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [reasonCode, setReasonCode] = useState<(typeof CONTRACT_SEAL_RETURN_REASONS)[number]["code"]>("MISSING_COMPANY_SEAL");
   const [reasonNote, setReasonNote] = useState("");
   useEffect(() => {
     if (item && item.status !== "ISSUED" && item.status !== "PREPARED") setEditing(false);
   }, [item]);
+  useEffect(() => {
+    setSealing(false);
+    setNotice(null);
+    setReturnOpen(false);
+  }, [contractId]);
   return (
     <div className="space-y-4">
       <AdminPageHeader
         title={item?.contractNo ?? "合約"}
         description={
           item?.status === "PREPARED"
-            ? "此份為內部已確認內容，業者尚不可見；申請已核定後系統會自動送出。仍可修改範本與欄位。"
+            ? "此份為內部已確認內容，業者尚不可見。申請核定後請確認效期，再按「確認並發出合約」。"
             : "待上傳的合約可以改範本和黃底欄位。已經發給廠商的，可以收回；收回後廠商看不到，也不能再上傳。"
         }
         actions={<Link className="text-sm text-[var(--link)] underline" to="/admin/contracts">回到合約管理</Link>}
@@ -733,18 +866,18 @@ export function IssuedContractDetailPage() {
           {item.expiresOn ? (
             <p className="mt-2 text-sm font-medium">
               到期日 {item.expiresOn}
-              {item.certificateValidUntil
-                ? "（與證書效期相同，可於核發證書調整）"
-                : item.fill?.expiresOn
-                  ? "（尚無證書，暫依合約到期日）"
-                  : "（尚無證書，尚未寫入合約到期日）"}
+              {item.fill?.expiresOn ? "（以合約到期日為準）" : "（缺少合約日期，暫依歷史資料相容顯示）"}
             </p>
           ) : null}
+          {item.certificateValidUntil && item.expiresOn && item.certificateValidUntil !== item.expiresOn ? (
+            <p className="mt-2 text-sm text-amber-800">歷史資料的證書到期日與合約到期日不一致。系統不會自動覆寫已簽署合約或已核發證書。</p>
+          ) : null}
+          {item.status === "PREPARED" ? <ContractIssueTermForm item={item} onIssued={setNotice} onDatesChange={setPreviewDates} /> : null}
           {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays) ? (
             <p className="mt-2 text-sm text-amber-800">剩餘約 {daysUntilDateOnly(item.expiresOn)} 天到期，列在「可續約」。續約付款方式尚未定。</p>
           ) : null}
           {item.status === "RENEWED" && item.signedAt ? (() => {
-            const term = consecutiveContractTerm(item.signedAt);
+            const term = consecutiveContractTerm(item.signedAt, item.expiresOn);
             return term ? (
               <p className="mt-2 text-sm text-[var(--muted)]">
                 接續效期建議自舊約到期 {term.previousEndsOn} 隔日：{term.startsOn}～{term.endsOn}（審查可提早完成；新約／新證未到起算日前不算生效）。
@@ -764,20 +897,26 @@ export function IssuedContractDetailPage() {
               <>
                 <Button
                   type="button"
+                  disabled={sealing}
                   onClick={async () => {
+                    const startedId = item.id;
+                    setSealing(true);
                     setNotice(null);
                     try {
                       await services.confirmContractSeal(item.id, { expectedVersion: item.version });
-                      await client.invalidateQueries({ queryKey: ["admin-contract", item.id] });
+                      await client.invalidateQueries({ queryKey: ["admin-contract", startedId] });
                       await client.invalidateQueries({ queryKey: ["admin-contracts"] });
                       await invalidateWorkspaceDesk(client);
-                      setNotice("已確認用印，合約改為已簽約。");
+                      await client.invalidateQueries({ queryKey: ["application"] });
+                      if (contractIdRef.current === startedId) setNotice("已確認用印，合約改為已簽約。");
                     } catch (error) {
-                      setNotice(failNotice(error instanceof ClientError ? error.message : "確認失敗"));
+                      if (contractIdRef.current === startedId) setNotice(failNotice(error instanceof ClientError ? error.message : "確認失敗"));
+                    } finally {
+                      if (contractIdRef.current === startedId) setSealing(false);
                     }
                   }}
                 >
-                  確認用印並簽約
+                  {sealing ? "處理中…" : "確認用印並簽約"}
                 </Button>
                 <Button
                   type="button"
@@ -837,18 +976,52 @@ export function IssuedContractDetailPage() {
               </div>
             </>
           ) : (
-            <ContractBodyViewWithSeals body={item.body} />
+            <ContractBodyViewWithSeals body={item.status === "PREPARED" && previewDates ? applyContractTermDatesToBody(item.body, previewDates) : item.body} />
           )}
           {(item.sealReturns ?? []).length > 0 ? (
             <div className="mt-4 space-y-2">
               <h3 className="font-medium">退回歷程</h3>
               {(item.sealReturns ?? []).map((row) => (
-                <p key={row.id} className="text-sm text-[var(--muted)]">
-                  {formatTaipei(row.returnedAt)} · {row.returnedByName} · 第 {row.contentRevision} 版
-                  {row.uploadedAt ? ` · 原上傳 ${formatTaipei(row.uploadedAt)}` : ""}
-                  · {CONTRACT_SEAL_RETURN_REASONS.find((reason) => reason.code === row.reasonCode)?.label ?? row.reasonCode}
-                  {row.reasonNote ? `：${row.reasonNote}` : ""}
-                </p>
+                <div key={row.id} className="space-y-1">
+                  <p className="text-sm text-[var(--muted)]">
+                    {formatTaipei(row.returnedAt)} · {row.returnedByName} · 第 {row.contentRevision} 版
+                    {row.uploadedAt ? ` · 原上傳 ${formatTaipei(row.uploadedAt)}` : ""}
+                    · {CONTRACT_SEAL_RETURN_REASONS.find((reason) => reason.code === row.reasonCode)?.label ?? row.reasonCode}
+                    {row.reasonNote ? `：${row.reasonNote}` : ""}
+                  </p>
+                  {row.pdfFileId ? (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={async () => {
+                          try {
+                            const file = await services.contractSealReturnDocument(item.id, row.id);
+                            const url = URL.createObjectURL(file.blob);
+                            window.open(url, "_blank", "noopener,noreferrer");
+                          } catch (error) {
+                            setNotice(failNotice(error instanceof ClientError ? error.message : "無法查看退回檔"));
+                          }
+                        }}
+                      >
+                        查看當次回傳 PDF
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={async () => {
+                          try {
+                            await downloadBlob(await services.contractSealReturnDocument(item.id, row.id));
+                          } catch (error) {
+                            setNotice(failNotice(error instanceof ClientError ? error.message : "無法下載退回檔"));
+                          }
+                        }}
+                      >
+                        下載當次回傳 PDF
+                      </Button>
+                    </div>
+                  ) : <p className="text-sm text-[var(--muted)]">這次退回沒有保留原始檔。</p>}
+                </div>
               ))}
             </div>
           ) : null}
@@ -923,6 +1096,7 @@ function ContractReviseForm({
   const [issuedOn, setIssuedOn] = useState(initialDates.issuedOn);
   const [startsOn, setStartsOn] = useState(initialDates.startsOn);
   const [expiresOn, setExpiresOn] = useState(initialDates.expiresOn);
+  const [expiresTouched, setExpiresTouched] = useState(false);
   const [partyBName, setPartyBName] = useState(fill?.partyBName ?? "");
   const [partyBAddress, setPartyBAddress] = useState(fill?.partyBAddress ?? "");
   const [partyBOwner, setPartyBOwner] = useState(fill?.partyBOwner ?? "");
@@ -1158,12 +1332,17 @@ function ContractReviseForm({
           <TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} required={item.status === "ISSUED"} />
         </Field>
         <Field label="合約生效日期">
-          <TextInput type="date" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} required={item.status === "ISSUED"} />
+          <TextInput type="date" value={startsOn} onChange={(event) => {
+            const next = event.target.value;
+            setStartsOn(next);
+            if (!expiresTouched && next) setExpiresOn(certificateDefaultUntil(next, termMonths));
+          }} required={item.status === "ISSUED"} />
         </Field>
         <Field label="合約到期日期">
-          <TextInput type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} required={item.status === "ISSUED"} />
+          <TextInput type="date" value={expiresOn} onChange={(event) => { setExpiresTouched(true); setExpiresOn(event.target.value); }} required={item.status === "ISSUED"} />
         </Field>
       </div>
+      <p className="text-sm">有效期間 {startsOn || "—"}～{expiresOn || "—"}{contractTermInclusiveDays(startsOn, expiresOn) ? ` · 共 ${contractTermInclusiveDays(startsOn, expiresOn)} 天` : ""}</p>
       <p className="text-sm text-[var(--muted)]">
         儲存後會同步寫入系統日期、合約全文與待蓋章 PDF。有效期間依生效日與到期日寫入民國年月日；發出日期欄與立約頁日期跟發出日期一致。
         {item.status === "ISSUED" ? " 若業者已下載舊版，修改後須重新下載最新版。" : ""}
@@ -1252,7 +1431,7 @@ function ContractReviseForm({
 }
 
 function statusNote(status: ContractStatus) {
-  if (status === "PREPARED") return "承辦已確認內容，業者尚不可見。申請已核定後系統會自動送出；此時仍可修改。";
+  if (status === "PREPARED") return "承辦已確認內容，業者尚不可見。申請核定後須確認效期才發出；此時仍可修改。";
   if (status === "ISSUED") return "這份合約已發給業者，還在等下載 PDF、蓋章後上傳。用錯範本或欄位可以直接修改；若要讓業者看不到，請收回。";
   if (status === "PENDING_SEAL") return "業者已上傳蓋章 PDF，等待確認用印。系統不會自動判定簽名或印章是否齊全，請人工核對後再確認簽約。";
   if (status === "SIGNED") return "承辦已確認用印。這份不能直接改內文；若發錯，請收回後重新發送。";
@@ -1270,6 +1449,8 @@ export function IssueContractPage() {
   const [searchParams] = useSearchParams();
   const presetOrgId = searchParams.get("organizationId") ?? "";
   const presetPaymentId = searchParams.get("paymentId") ?? "";
+  const paymentIdRef = useRef(presetPaymentId);
+  paymentIdRef.current = presetPaymentId;
   const fromPayment = Boolean(presetPaymentId);
   const templates = useQuery({ queryKey: ["contract-templates"], queryFn: () => services.contractTemplates() });
   const paymentDesk = useQuery({
@@ -1502,7 +1683,7 @@ export function IssueContractPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="確認合約內容"
-        description="只確認內容與黃底欄位；發出／起算日此階段留空，複審通過隔日才寫入。合約到期日與證書效期一致（核發證書時可選）。核定後系統才自動送出給業者。"
+        description="只確認內容與黃底欄位；發出日此階段留空，複審通過隔日寫入生效日。核定後須確認效期才發出給業者。證書效期繼承已簽署合約。"
         actions={<Link to="/admin/contracts/issue" className="btn rounded-md px-3 py-2 text-sm no-underline">回列表</Link>}
       />
       {prepareMissing ? (
@@ -1531,6 +1712,7 @@ export function IssueContractPage() {
         <form className="mt-4 space-y-4" onSubmit={async (event) => {
           event.preventDefault();
           setSubmitting(true);
+          const startedPaymentId = presetPaymentId;
           try {
             const remittanceIssue = contractPrepareRemittanceIssue(bodySnapshot || autoRenderedBody, issueRemittance);
             if (remittanceIssue) {
@@ -1597,8 +1779,10 @@ export function IssueContractPage() {
             await client.invalidateQueries({ queryKey: ["issuable-organizations"] });
             await client.invalidateQueries({ queryKey: ["payment-desk"] });
             await invalidateWorkspaceDesk(client);
-            setMessage("已確認合約內容。業者尚不可見；申請審核已核定後系統會自動送出。");
-            navigate(`/admin/contracts/issued/${created.id}`);
+            setMessage("已確認合約內容。業者尚不可見；申請核定後請確認效期再發出。");
+            if (paymentIdRef.current === startedPaymentId) {
+              navigate(`/admin/contracts/issued/${created.id}`);
+            }
           } catch (error) {
             setMessage(failNotice(error instanceof ClientError ? error.message : "確認失敗"));
           } finally {

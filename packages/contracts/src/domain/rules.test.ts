@@ -445,12 +445,18 @@ describe("證書與 CSV", () => {
     expect(certificateDefaultUntil("2026-11-23", 12)).toBe("2027-11-22");
     expect(isContractRenewalDue("2026-01-01T00:00:00.000Z", new Date("2026-11-23T00:00:00.000Z"), 60)).toBe(true);
     expect(isContractRenewalDue("2026-01-01T00:00:00.000Z", new Date("2026-11-23T00:00:00.000Z"), 30)).toBe(false);
-    // 有證書時續約窗跟證書到期日，不再跟簽署日＋365 打架
+    // 合約到期日優先於證書到期日；缺少合約日期才相容讀證書
+    expect(resolveContractExpiresOn({
+      signedAt: "2026-01-01T00:00:00.000Z",
+      certificateValidUntil: "2027-01-29",
+      plannedExpiresOn: "2027-12-20",
+    })).toBe("2027-12-20");
     expect(resolveContractExpiresOn({ signedAt: "2026-01-01T00:00:00.000Z", certificateValidUntil: "2027-01-29" })).toBe("2027-01-29");
     expect(isContractOrCertificateRenewalDue({
       status: "SIGNED",
       signedAt: "2025-01-01T00:00:00.000Z",
       certificateValidUntil: "2027-01-29",
+      plannedExpiresOn: "2027-02-10",
     }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(true);
   });
 
@@ -475,7 +481,7 @@ describe("證書與 CSV", () => {
     expect(term?.endsOn).toBe("2028-01-02");
   });
 
-  it("問卷送出或續約完成後不再列續約提醒", () => {
+  it("問卷送出後仍列續約提醒，送出方案或完成後才結束", () => {
     const pending = {
       intentStatus: "PENDING_REMIND" as const,
       nextRemindOn: null,
@@ -487,8 +493,11 @@ describe("證書與 CSV", () => {
     expect(renewalCaseNeedsReminder(pending)).toBe(true);
     expect(renewalCaseListedOnReminder(pending)).toBe(true);
     const surveyed = { ...pending, intentStatus: "WILL_RENEW" as const, surveyStatus: "SUBMITTED" as const };
-    expect(renewalCaseClosed(surveyed)).toBe(true);
-    expect(renewalCaseListedOnReminder(surveyed)).toBe(false);
+    expect(renewalCaseClosed(surveyed)).toBe(false);
+    expect(renewalCaseListedOnReminder(surveyed)).toBe(true);
+    const planSubmitted = { ...surveyed, resultingPaymentId: "22222222-2222-4222-8222-222222222222" };
+    expect(renewalCaseClosed(planSubmitted)).toBe(true);
+    expect(renewalCaseListedOnReminder(planSubmitted)).toBe(false);
     const completed = {
       ...surveyed,
       resultingApplicationId: "11111111-1111-4111-8111-111111111111",

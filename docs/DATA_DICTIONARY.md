@@ -53,10 +53,10 @@
 | Application | 欄位審查 | fieldReviews | field_reviews | json；每項含是否補件、公開意見、內部註記。業者看不到內部註記。申請類別不能勾成要求補件 | 否 | 否 | 審查時寫入 | 中 | 初審由指派承辦勾選，申請類別不可要求補件。現場複審的附件結果另記在 siteChecks |
 | Application | 外部來源 | sourceSystem | source_system | string；與 sourceRecordKey 聯合唯一 | 與 sourceRecordKey 同空或同有 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 外部鍵 | sourceRecordKey | source_record_key | string；不可只用公司名稱去重 | 與 sourceSystem 成對 | 否 | 匯入時成對 | 低 | 匯入寫入 |
-| Application | 續約前案件 | priorApplicationId | prior_application_id | uuid；續約案連回前一申請；效期依前案證書到期日判斷 | 是 | 否 | 否 | 低 | 開續約申請時寫入；既有續約案啟動時補連 |
+| Application | 續約前案件 | priorApplicationId | prior_application_id | uuid；續約案連回前一申請；效期依前案已簽署合約到期日判斷 | 是 | 否 | 否 | 低 | 開續約申請時寫入；既有續約案啟動時補連 |
 | Application | 續約後案件 | successorApplicationId | — | uuid；由後續申請 priorApplicationId 反查；非 DB 欄 | 是 | 計算欄 | 否 | 低 | 列表／詳情帶出 |
 | Application | 續約後案件編號 | successorApplicationNo | — | string；後續續約案件編號 | 是 | 計算欄 | 否 | 低 | 列表／詳情帶出 |
-| Application | 續約已結束 | renewalClosed | — | boolean；已填問卷、已開後續案或續約完成則不再列入續約提醒 | 否 | 計算欄 | 否 | 低 | 列表／詳情計算 |
+| Application | 續約已結束 | renewalClosed | — | boolean；已送出續約方案、已開後續案或續約完成則不再列入續約提醒；問卷送出後仍可繼續選方案 | 否 | 計算欄 | 否 | 低 | 列表／詳情計算 |
 | Application | 續約結果 | renewalOutcome | — | RenewalOutcome；NONE／IN_PROGRESS／COMPLETED／DECLINED；完成後驗證歷程在待續約後顯示已完成續約或未完成續約 | 否 | 計算欄 | 否 | 低 | 列表／詳情計算 |
 | Application | 續約接續效期建議 | consecutiveValidity | — | object；續約案依前案到期隔日＋效期月數預填；非 DB 欄 | 否 | 計算欄 | 否 | 低 | 詳情 API 計算 |
 | Enrollment | 實際時數 | attendedMinutes | attended_minutes | int；0 到課程 durationMinutes；缺席不可為正 | 否 | 否 | 登錄出席時 | 低 | 承辦登錄 |
@@ -98,8 +98,9 @@
 | Certification | 範本鍵 | templateKey | template_key | string；對應 CertificateTemplateKey | 是 | 否 | 否 | 低 | 發證時寫入 |
 | Certification | 證書內文 | bodyHtml | body_html | text；填入欄位後的 HTML 快照 | 是 | 否 | 否 | 低 | 發證時寫入 |
 | Certification | 產品附件 | productAnnex | product_annex | json；產品證書發證當下的中英文品項清單 | 是 | 否 | 否 | 低 | 發證時寫入；下載證書時一併輸出，不回讀後來的申請表 |
-| Certification | 核發日 | issuedOnDate | issued_on_date | date；YYYY-MM-DD，不可晚於到期日 | 否 | 必填 | 必填 | 低 | 管理員可更正 |
-| Certification | 到期日 | validUntilDate | valid_until_date | date；date-only；是否有效依 Asia/Taipei 計算 | 否 | 必填 | 必填 | 低 | 管理員可更正 |
+| Certification | 核發日 | issuedOnDate | issued_on_date | date；YYYY-MM-DD，不可晚於到期日 | 否 | 必填 | 必填 | 低 | 管理員可更正核發日；不可改效期 |
+| Certification | 生效日 | startsOnDate | starts_on_date | date；YYYY-MM-DD；新發證繼承已簽署合約生效日。舊資料可等於核發日 | 是 | 發證時寫入 | 否 | 低 | 發證時依合約帶入，不可獨立修改 |
+| Certification | 到期日 | validUntilDate | valid_until_date | date；date-only；新發證繼承已簽署合約到期日。是否有效依 Asia/Taipei 計算 | 否 | 必填 | 必填 | 低 | 發證時依合約帶入，不可獨立修改 |
 | RenewalCase | 續約意向 | intentStatus | intent_status | RenewalIntentStatus；PENDING_REMIND／WILL_RENEW／DEFERRED／DECLINED | 否 | 系統建立 | 業者決定 | 低 | 業者決定；DECLINED 停催 |
 | RenewalCase | 下次提醒日 | nextRemindOn | next_remind_on | date；效期前 60／30／14／7 階梯 | 是 | 暫不決定時寫入 | 否 | 低 | 暫不決定時重算 |
 | RenewalCase | 成效問卷狀態 | surveyStatus | survey_status | RenewalSurveyStatus；NONE／DRAFT／SUBMITTED；未 SUBMITTED 不可選方案 | 否 | 要續約後 | 送出問卷 | 低 | 業者填寫 |
@@ -174,10 +175,10 @@
 | ContractRecord | 對應申請 | applicationId | application_id | uuid；指向尚未完成合約的申請 | 是 | 否 | 發出時可選 | 中 | 發出後不改 |
 | ContractRecord | 合約標題 | title | title | string；1–200 字 | 否 | 發出時寫入 | 必填 | 低 | 待簽署可改 |
 | ContractRecord | 合約快照 | body | body_snapshot | string；API 欄位 body | 否 | 發出時寫入 | 必填 | 中 | 待上傳可改；已簽約凍結，須先收回 |
-| ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位、勾選，以及發出日 issuedOn、生效日 startsOn、到期日 expiresOn，供修改時帶回 | 是 | 否 | 否 | 中 | 發出與修改時寫入。尚未簽約可改日期；已簽約凍結 |
+| ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位、勾選，以及發出日 issuedOn、生效日 startsOn、到期日 expiresOn，供修改時帶回 | 是 | 否 | 否 | 中 | 確認內容、發出與修改時寫入。尚未簽約可改日期；已簽約凍結。證書效期繼承此快照 |
 | ContractRecord | 內容版次 | contentRevision | content_revision | int；承辦修改合約內文後加一。上傳須對上目前版次 | 否 | 否 | 否 | 低 | 修改內文時加一，不改已簽署合約 |
 | ContractRecord | 已下載內容版次 | downloadedContentRevision | downloaded_content_revision | int；業者下載待蓋章 PDF 時寫入當時內容版次；0＝尚未下載 | 否 | 否 | 否 | 低 | 業者下載時更新；內容版次變更後須重新下載 |
-| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / PENDING_SEAL 未核簽約 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；已核定後改 ISSUED。上傳後先未核簽約，承辦確認用印才已簽約。待上傳可改內文。已發給廠商可收回 |
+| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / PENDING_SEAL 未核簽約 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；核定後須承辦確認效期才改 ISSUED。上傳後先未核簽約，承辦確認用印才已簽約。待上傳可改內文。已發給廠商可收回 |
 | ContractRecord | 簽署人 | signerName | signer_name | string；1–100 字 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 簽署人職稱 | signerTitle | signer_title | string；1–100 字 | 是 | 否 | 簽署必填 | 中 | 簽署時寫入 |
 | ContractRecord | 人像檔 | faceFileId | face_file_id | uuid；JPEG 或 PNG，最短邊 120 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
@@ -199,7 +200,7 @@
 | ContractSealSetting | 負責人小章 Y | personSealY | person_seal_y | float；甲方欄位高度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
 | OperationSetting | 續約提醒天數 | renewalReminderDays | renewal_reminder_days | int；1–365。已簽約且尚未過期、剩餘天數在這個範圍內，才出現在可續約。不改合約本文與狀態 | 否 | 必填 | 否 | 低 | 有 contracts.issue 可改 |
 | OperationSetting | 續約折扣％ | renewalDiscountPercent | renewal_discount_percent | int；0–100。無異動續約一鍵套用＝目錄價×(100−％)/100；0＝不折。不回寫已核准單 | 否 | 必填 | 否 | 低 | 有 payments.manage，在全域設定修改 |
-| OperationSetting | 證書預設月數 | certificateTermMonths | certificate_term_months | int；1–36。只在新發證書時帶出到期日，已核發證書不回寫 | 否 | 必填 | 否 | 低 | 有 applications.decide 可改 |
+| OperationSetting | 合約預設月數 | certificateTermMonths | certificate_term_months | int；1–36。確認合約效期時帶出預設到期日；證書繼承合約效期，不回寫已核發證書 | 否 | 必填 | 否 | 低 | 有 applications.decide 可改 |
 | OperationSetting | 附件大小 | attachmentMaxBytes | attachment_max_bytes | int；1–200 MB。申請附件單檔上限，文件欄可含 PDF、JPEG、PNG、MP4、WebM。照片欄仍只收 JPEG、PNG | 否 | 必填 | 否 | 低 | 有 users.manage，在管理／設定修改 |
 | OperationSetting | 繳費期限天數 | paymentDueDays | payment_due_days | int；1–90。管理員核准方案當天起算，截止於台北時間第 N 天 23:59:59；預設天數待業主確認 | 否 | 必填 | 否 | 低 | 有 payments.manage（方案與收款設定）可改；不回寫已產生的匯款單 |
 | OperationSetting | 收款銀行 | remitBankName | remit_bank_name | string；最多 120 字；未填時匯款單顯示待設定。既有資料可能仍含分行與代碼 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
@@ -256,7 +257,7 @@
 | PaymentRecord | 業者名稱快照 | organizationName | organization_name | string；最多 200 字 | 否 | 登錄時寫入 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 方案 | planId | plan_id | uuid；必須是既有方案 | 否 | 登錄必填 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 方案名稱快照 | planName | plan_name | string；最多 80 字 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
-| PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員與驗證類別／項目勾選；未核案件核定與發約帶入 | 是 | 選方案寫入 | 否 | 中 | 寫入後不改 |
+| PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員、驗證勾選，以及選方案規模／早餐／食用品／產品／自訂細項；續約還原上期方案用 | 是 | 選方案寫入 | 否 | 中 | 寫入後不改 |
 | PaymentRecord | 收款資料快照 | remittance | remittance_snapshot | json；銀行、分行、代碼、帳號、戶名；之後改全域設定不回寫 | 是 | 開立匯款單時寫入 | 否 | 中 | 開單時寫入後不改 |
 | PaymentRecord | 付款金額 | amount | amount | int；新台幣整數元 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款；退回單據＝RECEIPT_RETURNED 待補繳費證明。案件表付款欄：QUOTED 顯示 —，其後為未付款／待補繳費證明／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；會計核帳寫 PAID 並分派承辦；申請仍須承辦確認合約（PREPARED） |

@@ -380,6 +380,7 @@ export const organizationProfileSchema = z.object({
     categoryName: z.string(),
     certificateNo: z.string(),
     issuedOnDate: z.string(),
+    startsOnDate: z.string().nullable().optional(),
     validUntilDate: z.string(),
   })),
   /** 單位上傳的工商登記／許可證等檔案。 */

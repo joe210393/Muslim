@@ -1,4 +1,4 @@
-import { AUDIT_CATEGORIES, TRAINING_CATEGORY_OPTIONS, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, buildQuizInviteEmailCsv, certificateDefaultUntil, courseDeliveryLabels, courseDisplayStatus, courseOccupancyLabel, courseSessionModeLabel, courseStatusLabels, formatSiteReviewSchedule, layoutCertificateRowsHtml, matchCertificateTemplates, parseQuizInviteEmailCsv, planWizardCardById, taipeiDateString, trainingTrackLabels, type ApplicationDetail, type ApplicationListItem, type CourseStatus, type TrainingTrack } from "@mf/contracts";
+import { AUDIT_CATEGORIES, TRAINING_CATEGORY_OPTIONS, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, buildQuizInviteEmailCsv, certificateDefaultUntil, contractTermInclusiveDays, courseDeliveryLabels, courseDisplayStatus, courseOccupancyLabel, courseSessionModeLabel, courseStatusLabels, defaultContractDateFields, formatSiteReviewSchedule, layoutCertificateRowsHtml, matchCertificateTemplates, parseQuizInviteEmailCsv, planWizardCardById, taipeiDateString, trainingTrackLabels, type ApplicationDetail, type ApplicationListItem, type CourseStatus, type TrainingTrack } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
@@ -84,6 +84,7 @@ export function AdminHome() {
     canQuote ? { label: "未核案件", to: "/admin/cases?focus=quoted", count: badge("/admin/cases?focus=quoted")?.count } : null,
     canReconcile ? { label: "未核付款", to: "/admin/cases?focus=payment-review", count: badge("/admin/cases?focus=payment-review")?.count, tone: "a" as const } : null,
     canContract ? { label: "待確認合約", to: "/admin/contracts/issue", count: badge("/admin/contracts/issue")?.count, tone: "a" as const } : null,
+    canContract ? { label: "待確認合約效期", to: "/admin/contracts?tab=prepared", count: badge("/admin/contracts?tab=prepared")?.count, tone: "a" as const } : null,
     canInitial ? { label: "未核申請", to: "/admin/cases?focus=submitted", count: badge("/admin/cases?focus=submitted")?.count, tone: "a" as const } : null,
     canReview ? { label: "未核補件", to: "/admin/cases?focus=supplement", count: badge("/admin/cases?focus=supplement")?.count } : null,
     canSite ? { label: "未核複審", to: "/admin/cases?focus=second-review", count: badge("/admin/cases?focus=second-review")?.count, tone: "a" as const } : null,
@@ -150,7 +151,7 @@ const caseReviewStatuses = [
   ["NEED_SUPPLEMENT", "待補件", "退回業者改指定欄位。改完送回當初要求補件的階段。", "/admin/applications/need-supplement"],
   ["SECOND_REVIEW", "複審中", "初審通過後，指定的複審人員在這裡做現場複審。通過後仍留在案件審查，進入待核定。", "/admin/applications/second-review"],
   ["FINAL_REVIEW", "待核定", "初審和現場複審都過了，由有「核定與發證」的承辦核定或退件；管理員可支援覆寫。", "/admin/applications/final-review"],
-  ["APPROVED", "已核定", "管理員已核定。可依類別／項目發證書。", "/admin/applications/approved"],
+  ["APPROVED", "已核定", "管理員已核定。請先確認合約效期並完成簽約，再核發證書。", "/admin/applications/approved"],
   ["REJECTED", "已退件", "管理員已退件，案件結束。", "/admin/applications/rejected"],
 ] as const;
 
@@ -224,14 +225,34 @@ export function AdminCertificatesPage() {
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [part]);
   const query = useQuery({ queryKey: ["admin-applications", q, "APPROVED", part, page], queryFn: () => services.applications({ q, status: "APPROVED", certification: part, page }) });
+  const mismatches = useQuery({ queryKey: ["contract-term-mismatches"], queryFn: () => services.contractTermMismatches(), enabled: part === "issued" });
   const items = query.data?.items ?? [];
   const meta = query.data?.meta;
   return (
     <div className="space-y-4">
       <AdminPageHeader
         title="電子證書"
-        description="管理員核定後的案件在這裡發證。進入案件選擇證書範本、填證書編號與效期，儲存後移到「已發證」，業者即可下載 PDF。"
+        description="合約確認簽約後的案件在這裡發證。證書效期依已簽署合約自動帶入，儲存後移到「已發證」，業者即可下載 PDF。"
       />
+      {part === "issued" && (mismatches.data?.length ?? 0) > 0 ? (
+        <Card className="space-y-2 border-amber-300 bg-amber-50">
+          <h2 className="font-semibold text-amber-950">歷史合約與證書效期不一致</h2>
+          <p className="text-sm text-amber-950">以下資料只提示、不自動覆寫已簽署合約或已核發證書。請人工確認後再處理。</p>
+          <DataTable columns={["業者", "案件", "合約", "合約效期", "證書", "證書效期", "到期差異"]}>
+            {mismatches.data?.map((row) => (
+              <tr key={`${row.contractId}-${row.certificateNo}`} className={tableRowClass}>
+                <td className="p-3">{row.organizationName}</td>
+                <td className="p-3"><Link className="text-[var(--link)] underline" to={`/admin/applications/${row.applicationId}`}>{row.applicationNo}</Link></td>
+                <td className="p-3">{row.contractNo}</td>
+                <td className="p-3 whitespace-nowrap">{row.contractStartsOn ?? "—"}～{row.contractExpiresOn ?? "—"}</td>
+                <td className="p-3">{row.certificateNo}</td>
+                <td className="p-3 whitespace-nowrap">{row.certificateStartsOn ?? "—"}～{row.certificateExpiresOn}</td>
+                <td className="p-3">{row.endDiffDays == null ? "—" : `${row.endDiffDays} 天`}</td>
+              </tr>
+            ))}
+          </DataTable>
+        </Card>
+      ) : null}
       <SectionHeader
         title={part === "pending" ? "待發證案件" : "已發證案件"}
         hint={meta ? `共 ${meta.total} 件` : undefined}
@@ -241,7 +262,7 @@ export function AdminCertificatesPage() {
       {!query.isLoading && items.length === 0 ? (
         <Empty
           title={part === "pending" ? "沒有待發證案件" : "還沒有已發證案件"}
-          body={part === "pending" ? "核定後尚未發證的案件會出現在這裡。" : "在待發證案件裡發證並儲存後會移到這裡。"}
+          body={part === "pending" ? "已確認簽約、尚未發證的案件會出現在這裡。" : "在待發證案件裡發證並儲存後會移到這裡。"}
         />
       ) : null}
       {items.length > 0 ? (
@@ -275,17 +296,40 @@ export function AdminApplicationDetail() {
   const application = useQuery({
     queryKey: ["application", applicationId],
     queryFn: () => services.application(applicationId),
-    placeholderData: (previous) => previous,
   });
   if (!application.data) return application.isLoading || application.isFetching ? <p>載入中…</p> : <ErrorText message="找不到案件" />;
   const item = application.data;
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["application", applicationId] });
     await client.invalidateQueries({ queryKey: ["events", applicationId] });
+    await client.invalidateQueries({ queryKey: ["admin-contract"] });
     await invalidateWorkspaceDesk(client);
   };
-  const leadMain = item.status === "APPROVED" ? <Card id="case-certificate"><CertificationForm application={item} /></Card> : null;
-  const leadJumps = item.status === "APPROVED" ? [{ id: "case-certificate", label: "核發證書" }] : [];
+  const signed = item.contractStatus === "SIGNED" || item.contractStatus === "RENEWED";
+  const leadMain = item.status === "APPROVED"
+    ? (
+      <>
+        <Card id="case-contract"><CaseContractStage application={item} onChanged={refresh} /></Card>
+        {signed && !item.certificateNo ? <Card id="case-certificate"><CertificationForm application={item} /></Card> : null}
+        {item.certificateNo ? (
+          <Card id="case-certificate-view" className="space-y-2">
+            <h2 className="text-lg font-semibold">電子證書</h2>
+            <p className="text-sm">已核發 <strong>{item.certificateNo}</strong>。生效 {item.startsOnDate ?? item.issuedOnDate ?? "—"}，到期 {item.validUntilDate ?? "—"}。</p>
+            {item.termMismatch ? <p className="text-sm text-amber-800">歷史資料的合約與證書效期不一致。系統不會自動覆寫已簽署合約或已核發證書，請人工確認。</p> : null}
+            {signed && !item.contractExpiresOn ? <p className="text-sm text-amber-800">這份已簽署合約缺少到期日，暫依歷史證書效期相容顯示。系統不會自動覆寫已簽署合約或已核發證書。</p> : null}
+            <Link className="text-sm text-[var(--link)] underline" to="/admin/certificates/issued">查看已發證列表</Link>
+          </Card>
+        ) : null}
+      </>
+    )
+    : null;
+  const leadJumps = item.status === "APPROVED"
+    ? [
+      { id: "case-contract", label: "合約" },
+      ...(signed && !item.certificateNo ? [{ id: "case-certificate", label: "核發證書" }] : []),
+      ...(item.certificateNo ? [{ id: "case-certificate-view", label: "電子證書" }] : []),
+    ]
+    : [];
   const extraMain = <ApplicationHistory applicationId={applicationId} />;
   const extraJumps = [{ id: "case-history", label: "歷程" }];
   return (
@@ -332,6 +376,104 @@ function ApplicationHistory({ applicationId }: { applicationId: string }) {
   );
 }
 
+function CaseContractStage({ application, onChanged }: { application: ApplicationDetail; onChanged: () => Promise<void> }) {
+  const services = useServices();
+  const client = useQueryClient();
+  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
+  const contract = useQuery({
+    queryKey: ["admin-contract", application.contractId],
+    queryFn: () => services.contract(application.contractId!),
+    enabled: Boolean(application.contractId),
+  });
+  const months = setting.data?.certificateTermMonths ?? 12;
+  const defaults = defaultContractDateFields({
+    issuedOn: application.contractIssuedOn || taipeiDateString(),
+    startsOn: application.contractStartsOn,
+    expiresOn: application.contractExpiresOn,
+  }, months);
+  const [issuedOn, setIssuedOn] = useState(defaults.issuedOn);
+  const [startsOn, setStartsOn] = useState(defaults.startsOn);
+  const [expiresOn, setExpiresOn] = useState(defaults.expiresOn);
+  const [expiresTouched, setExpiresTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Notice>(null);
+  useEffect(() => {
+    const next = defaultContractDateFields({
+      issuedOn: application.contractIssuedOn || taipeiDateString(),
+      startsOn: application.contractStartsOn,
+      expiresOn: application.contractExpiresOn,
+    }, months);
+    setIssuedOn(next.issuedOn);
+    setStartsOn(next.startsOn);
+    setExpiresOn(next.expiresOn);
+    setExpiresTouched(false);
+  }, [application.contractIssuedOn, application.contractStartsOn, application.contractExpiresOn, months]);
+  const days = contractTermInclusiveDays(startsOn, expiresOn);
+  const status = application.contractStatus;
+  const contractHref = application.contractId ? `/admin/contracts/issued/${application.contractId}` : "/admin/contracts";
+  if (application.contractId && contract.isLoading) return <p>載入合約中…</p>;
+  return (
+    <div className="space-y-3">
+      <h2 className="text-lg font-semibold">合約</h2>
+      {!application.contractId ? <p className="text-sm">這件已核定，但還沒有對應合約。請先到確認合約內容完成內部確認。</p> : null}
+      {application.contractNo ? <p className="text-sm">合約編號 <strong>{application.contractNo}</strong>{application.contractContentRevision ? ` · 第 ${application.contractContentRevision} 版` : ""}</p> : null}
+      {status === "PREPARED" ? (
+        <>
+          <p className="text-sm text-[var(--muted)]">申請已核定。請確認合約有效期間後再發出；發出前業者不能下載。</p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="合約發出日期"><TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} /></Field>
+            <Field label="合約生效日期">
+              <TextInput type="date" value={startsOn} onChange={(event) => {
+                const next = event.target.value;
+                setStartsOn(next);
+                if (!expiresTouched && next) setExpiresOn(certificateDefaultUntil(next, months));
+              }} />
+            </Field>
+            <Field label="合約到期日期">
+              <TextInput type="date" value={expiresOn} onChange={(event) => { setExpiresTouched(true); setExpiresOn(event.target.value); }} />
+            </Field>
+          </div>
+          <p className="text-sm">有效期間 {startsOn || "—"}～{expiresOn || "—"}{days ? ` · 共 ${days} 天` : ""} · 預設 {months} 個月</p>
+          <div className="flex flex-wrap gap-2">
+            <Link className="text-sm text-[var(--link)] underline" to={contractHref}>預覽完整合約</Link>
+            <Button
+              type="button"
+              disabled={busy || !contract.data}
+              onClick={async () => {
+                if (!contract.data) return;
+                setBusy(true);
+                setMessage(null);
+                try {
+                  await services.issuePreparedContract(contract.data.id, {
+                    expectedVersion: contract.data.version,
+                    issuedOn,
+                    startsOn,
+                    expiresOn,
+                  });
+                  await client.invalidateQueries({ queryKey: ["admin-contract", contract.data.id] });
+                  await onChanged();
+                  setMessage("已確認效期並發出合約。業者現在可以下載。");
+                } catch (error) {
+                  setMessage(failNotice(error instanceof ClientError ? error.message : "發出失敗"));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              確認並發出合約
+            </Button>
+          </div>
+        </>
+      ) : null}
+      {status === "ISSUED" ? <p className="text-sm">合約已發出，等待業者下載、用印並回傳。尚未簽約前可修改未簽約合約。</p> : null}
+      {status === "PENDING_SEAL" ? <p className="text-sm">業者已上傳蓋章合約。請審核用印，確認簽約或退回重傳。若要改日期，請先退回或收回。</p> : null}
+      {status === "SIGNED" || status === "RENEWED" ? <p className="text-sm">已確認簽約，合約效期已鎖定。生效 {application.contractStartsOn ?? "—"}，到期 {application.contractExpiresOn ?? "—"}。</p> : null}
+      {application.contractId && status !== "PREPARED" ? <Link className="text-sm text-[var(--link)] underline" to={contractHref}>{status === "PENDING_SEAL" ? "審核合約" : "查看合約"}</Link> : null}
+      <NoticeText notice={message} />
+    </div>
+  );
+}
+
 function CertificationForm({ application }: { application: ApplicationDetail }) {
   const services = useServices();
   const client = useQueryClient();
@@ -344,41 +486,30 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
     mealDrink: Boolean(application.formData.mealDrink),
     mealSnack: Boolean(application.formData.mealSnack),
   });
-  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
-  const [months, setMonths] = useState("12");
-  const [untilTouched, setUntilTouched] = useState(false);
+  const startsOnDate = application.contractStartsOn ?? application.startsOnDate ?? "";
+  const validUntilDate = application.contractExpiresOn ?? application.validUntilDate ?? "";
   const [form, setForm] = useState({
     certificateNo: application.certificateNo ?? "",
-    issuedOnDate: application.issuedOnDate ?? "",
-    validUntilDate: application.validUntilDate ?? "",
+    issuedOnDate: application.issuedOnDate || taipeiDateString(),
     templateKey: application.templateKey ?? matched[0]?.key ?? "",
   });
   const [message, setMessage] = useState<Notice>(null);
   const consecutive = application.consecutiveValidity;
-  useEffect(() => {
-    if (!setting.data || application.certificateNo) return;
-    setMonths(String(setting.data.certificateTermMonths));
-    setForm((current) => {
-      if (current.issuedOnDate) return current;
-      if (consecutive) {
-        return { ...current, issuedOnDate: consecutive.issuedOnDate, validUntilDate: consecutive.validUntilDate };
-      }
-      const issued = taipeiDateString();
-      return { ...current, issuedOnDate: issued, validUntilDate: certificateDefaultUntil(issued, setting.data.certificateTermMonths) };
-    });
-  }, [setting.data, application.certificateNo, consecutive]);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const days = contractTermInclusiveDays(startsOnDate, validUntilDate);
   return (
     <div className="space-y-2">
       <h2 className="text-lg font-semibold">核發證書</h2>
-      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發前須合約已確認簽約。產品證書下載會附上發證當時的產品清單。核發日／到期日可自行選擇；合約到期日與證書到期日一致。</p>
+      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發前須合約已確認簽約。產品證書下載會附上發證當時的產品清單。</p>
+      <p className="text-sm">對應合約 {application.contractNo ?? "—"} · 已簽署版次 {application.contractContentRevision ?? "—"}</p>
+      <p className="text-sm">合約生效 {startsOnDate || "—"} · 合約到期 {validUntilDate || "—"}</p>
       {consecutive && !application.certificateNo ? (
         <p className="text-sm text-[var(--muted)]">
-          續約案效期：前案 {application.priorApplicationNo ?? "前案"} 到期 {consecutive.previousEndsOn} 的隔日起算（{consecutive.issuedOnDate}～{consecutive.validUntilDate}）。核發日須在前案效期之後；未到起算日會顯示「尚未生效」。
+          續約案效期：前案 {application.priorApplicationNo ?? "前案"} 到期 {consecutive.previousEndsOn} 的隔日起算。核發日須在前案效期之後；未到起算日會顯示「尚未生效」。
         </p>
       ) : null}
-      {application.certificateNo ? <p className="text-sm">目前已發證：<strong>{application.certificateNo}</strong>。重新儲存會更新這張證書。</p> : null}
+      {application.certificateNo ? <p className="text-sm">目前已發證：<strong>{application.certificateNo}</strong>。重新儲存只可更新編號、核發日與範本。</p> : null}
       {matched.length === 0 ? <p className="text-sm text-[var(--danger)]">找不到對應證書範本，請先確認申請項目。</p> : null}
       <Field label="證書範本">
         <SelectInput value={form.templateKey} onChange={(event) => setForm({ ...form, templateKey: event.target.value })}>
@@ -387,53 +518,19 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
           ))}
         </SelectInput>
       </Field>
-      <Field label="預設效期（月）" hint="只在還沒發過的證書帶出到期日。到期日是核發日往後這個月數的前一天，仍可改。已核發的證書不會被改。">
-        <div className="flex flex-wrap items-center gap-2">
-          <TextInput className="w-28" inputMode="numeric" value={months} onChange={(event) => {
-            const next = event.target.value;
-            setMonths(next);
-            const count = Number(next);
-            if (!untilTouched && form.issuedOnDate && Number.isInteger(count) && count >= 1 && count <= 36) {
-              setForm({ ...form, validUntilDate: certificateDefaultUntil(form.issuedOnDate, count) });
-            }
-          }} />
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={async () => {
-              const count = Number(months);
-              if (!setting.data || !Number.isInteger(count) || count < 1 || count > 36) {
-                setMessage(failNotice("證書效期請填 1 到 36 個月"));
-                return;
-              }
-              try {
-                await services.saveOperationSetting({ certificateTermMonths: count, expectedVersion: setting.data.version });
-                setMessage("已儲存預設效期。已核發的證書沒有改。");
-                await client.invalidateQueries({ queryKey: ["operation-setting"] });
-              } catch (error) {
-                setMessage(failNotice(error instanceof ClientError ? error.message : "無法儲存預設效期"));
-              }
-            }}
-          >
-            儲存預設
-          </Button>
-        </div>
-      </Field>
       <Field label="證書編號" required hint="必填。選好日期後仍須填編號才能發證。">
         <TextInput value={form.certificateNo} onChange={(event) => setForm({ ...form, certificateNo: event.target.value })} placeholder="例如 ICD2026MFTA001" autoComplete="off" />
       </Field>
-      <Field label="核發日" required><TextInput type="date" value={form.issuedOnDate} onChange={(event) => {
-        const issuedOnDate = event.target.value;
-        const count = Number(months);
-        setForm({
-          ...form,
-          issuedOnDate,
-          validUntilDate: !untilTouched && Number.isInteger(count) && count >= 1 ? certificateDefaultUntil(issuedOnDate, count) : form.validUntilDate,
-        });
-      }} /></Field>
-      <Field label="到期日" required hint="此日＝證書效期，也作為合約／續約提醒的到期日。可手動調整；進入續約提醒窗（預設到期前 60 天）後業者「續約提醒」才會出現此證。">
-        <TextInput type="date" value={form.validUntilDate} onChange={(event) => { setUntilTouched(true); setForm({ ...form, validUntilDate: event.target.value }); }} />
+      <Field label="證書核發日期" required>
+        <TextInput type="date" value={form.issuedOnDate} onChange={(event) => setForm({ ...form, issuedOnDate: event.target.value })} />
       </Field>
+      <Field label="證書生效日期" hint="證書有效期間依已簽署合約自動帶入。如需調整，請先處理合約效期變更。">
+        <TextInput type="date" value={startsOnDate} readOnly />
+      </Field>
+      <Field label="證書到期日期" hint="證書有效期間依已簽署合約自動帶入。如需調整，請先處理合約效期變更。">
+        <TextInput type="date" value={validUntilDate} readOnly />
+      </Field>
+      <p className="text-sm">證書有效期間 {startsOnDate || "—"}～{validUntilDate || "—"}{days ? ` · 共 ${days} 天` : ""}</p>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -455,17 +552,14 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
               setMessage(failNotice("請選擇核發日"));
               return;
             }
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(form.validUntilDate)) {
-              setMessage(failNotice("請選擇到期日"));
-              return;
-            }
             setBusy(true);
             setMessage(null);
             try {
               const saved = await services.saveCertification(application.id, {
                 certificateNo: form.certificateNo.trim(),
                 issuedOnDate: form.issuedOnDate,
-                validUntilDate: form.validUntilDate,
+                startsOnDate,
+                validUntilDate,
                 templateKey: form.templateKey.trim() || undefined,
               });
               await client.invalidateQueries({ queryKey: ["application", application.id] });
@@ -473,7 +567,7 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
               await client.invalidateQueries({ queryKey: ["renewals"] });
               await client.invalidateQueries({ queryKey: ["contracts"] });
               await invalidateWorkspaceDesk(client);
-              setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。合約／續約到期日已對齊此證書效期。`);
+              setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。證書效期已繼承已簽署合約。`);
               setPreviewHtml(saved.bodyHtml ?? null);
             } catch (error) {
               setMessage(failNotice(error instanceof ClientError ? error.message : "登錄失敗"));

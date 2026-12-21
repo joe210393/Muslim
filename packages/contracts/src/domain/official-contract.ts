@@ -492,6 +492,48 @@ export function plannedExpiresOnFromFill(fill: { expiresOn?: string | null } | n
   return DATE_ONLY.test(value) ? value : null;
 }
 
+/** 從填寫快照讀出合約生效日；空白時可退回發出日。 */
+export function plannedStartsOnFromFill(
+  fill: { startsOn?: string | null; issuedOn?: string | null } | null | undefined,
+): string | null {
+  const startsOn = (fill?.startsOn ?? "").trim();
+  if (DATE_ONLY.test(startsOn)) return startsOn;
+  const issuedOn = (fill?.issuedOn ?? "").trim();
+  return DATE_ONLY.test(issuedOn) ? issuedOn : null;
+}
+
+/** 有效期間總天數（含起迄日）。日期無效或到期早於生效時回 null。 */
+export function contractTermInclusiveDays(startsOn: string, expiresOn: string): number | null {
+  if (!DATE_ONLY.test(startsOn) || !DATE_ONLY.test(expiresOn) || expiresOn < startsOn) return null;
+  return Math.round((Date.parse(expiresOn) - Date.parse(startsOn)) / 86_400_000) + 1;
+}
+
+export function signedContractStatus(status: string | null | undefined): boolean {
+  return status === "SIGNED" || status === "RENEWED" || status === "NOT_RENEWED";
+}
+
+/** 合約與證書效期是否不一致。缺合約日期的歷史資料不算異常覆寫對象。 */
+export function contractCertificateTermMismatch(input: {
+  contractStartsOn?: string | null;
+  contractExpiresOn?: string | null;
+  certificateStartsOn?: string | null;
+  certificateExpiresOn?: string | null;
+}): { mismatch: boolean; startDiffDays: number | null; endDiffDays: number | null } {
+  const contractStartsOn = (input.contractStartsOn ?? "").trim();
+  const contractExpiresOn = (input.contractExpiresOn ?? "").trim();
+  const certificateStartsOn = (input.certificateStartsOn ?? "").trim();
+  const certificateExpiresOn = (input.certificateExpiresOn ?? "").trim();
+  if (!DATE_ONLY.test(contractStartsOn) || !DATE_ONLY.test(contractExpiresOn) || !DATE_ONLY.test(certificateExpiresOn)) {
+    return { mismatch: false, startDiffDays: null, endDiffDays: null };
+  }
+  const startDiffDays = DATE_ONLY.test(certificateStartsOn)
+    ? Math.round((Date.parse(certificateStartsOn) - Date.parse(contractStartsOn)) / 86_400_000)
+    : null;
+  const endDiffDays = Math.round((Date.parse(certificateExpiresOn) - Date.parse(contractExpiresOn)) / 86_400_000);
+  const mismatch = (startDiffDays !== null && startDiffDays !== 0) || endDiffDays !== 0;
+  return { mismatch, startDiffDays, endDiffDays };
+}
+
 /**
  * 修改頁預設日期：生效日空白時沿用發出日；到期日空白時用生效日往後 N 個月的前一天。
  * 不改已寫入快照的值。
@@ -1017,18 +1059,21 @@ export function contractExpiryDateOnly(signedAtIso: string): string {
 
 /**
  * 續約後下一期合約效期：起算＝舊約到期隔日；結束＝起算再加一年（365 日）。
- * 僅計算建議區間；尚未改寫 signedAt／合約主狀態機。
+ * 優先使用合約到期日；缺少合約日期時才退回簽署日＋365。
  */
-export function consecutiveContractTerm(signedAtIso: string): {
+export function consecutiveContractTerm(signedAtIso: string, expiresOn?: string | null): {
   previousEndsOn: string;
   startsOn: string;
   endsOn: string;
 } | null {
-  if (!signedAtIso) return null;
-  const previousEndsOn = contractExpiryDateOnly(signedAtIso);
+  if (!signedAtIso && !(expiresOn && DATE_ONLY.test(expiresOn))) return null;
+  const previousEndsOn = expiresOn && DATE_ONLY.test(expiresOn)
+    ? expiresOn
+    : (signedAtIso ? contractExpiryDateOnly(signedAtIso) : null);
+  if (!previousEndsOn) return null;
   const startsOn = dayAfterDateOnly(previousEndsOn);
   const endsOn = addDaysDateOnly(startsOn, CONTRACT_TERM_DAYS);
-  if (!previousEndsOn || !startsOn || !endsOn) return null;
+  if (!startsOn || !endsOn) return null;
   return { previousEndsOn, startsOn, endsOn };
 }
 
@@ -1045,18 +1090,20 @@ export function isContractRenewalDue(signedAtIso: string | null | undefined, now
 }
 
 /**
- * 合約／續約用的到期日：有證書時以證書到期日為準（與核發效期對齊，可在核發表調整）；
- * 尚無證書時先用承辦寫入的合約到期日，再退回簽署日＋365。
+ * 合約／續約用的到期日：
+ * 1. 合約快照到期日（已簽署或尚未簽署都優先）
+ * 2. 缺少合約日期的歷史資料，才用證書到期日或簽署日＋365
+ * 不得讓後續修改的證書日期改變已簽署合約的實際有效期限。
  */
 export function resolveContractExpiresOn(input: {
   signedAt?: string | null;
   certificateValidUntil?: string | null;
   plannedExpiresOn?: string | null;
 }): string | null {
-  const cert = (input.certificateValidUntil || "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(cert)) return cert;
   const planned = (input.plannedExpiresOn || "").trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(planned)) return planned;
+  const cert = (input.certificateValidUntil || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cert)) return cert;
   if (input.signedAt) return contractExpiryDateOnly(input.signedAt);
   return null;
 }
@@ -1072,7 +1119,7 @@ export function isExpiryDateRenewalDue(
   return days >= 0 && days <= windowDays;
 }
 
-/** 合約是否可續約：優先已算好的到期日，否則證書、承辦到期日、簽署日＋365。 */
+/** 合約是否可續約：優先已算好的到期日，否則合約到期日、歷史相容日期。 */
 export function isContractOrCertificateRenewalDue(input: {
   signedAt?: string | null;
   certificateValidUntil?: string | null;

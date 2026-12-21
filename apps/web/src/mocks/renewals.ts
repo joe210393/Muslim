@@ -7,12 +7,14 @@ import {
   emptyRenewalSurveyAnswers,
   nextRenewalRemindOn,
   paymentApplicantSnapshotSchema,
+  restoreWizardDetailsFromSnapshot,
   renewalApplicantCanContinue,
   renewalPendingOutsideWindow,
   renewalPriorDetailsSchema,
   renewalSurveyAnswersSchema,
   renewalSurveyDraftSchema,
   saveRenewalSurveySchema,
+  resolveContractExpiresOn,
   type DemoDataset,
   type RenewalCaseItem,
   type RenewalIntentStatus,
@@ -77,16 +79,17 @@ function priorFromPayment(
   const staff = (s?.staff as unknown as Record<string, unknown> | undefined)
     ?? (categoryCode ? (staffMap[categoryCode] as Record<string, unknown> | undefined) : undefined)
     ?? {};
-  const sizeParts = String(s?.sizeLabel ?? "").split(/[／/]/);
+  const details = restoreWizardDetailsFromSnapshot(s);
   const prior = renewalPriorDetailsSchema.parse({
     wizardCardId: s?.wizardCardId ?? "",
     planSummaryLabel: s?.planSummaryLabel ?? payment?.planName ?? "",
-    venue: s?.venueName ?? "",
-    meals: s?.meals ?? [],
-    size: sizeParts[0]?.trim() || "",
-    bf: "",
-    food: "",
-    products: s?.productItems ?? [],
+    venue: details.venue,
+    meals: details.meals,
+    size: details.size,
+    bf: details.bf,
+    food: details.food,
+    products: details.products,
+    extras: details.extras,
     organizationName: s?.organizationName ?? org?.organizationName ?? "",
     organizationNameEn: s?.organizationNameEn ?? org?.organizationNameEn ?? "",
     address: s?.address ?? org?.address ?? "",
@@ -106,6 +109,16 @@ function priorFromPayment(
     contractId: contract?.id ?? null,
     needsManualConfirm,
   };
+}
+
+function mockRenewalUntil(platform: PlatformState, cert: DemoDataset["certifications"][number]): string {
+  const contract = platform.contracts.find((item) => item.applicationId === cert.applicationId && (item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED"))
+    ?? platform.contracts.find((item) => item.applicationId === cert.applicationId && item.status !== "VOID");
+  return resolveContractExpiresOn({
+    signedAt: contract?.signedAt ?? null,
+    certificateValidUntil: cert.validUntilDate,
+    plannedExpiresOn: contract?.fill?.expiresOn ?? null,
+  }) ?? cert.validUntilDate;
 }
 
 function present(platform: PlatformState, data: DemoDataset, row: MockRenewalCase, windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): RenewalCaseItem {
@@ -151,11 +164,15 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
   const certs = data.certifications.filter((item) => orgApps.has(item.applicationId));
 
   for (const cert of certs) {
-    const remaining = daysUntilDateOnly(cert.validUntilDate);
+    const until = mockRenewalUntil(platform, cert);
+    const remaining = daysUntilDateOnly(until);
     const existing = cases.find((item) => item.certificationId === cert.id);
     const successor = data.applications.find((item) => item.priorApplicationId === cert.applicationId);
     if (successor) {
       if (existing) {
+        const app = data.applications.find((item) => item.id === cert.applicationId);
+        const category = data.categories.find((item) => item.id === app?.categoryId);
+        existing.priorDetails = priorFromPayment(platform, data, organizationId, cert.applicationId, category?.code).prior;
         existing.resultingApplicationId = successor.id;
         const successorCert = data.certifications.find((item) => item.applicationId === successor.id);
         if (successorCert && !existing.completedAt) existing.completedAt = new Date().toISOString();
@@ -179,7 +196,7 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
         priorPaymentId: built.paymentId,
         certificateNo: cert.certificateNo,
         certificateIssuedOn: cert.issuedOnDate,
-        certificateValidUntil: cert.validUntilDate,
+        certificateValidUntil: until,
         planSummaryLabel: built.label,
         priorDetails: built.prior,
         intentStatus: "PENDING_REMIND",
@@ -197,12 +214,12 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
     } else {
       existing.certificateNo = cert.certificateNo;
       existing.certificateIssuedOn = cert.issuedOnDate;
-      existing.certificateValidUntil = cert.validUntilDate;
+      existing.certificateValidUntil = until;
       existing.contractId = existing.contractId ?? built.contractId;
       existing.priorPaymentId = built.paymentId;
       existing.planSummaryLabel = built.needsManualConfirm ? "" : (built.label || existing.planSummaryLabel);
       if (!built.needsManualConfirm) existing.priorDetails = built.prior;
-      if (existing.intentStatus === "DEFERRED") existing.nextRemindOn = nextRenewalRemindOn(cert.validUntilDate);
+      if (existing.intentStatus === "DEFERRED") existing.nextRemindOn = nextRenewalRemindOn(until);
     }
   }
 
@@ -309,6 +326,13 @@ export function adminGetRenewalCase(platform: PlatformState, data: DemoDataset, 
 
 export function listAdminRenewalCases(platform: PlatformState, data: DemoDataset): RenewalCaseItem[] {
   const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+  for (const row of ensureRenewalCases(platform)) {
+    const cert = row.certificationId ? data.certifications.find((item) => item.id === row.certificationId) : null;
+    if (!cert) continue;
+    const until = mockRenewalUntil(platform, cert);
+    row.certificateValidUntil = until;
+    if (row.intentStatus === "DEFERRED") row.nextRemindOn = nextRenewalRemindOn(until);
+  }
   return ensureRenewalCases(platform)
     .slice()
     .sort((a, b) => a.certificateValidUntil.localeCompare(b.certificateValidUntil))

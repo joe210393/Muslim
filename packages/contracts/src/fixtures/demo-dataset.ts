@@ -272,6 +272,7 @@ export type DemoDataset = {
     applicationId: string;
     certificateNo: string;
     issuedOnDate: string;
+    startsOnDate?: string | null;
     validUntilDate: string;
     templateKey?: string | null;
     bodyHtml?: string | null;
@@ -840,6 +841,7 @@ export function buildDemoDataset(): DemoDataset {
         applicationId: application.id,
         certificateNo: `DEMO-${application.applicationNo}`,
         issuedOnDate: expired ? "2025-01-01" : "2026-09-01",
+        startsOnDate: expired ? "2025-01-01" : "2026-09-01",
         validUntilDate: expired ? "2026-01-01" : nearRenewal ? "2027-01-29" : "2027-08-31",
         registeredById: admin.id,
         registeredAt: isoDaysBefore(1),

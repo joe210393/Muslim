@@ -34,6 +34,10 @@ import {
   normalizeCategoryStaffMap,
   paymentApplicantSnapshotSchema,
   snapshotPayload,
+  contractFillSnapshotSchema,
+  plannedExpiresOnFromFill,
+  plannedStartsOnFromFill,
+  contractCertificateTermMismatch,
   taipeiYear,
   validateCategoryStaffForCode,
   validateDraft,
@@ -185,7 +189,7 @@ const SEED_FORM_KEYS = new Set<string>([
 
 type Tx = Prisma.TransactionClient;
 
-const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, validUntilDate: true, templateKey: true, renewalCase: { select: { intentStatus: true, surveyStatus: true, resultingPaymentId: true, resultingApplicationId: true, completedAt: true } } } }, priorApplication: { select: { id: true, applicationNo: true } }, renewalApplications: { select: { id: true, applicationNo: true, certification: { select: { id: true } } }, orderBy: { createdAt: "desc" }, take: 1 }, contracts: { where: { status: { in: ["SIGNED", "RENEWED", "NOT_RENEWED"] } }, select: { status: true }, orderBy: { updatedAt: "desc" }, take: 1 } } satisfies Prisma.ApplicationInclude;
+const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, startsOnDate: true, validUntilDate: true, templateKey: true, renewalCase: { select: { intentStatus: true, surveyStatus: true, resultingPaymentId: true, resultingApplicationId: true, completedAt: true } } } }, priorApplication: { select: { id: true, applicationNo: true } }, renewalApplications: { select: { id: true, applicationNo: true, certification: { select: { id: true } } }, orderBy: { createdAt: "desc" }, take: 1 }, contracts: { where: { status: { not: "VOID" } }, select: { id: true, contractNo: true, status: true, contentRevision: true, fillSnapshot: true }, orderBy: { updatedAt: "desc" }, take: 1 } } satisfies Prisma.ApplicationInclude;
 
 function contractIsSignedStatus(status: ContractStatus) {
   return status === ContractStatus.SIGNED || status === ContractStatus.RENEWED;
@@ -459,8 +463,46 @@ function contentOf(app: {
 }
 
 
+function currentContractOf(app: Prisma.ApplicationGetPayload<{ include: typeof listInclude }>, staff: boolean) {
+  const contract = app.contracts[0] ?? null;
+  if (!contract) return null;
+  if (!staff && contract.status === ContractStatus.PREPARED) return null;
+  return contract;
+}
+
+function contractTermFields(app: Prisma.ApplicationGetPayload<{ include: typeof listInclude }>, staff: boolean) {
+  const contract = currentContractOf(app, staff);
+  const fill = contract ? contractFillSnapshotSchema.safeParse(contract.fillSnapshot) : null;
+  const contractStartsOn = fill?.success ? plannedStartsOnFromFill(fill.data) : null;
+  const contractExpiresOn = fill?.success ? plannedExpiresOnFromFill(fill.data) : null;
+  const contractIssuedOn = fill?.success && /^\d{4}-\d{2}-\d{2}$/.test(fill.data.issuedOn) ? fill.data.issuedOn : null;
+  const certificateStartsOn = app.certification?.startsOnDate || app.certification?.issuedOnDate || null;
+  const signed = contract && (contract.status === ContractStatus.SIGNED || contract.status === ContractStatus.RENEWED || contract.status === ContractStatus.NOT_RENEWED);
+  const mismatch = signed && app.certification
+    ? contractCertificateTermMismatch({
+      contractStartsOn,
+      contractExpiresOn,
+      certificateStartsOn,
+      certificateExpiresOn: app.certification.validUntilDate,
+    }).mismatch
+    : false;
+  return {
+    startsOnDate: app.certification?.startsOnDate ?? (app.certification ? app.certification.issuedOnDate : null),
+    contractId: contract?.id ?? null,
+    contractNo: contract?.contractNo ?? null,
+    contractStatus: contract?.status ?? null,
+    contractIssuedOn,
+    contractStartsOn,
+    contractExpiresOn,
+    contractContentRevision: contract?.contentRevision ?? null,
+    termMismatch: mismatch,
+  };
+}
+
 export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof listInclude }>, actor?: Actor) {
   const staff = !actor || actor.role !== UserRole.APPLICANT;
+  const signedContract = app.contracts.find((row) => row.status === ContractStatus.SIGNED || row.status === ContractStatus.RENEWED || row.status === ContractStatus.NOT_RENEWED);
+  const term = contractTermFields(app, staff);
   return {
     id: app.id,
     applicationNo: app.applicationNo,
@@ -481,8 +523,17 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
     siteReviewScheduledAt: iso(app.siteReviewScheduledAt),
     certificateNo: app.certification?.certificateNo ?? null,
     issuedOnDate: app.certification?.issuedOnDate ?? null,
+    startsOnDate: term.startsOnDate,
     validUntilDate: app.certification?.validUntilDate ?? null,
     templateKey: app.certification?.templateKey ?? null,
+    contractId: term.contractId,
+    contractNo: term.contractNo,
+    contractStatus: term.contractStatus,
+    contractIssuedOn: term.contractIssuedOn,
+    contractStartsOn: term.contractStartsOn,
+    contractExpiresOn: term.contractExpiresOn,
+    contractContentRevision: term.contractContentRevision,
+    termMismatch: term.termMismatch,
     version: app.version,
     submittedAt: iso(app.submittedAt),
     updatedAt: app.updatedAt.toISOString(),
@@ -497,7 +548,6 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
       || app.certification?.renewalCase?.completedAt
       || app.certification?.renewalCase?.resultingApplicationId
       || app.certification?.renewalCase?.resultingPaymentId
-      || app.certification?.renewalCase?.surveyStatus === "SUBMITTED"
       || app.certification?.renewalCase?.intentStatus === "DECLINED",
     ),
     renewalOutcome: resolveRenewalOutcome({
@@ -508,7 +558,7 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
       completedAt: app.certification?.renewalCase?.completedAt,
       successorApplicationId: app.renewalApplications[0]?.id ?? null,
       successorCertified: Boolean(app.renewalApplications[0]?.certification),
-      contractStatus: app.contracts[0]?.status ?? null,
+      contractStatus: signedContract?.status ?? null,
     }),
   };
 }
@@ -546,7 +596,10 @@ export async function listApplications(actor: Actor, query: { q?: string; status
   }
   const where: Prisma.ApplicationWhereInput = { ...scopeWhere(actor) };
   if (query.status) where.status = query.status as never;
-  if (query.certification === "pending") where.certification = { is: null };
+  if (query.certification === "pending") {
+    where.certification = { is: null };
+    where.contracts = { some: { status: { in: [ContractStatus.SIGNED, ContractStatus.RENEWED] } } };
+  }
   if (query.certification === "issued") where.certification = { isNot: null };
   if (query.categoryId) where.categoryId = query.categoryId;
   if (actor.role === UserRole.ADMIN && query.assignedToId) where.assignedToId = query.assignedToId;

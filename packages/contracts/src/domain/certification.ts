@@ -82,10 +82,12 @@ export function validateCertificationDates(issuedOnDate: string, validUntilDate:
 export function certificationValidity(input: {
   issuedOnDate: string;
   validUntilDate: string;
+  startsOnDate?: string | null;
   today?: string;
 }): { isCurrent: boolean; label: string } {
   const today = input.today ?? taipeiDateString();
-  if (today < input.issuedOnDate) return { isCurrent: false, label: "尚未生效" };
+  const startsOn = (input.startsOnDate && DATE_ONLY.test(input.startsOnDate) ? input.startsOnDate : input.issuedOnDate);
+  if (today < startsOn) return { isCurrent: false, label: "尚未生效" };
   if (today > input.validUntilDate) return { isCurrent: false, label: "已逾效期" };
   return { isCurrent: true, label: "效期內" };
 }

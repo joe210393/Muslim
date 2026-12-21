@@ -46,6 +46,7 @@ import {
   contractTemplateWriteSchema,
   certificateTemplateWriteSchema,
   issueContractSchema,
+  issuePreparedContractSchema,
   reviseContractSchema,
   voidContractSchema,
   sealReviewContractSchema,
@@ -1008,6 +1009,7 @@ export function createApp() {
   api.post("/admin/contract-templates/:id/activate", route(async (req, res) => ok(res, req, await contracts.activateTemplate(await requireActor(req), String(req.params.id)))));
   api.patch("/admin/contract-templates/:id", route(async (req, res) => ok(res, req, await contracts.saveTemplate(await requireActor(req), String(req.params.id), contractTemplateWriteSchema.parse(req.body)))));
   api.get("/admin/contracts", route(async (req, res) => ok(res, req, await contracts.listAdminContracts(await requireActor(req)))));
+  api.get("/admin/contracts/term-mismatches", route(async (req, res) => ok(res, req, await contracts.listContractTermMismatches(await requireActor(req)))));
   api.get("/admin/contracts/issuable-organizations", route(async (req, res) => ok(res, req, await contracts.listIssuableOrganizations(await requireActor(req)))));
   api.post("/admin/contracts", route(async (req, res) => {
     ok(res, req, await contracts.issueContract(await requireActor(req), issueContractSchema.parse(req.body)));
@@ -1015,6 +1017,9 @@ export function createApp() {
   api.get("/admin/contracts/:id", route(async (req, res) => ok(res, req, await contracts.getContract(await requireActor(req), String(req.params.id)))));
   api.patch("/admin/contracts/:id", route(async (req, res) => {
     ok(res, req, await contracts.reviseContract(await requireActor(req), String(req.params.id), reviseContractSchema.parse(req.body)));
+  }));
+  api.post("/admin/contracts/:id/issue", route(async (req, res) => {
+    ok(res, req, await contracts.issuePreparedContract(await requireActor(req), String(req.params.id), issuePreparedContractSchema.parse(req.body)));
   }));
   api.post("/admin/contracts/:id/recall", route(async (req, res) => {
     const input = voidContractSchema.parse(req.body);
@@ -1026,6 +1031,12 @@ export function createApp() {
   }));
   api.post("/admin/contracts/:id/return-seal", route(async (req, res) => {
     ok(res, req, await contracts.returnContractSeal(await requireActor(req), String(req.params.id), req.body));
+  }));
+  api.get("/admin/contracts/:id/seal-returns/:returnId/document", route(async (req, res) => {
+    const file = await contracts.readSealReturnPdf(await requireActor(req), storage, String(req.params.id), String(req.params.returnId));
+    res.setHeader("Content-Type", file.mimeType);
+    res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(file.name)}"`);
+    res.send(Buffer.from(file.bytes));
   }));
   api.get("/admin/application-categories/:id/form", route(async (req, res) => {
     ok(res, req, await formEditor.getCategoryForm(await requireActor(req), String(req.params.id)));

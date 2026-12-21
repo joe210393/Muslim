@@ -58,6 +58,14 @@ import {
   mailTemplateWriteSchema,
   isContractOrCertificateRenewalDue,
   resolveContractExpiresOn,
+  plannedStartsOnFromFill,
+  plannedExpiresOnFromFill,
+  contractCertificateTermMismatch,
+  contractFillSnapshotSchema,
+  contractTermDateIssue,
+  issuePreparedContractSchema,
+  refillContractBodyFields,
+  taipeiDateString,
   resolveRenewalOutcome,
   daysUntilContractExpiry,
   daysUntilDateOnly,
@@ -142,6 +150,7 @@ import {
   adminContracts,
   adminSite,
   contractDocument,
+  contractSealReturnDocument,
   contractOf,
   createInitialPlatform,
   assertMockServiceUnlocked,
@@ -513,6 +522,45 @@ function ensureMockOrganizationDocumentAttachments(state: State, applicationId: 
   }
 }
 
+function mockApplicationContractFields(state: State, app: DemoDataset["applications"][number], viewer: DemoDataset["users"][number]) {
+  const staff = viewer.role !== UserRole.APPLICANT;
+  const contract = state.platform.contracts.find((item) => item.applicationId === app.id && item.status !== "VOID") ?? null;
+  if (!contract || (!staff && contract.status === "PREPARED")) {
+    return {
+      contractId: null,
+      contractNo: null,
+      contractStatus: null,
+      contractIssuedOn: null,
+      contractStartsOn: null,
+      contractExpiresOn: null,
+      contractContentRevision: null,
+      termMismatch: false,
+    };
+  }
+  const fill = contractFillSnapshotSchema.safeParse(contract.fill);
+  const contractStartsOn = fill.success ? plannedStartsOnFromFill(fill.data) : (contract.fill?.startsOn || contract.fill?.issuedOn || null);
+  const contractExpiresOn = fill.success ? plannedExpiresOnFromFill(fill.data) : (contract.fill?.expiresOn || null);
+  const contractIssuedOn = contract.fill?.issuedOn && /^\d{4}-\d{2}-\d{2}$/.test(contract.fill.issuedOn) ? contract.fill.issuedOn : null;
+  const cert = state.data.certifications.find((item) => item.applicationId === app.id);
+  const signed = contract.status === "SIGNED" || contract.status === "RENEWED" || contract.status === "NOT_RENEWED";
+  const termMismatch = Boolean(signed && cert && contractCertificateTermMismatch({
+    contractStartsOn,
+    contractExpiresOn,
+    certificateStartsOn: cert.startsOnDate || cert.issuedOnDate,
+    certificateExpiresOn: cert.validUntilDate,
+  }).mismatch);
+  return {
+    contractId: contract.id,
+    contractNo: contract.contractNo,
+    contractStatus: contract.status,
+    contractIssuedOn,
+    contractStartsOn,
+    contractExpiresOn,
+    contractContentRevision: contract.contentRevision ?? 1,
+    termMismatch,
+  };
+}
+
 function mockRenewalPrior(state: State, app: DemoDataset["applications"][number]) {
   const months = state.platform.operationSetting?.certificateTermMonths ?? 12;
   const previousEndsOnFor = (applicationId: string) => {
@@ -595,8 +643,12 @@ function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]
     siteReviewScheduledAt: app.siteReviewScheduledAt ?? null,
     certificateNo: state.data.certifications.find((item) => item.applicationId === app.id)?.certificateNo ?? null,
     issuedOnDate: state.data.certifications.find((item) => item.applicationId === app.id)?.issuedOnDate ?? null,
+    startsOnDate: state.data.certifications.find((item) => item.applicationId === app.id)?.startsOnDate
+      ?? state.data.certifications.find((item) => item.applicationId === app.id)?.issuedOnDate
+      ?? null,
     validUntilDate: state.data.certifications.find((item) => item.applicationId === app.id)?.validUntilDate ?? null,
     templateKey: state.data.certifications.find((item) => item.applicationId === app.id)?.templateKey ?? null,
+    ...mockApplicationContractFields(state, app, viewer),
     version: app.version,
     submittedAt: app.submittedAt,
     updatedAt: app.updatedAt,
@@ -631,7 +683,7 @@ function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]
       || (state.platform.renewalCases ?? []).some((row) => {
         const cert = state.data.certifications.find((item) => item.applicationId === app.id);
         return cert && row.certificationId === cert.id && (
-          row.completedAt || row.resultingApplicationId || row.resultingPaymentId || row.surveyStatus === "SUBMITTED" || row.intentStatus === "DECLINED"
+          row.completedAt || row.resultingApplicationId || row.resultingPaymentId || row.intentStatus === "DECLINED"
         );
       }),
     ),
@@ -1005,6 +1057,7 @@ function presentCertification(state: State, item: DemoDataset["certifications"][
     organizationName: org.organizationName,
     certificateNo: item.certificateNo,
     issuedOnDate: item.issuedOnDate,
+    startsOnDate: item.startsOnDate ?? item.issuedOnDate,
     validUntilDate: item.validUntilDate,
     templateKey: item.templateKey ?? null,
     templateTitle: def?.titleZh ?? null,
@@ -1409,6 +1462,9 @@ export async function createMockServices(): Promise<Services> {
       if (query.certification) {
         const certified = new Set(state.data.certifications.map((item) => item.applicationId));
         rows = rows.filter((app) => certified.has(app.id) === (query.certification === "issued"));
+        if (query.certification === "pending") {
+          rows = rows.filter((app) => state.platform.contracts.some((item) => item.applicationId === app.id && (item.status === "SIGNED" || item.status === "RENEWED")));
+        }
       }
       if (query.q) {
         const q = query.q.toLowerCase();
@@ -1822,18 +1878,17 @@ export async function createMockServices(): Promise<Services> {
         if (contract?.fill && startsOn) {
           const parsed = contractFillSnapshotSchema.safeParse(contract.fill);
           if (parsed.success) {
-            const alreadyIssued = /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.issuedOn || "");
-            if (!(alreadyIssued && parsed.data.startsOn && parsed.data.expiresOn)) {
-              const issuedOn = alreadyIssued ? parsed.data.issuedOn : startsOn;
+            if (!(parsed.data.startsOn && parsed.data.expiresOn)) {
+              const startsOnValue = parsed.data.startsOn || startsOn;
               const fill = {
                 ...parsed.data,
-                issuedOn,
-                startsOn: parsed.data.startsOn || issuedOn,
-                expiresOn: parsed.data.expiresOn || certificateDefaultUntil(issuedOn, months),
+                issuedOn: parsed.data.issuedOn || "",
+                startsOn: startsOnValue,
+                expiresOn: parsed.data.expiresOn || certificateDefaultUntil(startsOnValue, months),
               };
               const org = state.data.organizations.find((item) => item.id === app.organizationId);
               contract.fill = fill;
-              if (!alreadyIssued) {
+              if (contract.status !== "ISSUED") {
                 contract.body = refillContractBodyFields(contract.body, {
                   organizationName: org?.organizationName ?? "",
                   taxId: org?.taxId ?? "",
@@ -1865,17 +1920,15 @@ export async function createMockServices(): Promise<Services> {
           { applicationId: id, paymentId: state.platform.contracts.find((row) => row.applicationId === id)?.paymentId ?? null },
         );
         if (prepared) {
-          prepared.status = "ISSUED";
           prepared.applicationId = prepared.applicationId ?? id;
-          prepared.version += 1;
           state.data.auditLogs.unshift({
             id: crypto.randomUUID(),
             actorId: actor.id,
-            action: "CONTRACT_AUTO_ISSUE",
+            action: "CONTRACT_AWAIT_TERM_CONFIRM",
             entityType: "ContractRecord",
             entityId: prepared.id,
             requestId: input.requestId,
-            safeChanges: { from: "PREPARED", to: "ISSUED", applicationId: id },
+            safeChanges: { status: "PREPARED", applicationId: id },
             createdAt: now,
           });
         }
@@ -2387,12 +2440,28 @@ export async function createMockServices(): Promise<Services> {
     async saveCertification(applicationId, input) {
       const actor = requireActor(state);
       if (!hasFeature(state.platform, actor.id, "applications.decide")) throw new ClientError("這個帳號目前沒有此功能", { status: 403 });
-      const issues = validateCertificationDates(input.issuedOnDate, input.validUntilDate);
-      if (issues.length) throw new ClientError("證書日期不正確", { fieldErrors: issues });
       const app = state.data.applications.find((item) => item.id === applicationId);
       if (!app || app.status !== ApplicationStatus.APPROVED) throw new ClientError("只有已核定案件可以登錄證書", { code: "INVALID_TRANSITION" });
       const signedContract = state.platform.contracts.find((item) => item.applicationId === applicationId && (item.status === "SIGNED" || item.status === "RENEWED"));
       if (!signedContract) throw new ClientError("請先完成簽約確認後再核發證書", { status: 409, code: "INVALID_TRANSITION" });
+      const fill = contractFillSnapshotSchema.safeParse(signedContract.fill);
+      const startsOnDate = fill.success ? plannedStartsOnFromFill(fill.data) : null;
+      const validUntilDate = fill.success ? plannedExpiresOnFromFill(fill.data) : null;
+      const currentCert = state.data.certifications.find((item) => item.applicationId === applicationId);
+      if (currentCert) {
+        const storedStartsOn = currentCert.startsOnDate || currentCert.issuedOnDate;
+        if (input.startsOnDate && input.startsOnDate !== storedStartsOn) throw new ClientError("已核發證書的生效日期不可直接修改", { status: 409, code: "VALIDATION_ERROR" });
+        if (input.validUntilDate && input.validUntilDate !== currentCert.validUntilDate) throw new ClientError("已核發證書的到期日期不可直接修改", { status: 409, code: "VALIDATION_ERROR" });
+      } else {
+        if (!startsOnDate || !validUntilDate) throw new ClientError("已簽署合約缺少生效日或到期日，不能核發證書", { status: 409, code: "INVALID_TRANSITION" });
+        if (input.startsOnDate && input.startsOnDate !== startsOnDate) throw new ClientError("證書生效日期必須與已簽署合約一致", { status: 409, code: "VALIDATION_ERROR" });
+        if (input.validUntilDate && input.validUntilDate !== validUntilDate) throw new ClientError("證書到期日期必須與已簽署合約一致", { status: 409, code: "VALIDATION_ERROR" });
+        if (validUntilDate < taipeiDateString()) throw new ClientError("合約已到期，不能直接核發新的有效證書", { status: 409, code: "INVALID_TRANSITION" });
+      }
+      const resolvedStartsOn = currentCert ? (currentCert.startsOnDate || currentCert.issuedOnDate) : startsOnDate!;
+      const resolvedUntil = currentCert ? currentCert.validUntilDate : validUntilDate!;
+      const issues = validateCertificationDates(input.issuedOnDate, resolvedUntil);
+      if (issues.length) throw new ClientError("證書日期不正確", { fieldErrors: issues });
       const renewal = mockRenewalPrior(state, app);
       const renewalIssue = renewal ? renewalCertificateStartIssue(input.issuedOnDate, renewal.previousEndsOn) : null;
       if (renewalIssue) throw new ClientError(renewalIssue, { status: 400, code: "VALIDATION_ERROR" });
@@ -2425,7 +2494,7 @@ export async function createMockServices(): Promise<Services> {
         certificatePhone: typeof app.formData.certificatePhone === "string" ? app.formData.certificatePhone : null,
         certificateNo: input.certificateNo,
         issuedOnDate: input.issuedOnDate,
-        validUntilDate: input.validUntilDate,
+        validUntilDate: resolvedUntil,
         template: def,
       });
       const bodyHtml = fillCertificateHtml(template.body, values, template.logoUrl, template.signatureUrl);
@@ -2436,7 +2505,8 @@ export async function createMockServices(): Promise<Services> {
         Object.assign(current, {
           certificateNo: input.certificateNo,
           issuedOnDate: input.issuedOnDate,
-          validUntilDate: input.validUntilDate,
+          startsOnDate: current.startsOnDate || current.issuedOnDate,
+          validUntilDate: current.validUntilDate,
           templateKey,
           bodyHtml,
           productAnnex,
@@ -2448,7 +2518,8 @@ export async function createMockServices(): Promise<Services> {
           applicationId,
           certificateNo: input.certificateNo,
           issuedOnDate: input.issuedOnDate,
-          validUntilDate: input.validUntilDate,
+          startsOnDate: resolvedStartsOn,
+          validUntilDate: resolvedUntil,
           templateKey,
           bodyHtml,
           productAnnex,
@@ -2473,8 +2544,8 @@ export async function createMockServices(): Promise<Services> {
         for (const row of state.platform.renewalCases) {
           if (row.certificationId !== savedCert.id) continue;
           row.certificateNo = input.certificateNo;
-          row.certificateIssuedOn = input.issuedOnDate;
-          row.certificateValidUntil = input.validUntilDate;
+          row.certificateIssuedOn = savedCert.issuedOnDate;
+          row.certificateValidUntil = savedCert.validUntilDate;
           row.updatedAt = now;
           row.version += 1;
         }
@@ -2648,6 +2719,7 @@ export async function createMockServices(): Promise<Services> {
               categoryName: state.data.categories.find((category) => category.id === app.categoryId)?.name ?? "",
               certificateNo: item.certificateNo,
               issuedOnDate: item.issuedOnDate,
+              startsOnDate: item.startsOnDate ?? item.issuedOnDate,
               validUntilDate: item.validUntilDate,
             };
           }),
@@ -4280,6 +4352,9 @@ export async function createMockServices(): Promise<Services> {
     async contractDocument(id) {
       return contractDocument(state.platform, requireActor(state), state.data, id);
     },
+    async contractSealReturnDocument(contractId, returnId) {
+      return contractSealReturnDocument(state.platform, requireActor(state), state.data, contractId, returnId);
+    },
     async recordRenewal(id, input) {
       const saved = recordRenewal(state.platform, requireActor(state), id, input);
       await save();
@@ -4433,6 +4508,70 @@ export async function createMockServices(): Promise<Services> {
       state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_ISSUE", entityType: "ContractRecord", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo }, createdAt: new Date().toISOString() });
       await save();
       return saved;
+    },
+    async issuePreparedContract(id, input) {
+      const actor = requireActor(state);
+      if (!hasFeature(state.platform, actor.id, "contracts.issue")) throw new ClientError("這個帳號目前沒有此功能", { status: 403 });
+      const parsed = issuePreparedContractSchema.parse(input);
+      const row = state.platform.contracts.find((item) => item.id === id);
+      if (!row) throw new ClientError("找不到合約", { status: 404, code: "NOT_FOUND" });
+      if (row.status !== "PREPARED") throw new ClientError("這份合約不是待確認效期狀態，不能再發出", { status: 409, code: "INVALID_TRANSITION" });
+      if (!row.applicationId) throw new ClientError("這份合約尚未對應申請，不能發出", { status: 409, code: "INVALID_TRANSITION" });
+      const app = state.data.applications.find((item) => item.id === row.applicationId);
+      if (!app || app.status !== ApplicationStatus.APPROVED) throw new ClientError("申請核定後才能確認效期並發出合約", { status: 409, code: "INVALID_TRANSITION" });
+      const dateIssue = contractTermDateIssue({ ...parsed, required: true });
+      if (dateIssue) throw new ClientError(dateIssue, { status: 400, code: "VALIDATION_ERROR" });
+      if (row.version !== parsed.expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+      const previous = contractFillSnapshotSchema.safeParse(row.fill);
+      if (!previous.success) throw new ClientError("這份合約缺少填寫內容，請先修改後再發出", { status: 400, code: "VALIDATION_ERROR" });
+      const fill = { ...previous.data, issuedOn: parsed.issuedOn, startsOn: parsed.startsOn, expiresOn: parsed.expiresOn };
+      const org = state.data.organizations.find((item) => item.id === row.organizationId);
+      row.fill = fill;
+      row.body = applyContractTermDatesToBody(refillContractBodyFields(row.body, {
+        organizationName: org?.organizationName ?? row.organizationName,
+        taxId: org?.taxId ?? "",
+        contractNo: row.contractNo,
+        ...fill,
+      }), fill);
+      row.status = "ISSUED";
+      row.contentRevision = (row.contentRevision ?? 1) + 1;
+      row.version += 1;
+      await save();
+      return (await services.contract(id));
+    },
+    async contractTermMismatches() {
+      requireActor(state);
+      return state.platform.contracts.flatMap((row) => {
+        if (!row.applicationId || (row.status !== "SIGNED" && row.status !== "RENEWED" && row.status !== "NOT_RENEWED")) return [];
+        const cert = state.data.certifications.find((item) => item.applicationId === row.applicationId);
+        const app = state.data.applications.find((item) => item.id === row.applicationId);
+        if (!cert || !app) return [];
+        const fill = contractFillSnapshotSchema.safeParse(row.fill);
+        const contractStartsOn = fill.success ? plannedStartsOnFromFill(fill.data) : null;
+        const contractExpiresOn = fill.success ? plannedExpiresOnFromFill(fill.data) : null;
+        const certificateStartsOn = cert.startsOnDate || cert.issuedOnDate;
+        const diff = contractCertificateTermMismatch({
+          contractStartsOn,
+          contractExpiresOn,
+          certificateStartsOn,
+          certificateExpiresOn: cert.validUntilDate,
+        });
+        if (!diff.mismatch) return [];
+        return [{
+          organizationName: row.organizationName,
+          applicationNo: app.applicationNo,
+          applicationId: row.applicationId,
+          contractId: row.id,
+          contractNo: row.contractNo,
+          contractStartsOn,
+          contractExpiresOn,
+          certificateNo: cert.certificateNo,
+          certificateStartsOn,
+          certificateExpiresOn: cert.validUntilDate,
+          startDiffDays: diff.startDiffDays,
+          endDiffDays: diff.endDiffDays,
+        }];
+      });
     },
     async reviseContract(id, input) {
       const actor = requireActor(state);

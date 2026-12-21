@@ -498,6 +498,9 @@ export function createHttpServices(): Services {
     async saveCertification(applicationId, input) {
       return (await request("POST", `/admin/applications/${applicationId}/certification`, input)).data as Awaited<ReturnType<Services["saveCertification"]>>;
     },
+    async contractTermMismatches() {
+      return (await request("GET", "/admin/contracts/term-mismatches")).data as Awaited<ReturnType<Services["contractTermMismatches"]>>;
+    },
     async applicationDocument(applicationId, kind = "application") {
       const query = kind === "site-review" ? "?kind=site-review" : "";
       const result = await request("GET", `/applications/${applicationId}/document${query}`);
@@ -812,6 +815,9 @@ export function createHttpServices(): Services {
     async reviseContract(id, input) {
       return (await request("PATCH", `/admin/contracts/${id}`, input)).data as Awaited<ReturnType<Services["reviseContract"]>>;
     },
+    async issuePreparedContract(id, input) {
+      return (await request("POST", `/admin/contracts/${id}/issue`, input)).data as Awaited<ReturnType<Services["issuePreparedContract"]>>;
+    },
     async recallContract(id, input) {
       return (await request("POST", `/admin/contracts/${id}/recall`, input)).data as Awaited<ReturnType<Services["recallContract"]>>;
     },
@@ -820,6 +826,10 @@ export function createHttpServices(): Services {
     },
     async returnContractSeal(id, input) {
       return (await request("POST", `/admin/contracts/${id}/return-seal`, input)).data as Awaited<ReturnType<Services["returnContractSeal"]>>;
+    },
+    async contractSealReturnDocument(contractId, returnId) {
+      const result = await request("GET", `/admin/contracts/${contractId}/seal-returns/${returnId}/document`);
+      return { blob: result.data as Blob, name: "contract-return.pdf" };
     },
     async contractSeals() {
       return (await request("GET", "/contract-seals")).data as Awaited<ReturnType<Services["contractSeals"]>>;

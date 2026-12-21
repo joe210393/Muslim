@@ -208,13 +208,13 @@ export function ContractSignPage() {
             {item.status === "ISSUED" && item.downloadedContentRevision !== item.contentRevision ? " · 請先下載這一版" : ""}
             {item.signedAt ? ` · ${item.status === "PENDING_SEAL" ? "上傳日期" : "簽約日期"} ${formatSignedDate(item.signedAt)}` : ""}
             {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays)
-              ? ` · 到期 ${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天可續約${item.certificateValidUntil ? "｜依證書效期" : ""}）`
+              ? ` · 到期 ${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天可續約）`
               : item.expiresOn
-                ? ` · 到期 ${item.expiresOn}${item.certificateValidUntil ? "（與證書效期相同）" : "（依合約到期日）"}`
+                ? ` · 到期 ${item.expiresOn}（依合約到期日）`
                 : ""}
             {item.status === "RENEWED" && item.signedAt
               ? (() => {
-                  const term = consecutiveContractTerm(item.signedAt);
+                  const term = consecutiveContractTerm(item.signedAt, item.expiresOn);
                   return term ? ` · 接續效期 ${term.startsOn}～${term.endsOn}` : "";
                 })()
               : ""}

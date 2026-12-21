@@ -653,6 +653,61 @@ export type PlanWizardCategoryItem = z.infer<typeof planWizardCategoryItemSchema
 
 const KNOWN_DETAIL_KEYS = new Set(["venue", "meals", "size", "bf", "food", "products"]);
 
+const PLAN_WIZARD_BREAKFAST = new Set(["含早餐", "不含早餐"]);
+const PLAN_WIZARD_FOOD = new Set(["含食用品", "不含食用品"]);
+
+/** 從付款快照還原上期選方案細項。舊單沒有獨立早餐／食用品欄時，依規模字串與驗證勾選回推。 */
+export function restoreWizardDetailsFromSnapshot(snap: {
+  wizardCardId?: string | null;
+  sizeLabel?: string | null;
+  size?: string | null;
+  bf?: string | null;
+  food?: string | null;
+  meals?: string[] | null;
+  venueName?: string | null;
+  productItems?: Array<{ zh: string; en: string }> | null;
+  extras?: Record<string, string | string[]> | null;
+  wizardExtras?: Record<string, string | string[]> | null;
+  verificationChecks?: Record<string, boolean | undefined> | null;
+} | null | undefined): {
+  venue: string;
+  meals: string[];
+  size: string;
+  bf: string;
+  food: string;
+  products: Array<{ zh: string; en: string }>;
+  extras: Record<string, string | string[]>;
+} {
+  const sizeLabel = String(snap?.sizeLabel ?? "").trim();
+  const checks = snap?.verificationChecks ?? {};
+  let size = String(snap?.size ?? "").trim();
+  let bf = String(snap?.bf ?? "").trim();
+  let food = String(snap?.food ?? "").trim();
+  if (!size && sizeLabel && !PLAN_WIZARD_BREAKFAST.has(sizeLabel) && !PLAN_WIZARD_FOOD.has(sizeLabel)) {
+    size = sizeLabel.split(/[／/]/)[0]?.trim() || "";
+  }
+  if (!bf) {
+    if (PLAN_WIZARD_BREAKFAST.has(sizeLabel)) bf = sizeLabel;
+    else if (checks.lodgingWithBreakfast) bf = "含早餐";
+    else if (checks.lodgingWithoutBreakfast) bf = "不含早餐";
+  }
+  if (!food) {
+    if (PLAN_WIZARD_FOOD.has(sizeLabel)) food = sizeLabel;
+    else if (checks.checkExperienceWithFood) food = "含食用品";
+    else if (checks.checkExperienceWithoutFood) food = "不含食用品";
+  }
+  const extras = snap?.wizardExtras ?? snap?.extras ?? {};
+  return {
+    venue: String(snap?.venueName ?? "").trim(),
+    meals: snap?.meals ?? [],
+    size,
+    bf,
+    food,
+    products: snap?.productItems ?? [],
+    extras: extras && typeof extras === "object" ? extras : {},
+  };
+}
+
 /** 把示意九卡轉成可編輯欄位列（種子／後台初始用）。 */
 export function seedPlanWizardEditableFields(
   card: (typeof PLAN_WIZARD_CATEGORY_CARDS)[number],

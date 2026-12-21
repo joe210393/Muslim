@@ -22,6 +22,11 @@ import {
   productCountFromChecks,
   productVerificationIssues,
   reviewTargets,
+  certificateDefaultUntil,
+  contractFillSnapshotSchema,
+  plannedExpiresOnFromFill,
+  plannedStartsOnFromFill,
+  taipeiDateString,
   type FieldReview,
 } from "@mf/contracts";
 import { ApplicationAction, ApplicationStatus, UserRole } from "@mf/db/enums";
@@ -1010,6 +1015,24 @@ async function processApplications(rt: Runtime) {
   }
 }
 
+async function ensureIssuedPreparedContract(rt: Runtime, applicationId: string) {
+  const prepared = await prisma.contractRecord.findFirst({
+    where: { applicationId, status: "PREPARED" },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!prepared) return;
+  const fill = contractFillSnapshotSchema.safeParse(prepared.fillSnapshot);
+  const issuedOn = fill.success && fill.data.issuedOn ? fill.data.issuedOn : taipeiDateString();
+  const startsOn = (fill.success ? plannedStartsOnFromFill(fill.data) : null) || issuedOn;
+  const expiresOn = (fill.success ? plannedExpiresOnFromFill(fill.data) : null) || certificateDefaultUntil(startsOn, 12);
+  await contracts.issuePreparedContract(rt.admin, prepared.id, {
+    expectedVersion: prepared.version,
+    issuedOn,
+    startsOn,
+    expiresOn,
+  });
+}
+
 async function issueCertificate(rt: Runtime, email: string, applicationId: string) {
   const app = await applications.getApplication(rt.admin, applicationId);
   if (app.status !== ApplicationStatus.APPROVED) return;
@@ -1017,6 +1040,15 @@ async function issueCertificate(rt: Runtime, email: string, applicationId: strin
     noteOf(rt, email).certificateNo = app.certificateNo;
     rt.certifiedApps.add(applicationId);
     pushStep(rt, email, `已有證書 ${app.certificateNo}`);
+    return;
+  }
+  await ensureIssuedPreparedContract(rt, applicationId);
+  const signed = await prisma.contractRecord.findFirst({
+    where: { applicationId, status: { in: ["SIGNED", "RENEWED"] } },
+    select: { id: true },
+  });
+  if (!signed) {
+    pushStep(rt, email, "等待合約確認簽約後再發證");
     return;
   }
   const form = (app.formData ?? {}) as Record<string, unknown>;
@@ -1042,13 +1074,11 @@ async function issueCertificate(rt: Runtime, email: string, applicationId: strin
   }
   const serial = email.match(/team20-(\d{2})/i)?.[1] ?? "00";
   const certificateNo = `T20-${app.categoryCode}-${serial}`;
-  const issuedOnDate = app.consecutiveValidity?.issuedOnDate ?? "2026-12-10";
-  const validUntilDate = app.consecutiveValidity?.validUntilDate ?? "2027-12-09";
+  const issuedOnDate = app.consecutiveValidity?.issuedOnDate ?? taipeiDateString();
   try {
     const saved = await admin.upsertCertification(rt.admin, applicationId, {
       certificateNo,
       issuedOnDate,
-      validUntilDate,
       templateKey,
     });
     noteOf(rt, email).certificateNo = saved.certificateNo;

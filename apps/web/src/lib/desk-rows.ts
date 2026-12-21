@@ -212,10 +212,12 @@ export function businessStage(
   if (app.status === "SECOND_REVIEW") return area === "portal" ? "未複審" : "未核複審";
   if (app.status === "FINAL_REVIEW") return area === "portal" ? "查核結果" : "未核複審";
   if (app.status === "APPROVED" && !app.certificateNo) {
-    // 申請通過後：先簽約／發約，再核發證書。
+    // 申請通過後：先確認效期、發約、簽約，再核發證書。
+    if (contract?.status === "PREPARED") return area === "portal" ? "查核結果" : "待確認合約效期";
     if (contract?.status === "ISSUED") return area === "portal" ? "未簽約" : "未核合約";
     if (contract?.status === "PENDING_SEAL") return "未核簽約";
-    return area === "portal" ? "查核結果" : "未核證書";
+    if (contract?.status === "SIGNED" || contract?.status === "RENEWED") return area === "portal" ? "查核結果" : "未核證書";
+    return area === "portal" ? "查核結果" : "未核合約";
   }
   if (app.certificateNo) return "核發證書";
   return "—";
@@ -299,8 +301,8 @@ function fromApplication(
     contractHref: contractHrefOf(area, contract),
     contractId: contract?.id ?? null,
     certificateNo: app.certificateNo,
-    issuedOn: app.issuedOnDate,
-    validUntil: app.validUntilDate,
+    issuedOn: app.contractStartsOn ?? app.startsOnDate ?? app.issuedOnDate,
+    validUntil: app.contractExpiresOn ?? app.validUntilDate,
     viewHref: appHref(area, app),
     actionHref: area === "portal" && app.status === "DRAFT"
       ? `/portal/applications/${app.id}/edit`
@@ -362,8 +364,8 @@ function fromPayment(
     contractHref: contractHrefOf(area, contract),
     contractId: contract?.id ?? null,
     certificateNo: app?.certificateNo ?? null,
-    issuedOn: app?.issuedOnDate ?? null,
-    validUntil: app?.validUntilDate ?? null,
+    issuedOn: app?.contractStartsOn ?? app?.startsOnDate ?? app?.issuedOnDate ?? null,
+    validUntil: app?.contractExpiresOn ?? app?.validUntilDate ?? null,
     viewHref: app
       ? appHref(area, app)
       : goLearn
@@ -452,8 +454,8 @@ function fromContract(
     contractHref,
     contractId: contract.id,
     certificateNo: app?.certificateNo ?? null,
-    issuedOn: app?.issuedOnDate ?? null,
-    validUntil: app?.validUntilDate ?? null,
+    issuedOn: app?.contractStartsOn ?? app?.startsOnDate ?? app?.issuedOnDate ?? null,
+    validUntil: app?.contractExpiresOn ?? app?.validUntilDate ?? null,
     viewHref: canStartApply
       ? "/portal/applications/new"
       : goLearn
@@ -567,7 +569,11 @@ export function buildDeskRows(
         }));
     case "certificate-review":
       return apps
-        .filter((item) => item.status === "APPROVED" && !item.certificateNo)
+        .filter((item) => {
+          if (item.status !== "APPROVED" || item.certificateNo) return false;
+          const contract = pickContract(contracts, { applicationId: item.id, organizationId: item.organizationId });
+          return contract?.status === "SIGNED" || contract?.status === "RENEWED";
+        })
         .map(mapApp);
     case "certified":
       // 核發證書＝已有證書編號，可下載 PDF（不含尚未發證的查核結果）。

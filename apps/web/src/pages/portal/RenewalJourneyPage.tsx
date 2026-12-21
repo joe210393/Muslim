@@ -402,9 +402,11 @@ export function RenewalJourneyPage() {
 
   const showSurvey = useMemo(() => {
     if (!active) return false;
+    if (active.surveyStatus === "SUBMITTED") return false;
     if (step === "survey") return true;
-    return active.intentStatus === "WILL_RENEW" && active.surveyStatus !== "SUBMITTED" && step !== "decide";
+    return active.intentStatus === "WILL_RENEW" && step !== "decide";
   }, [active, step]);
+  const showPlanContinue = Boolean(active && active.intentStatus === "WILL_RENEW" && active.surveyStatus === "SUBMITTED" && !active.resultingPaymentId);
 
   const outsideWindow = useMemo(() => {
     const items = certs.data ?? [];
@@ -419,7 +421,7 @@ export function RenewalJourneyPage() {
       <PageHeader
         eyebrow="業者會員區"
         title="續約提醒"
-        lede="選擇是否續約；要續約需先填成效追蹤問卷，再進入選方案（帶入上期、鎖定續約身分）。合約到期日與證書效期相同，可在核發證書時調整。"
+        lede="選擇是否續約；要續約需先填成效追蹤問卷，再進入選方案（帶入上期、鎖定續約身分）。續約提醒依已簽署合約到期日計算。"
       />
       {query.isLoading ? <p>載入中…</p> : null}
       {query.isError ? <p>無法載入續約資料</p> : null}
@@ -428,13 +430,13 @@ export function RenewalJourneyPage() {
         <div className="space-y-4">
           <Empty
             title="目前沒有進入續約提醒窗的證書"
-            body={`提醒窗為到期前 ${reminderDays} 天內。合約／續約到期日以證書效期為準。`}
+            body={`提醒窗為到期前 ${reminderDays} 天內。合約／續約到期日以已簽署合約到期日為準。`}
           />
           {outsideWindow.length > 0 ? (
             <Card>
               <h3 className="font-medium">已核發證書（尚未進入提醒窗）</h3>
               <p className="mt-1 text-sm text-[var(--muted)]">
-                若要現在測續約或提前啟動，請請內部人員到「已發證」案件重新儲存證書、把到期日調進 {reminderDays} 天內；儲存後這裡會出現續約提醒。
+                尚未進入提醒窗時，這裡不會出現續約意願按鈕。合約與證書效期以已簽署合約為準，不能在核發證書時另行調整。
               </p>
               <ul className="mt-3 space-y-2 text-sm">
                 {outsideWindow.map((item) => (
@@ -477,7 +479,22 @@ export function RenewalJourneyPage() {
           }}
         />
       ) : null}
-      {active && !showSurvey ? (
+      {active && showPlanContinue ? (
+        <Card className="space-y-3">
+          <h2 className="text-lg font-semibold">問卷已完成，請繼續選擇續約方案</h2>
+          <p className="text-sm text-[var(--muted)]">
+            {active.certificateNo} · {active.planSummaryLabel || "上期方案"} · 效期至 {active.certificateValidUntil}（剩 {active.daysRemaining} 天）
+          </p>
+          {active.needsStaffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
+          {active.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
+          {active.needsStaffConfirm || active.needsManualConfirm ? (
+            <Button disabled>繼續選擇續約方案</Button>
+          ) : (
+            <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to={`/portal/payments?renewalCaseId=${active.id}`}>繼續選擇續約方案</Link>
+          )}
+        </Card>
+      ) : null}
+      {active && !showSurvey && !showPlanContinue ? (
         <DecisionPanel
           item={active}
           onUpdated={(next) => {

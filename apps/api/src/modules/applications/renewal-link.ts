@@ -69,19 +69,20 @@ async function priorFromRenewalCaseId(renewalCaseId: string, organizationId: str
     if (cert?.applicationId) {
       return {
         priorApplicationId: cert.applicationId,
-        previousEndsOn: cert.validUntilDate || renewal.certificateValidUntil,
+        previousEndsOn: (await previousEndsOnForApplication(cert.applicationId)) || cert.validUntilDate || renewal.certificateValidUntil,
       };
     }
   }
   if (renewal.contractId) {
     const contract = await prisma.contractRecord.findUnique({
       where: { id: renewal.contractId },
-      select: { applicationId: true, signedAt: true },
+      select: { applicationId: true, signedAt: true, fillSnapshot: true },
     });
     if (contract?.applicationId) {
       return {
         priorApplicationId: contract.applicationId,
-        previousEndsOn: renewal.certificateValidUntil
+        previousEndsOn: (await previousEndsOnForApplication(contract.applicationId))
+          || renewal.certificateValidUntil
           || (contract.signedAt ? contractExpiryDateOnly(contract.signedAt.toISOString()) : null),
       };
     }

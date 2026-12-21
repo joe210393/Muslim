@@ -57,7 +57,7 @@ export const issueContractSchema = z.object({
   applicationId: z.string().uuid().optional().nullable(),
   /**
    * 對應已核帳方案付款。確認合約內容寫入 PREPARED（業者不可見）；
-   * 申請已核定後系統才改 ISSUED 送出。不再夾帶核帳。
+   * 申請已核定後仍停在 PREPARED，須承辦確認效期後才改 ISSUED 送出。不再夾帶核帳。
    */
   paymentId: z.string().uuid().optional().nullable(),
   /** @deprecated 核帳已獨立；保留相容舊客戶端，忽略。 */
@@ -176,8 +176,15 @@ export const reviseContractSchema = issueContractSchema.omit({ organizationId: t
   issuedOn: contractDateOnlySchema.optional(),
   /** 合約生效日期。未傳則沿用原快照。 */
   startsOn: contractDateOnlySchema.optional(),
-  /** 合約到期日期。未傳則沿用原快照。有證書後列表到期日仍以證書為準。 */
+  /** 合約到期日期。未傳則沿用原快照。列表與續約到期日以合約為準。 */
   expiresOn: contractDateOnlySchema.optional(),
+});
+
+export const issuePreparedContractSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  issuedOn: contractDateOnlySchema,
+  startsOn: contractDateOnlySchema,
+  expiresOn: contractDateOnlySchema,
 });
 
 export const contractFillSnapshotSchema = issueContractSchema.omit({ organizationId: true, templateId: true, applicationId: true }).extend({
@@ -185,7 +192,7 @@ export const contractFillSnapshotSchema = issueContractSchema.omit({ organizatio
   issuedOn: contractDateOnlySchema,
   /** 合約生效日期。空白時畫面以發出日作為預設。正式條文寫法待業務方定案。 */
   startsOn: contractDateOnlySchema.default(""),
-  /** 合約到期日期。空白時畫面以生效日起算建議效期。有證書後以證書到期日為準。 */
+  /** 合約到期日期。空白時畫面以生效日起算建議效期。證書效期繼承此日。 */
   expiresOn: contractDateOnlySchema.default(""),
 });
 
@@ -228,7 +235,7 @@ export const operationSettingSchema = z.object({
 export const operationSettingWriteSchema = z.object({
   renewalReminderDays: z.number().int().min(1, "續約提醒請填 1 到 365 天").max(365, "續約提醒請填 1 到 365 天").optional(),
   renewalDiscountPercent: z.number().int().min(0, "續約折扣請填 0 到 100").max(100, "續約折扣請填 0 到 100").optional(),
-  certificateTermMonths: z.number().int().min(1, "證書效期請填 1 到 36 個月").max(36, "證書效期請填 1 到 36 個月").optional(),
+  certificateTermMonths: z.number().int().min(1, "合約效期請填 1 到 36 個月").max(36, "合約效期請填 1 到 36 個月").optional(),
   attachmentMaxMb: z.number().int().min(1, "附件大小請填 1 到 200 MB").max(200, "附件大小請填 1 到 200 MB").optional(),
   paymentDueDays: z.number().int().min(1, "繳費期限請填 1 到 90 天").max(90, "繳費期限請填 1 到 90 天").optional(),
   remitBankName: z.string().trim().max(120, "銀行名稱最多 120 字").optional(),
@@ -338,6 +345,7 @@ export type ContractSealPositions = z.infer<typeof contractSealPositionsSchema>;
 export type ContractBodyWrite = z.infer<typeof contractBodyWriteSchema>;
 export type IssueContractInput = z.infer<typeof issueContractSchema>;
 export type ReviseContractInput = z.infer<typeof reviseContractSchema>;
+export type IssuePreparedContractInput = z.infer<typeof issuePreparedContractSchema>;
 export type ContractFillSnapshot = z.infer<typeof contractFillSnapshotSchema>;
 export type ContractRenewal = z.infer<typeof contractRenewalSchema>;
 export type FeatureToggle = z.infer<typeof featureToggleSchema>;

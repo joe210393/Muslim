@@ -1,6 +1,7 @@
 import {
   basicGateModuleIds,
   CONTRACT_RENEWAL_WINDOW_DAYS,
+  renewalCaseListedOnReminder,
   type ApplicationListItem,
   type PaymentItem,
 } from "@mf/contracts";
@@ -186,7 +187,7 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
     put("/portal/cases?focus=certified", counts.certified, "g", false);
     // 續約提醒＝效期窗內且尚未開始／結束旅程；與後台同一套 contractNeedsRenewalReminder。
     put("/portal/cases?focus=renewal", counts.renewal, "r");
-    put("/portal/renewals", counts.renewal, "r");
+    put("/portal/renewals", (portalRenewals.data ?? []).filter((item) => renewalCaseListedOnReminder(item, new Date(), reminderDays)).length, "r");
     put("/portal/cases?focus=void", counts.voided, undefined, false);
     if (basic.data && !basic.data.passed && !basic.data.requiredComplete) {
       const gateIds = new Set(basicGateModuleIds(basic.data.modules));
@@ -212,6 +213,7 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
     if (canReconcile) put("/admin/cases?focus=payment-review", counts.paymentReview, "a");
     if (canContract) {
       put("/admin/contracts/issue", counts.contractConfirm, "a");
+      put("/admin/contracts?tab=prepared", counts.contractTermConfirm, "a");
       put("/admin/cases?focus=unsigned", counts.unsigned, "a");
       put("/admin/cases?focus=renewal", counts.renewal, "r");
     }

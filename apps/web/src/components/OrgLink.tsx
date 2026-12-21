@@ -133,7 +133,7 @@ function OrgProfileModal({ lookup, onClose }: { lookup: OrganizationLookup; onCl
                 <div>
                   <p className="font-medium">{row.certificateNo}</p>
                   <p className="text-[var(--muted)]">
-                    {row.categoryName} · {row.applicationNo} · 有效至 {row.validUntilDate}
+                    {row.categoryName} · {row.applicationNo} · {row.startsOnDate ?? row.issuedOnDate} 至 {row.validUntilDate}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

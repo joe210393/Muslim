@@ -237,6 +237,7 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
           applicationId: true,
           certificateNo: true,
           issuedOnDate: true,
+          startsOnDate: true,
           validUntilDate: true,
           application: { select: { applicationNo: true, category: { select: { name: true } } } },
         },
@@ -278,6 +279,7 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
       categoryName: row.application.category.name,
       certificateNo: row.certificateNo,
       issuedOnDate: row.issuedOnDate,
+      startsOnDate: row.startsOnDate,
       validUntilDate: row.validUntilDate,
     })),
     documents: documents.map((row) => ({
@@ -294,40 +296,75 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
   };
 }
 
-export async function upsertCertification(actor: SessionActor, applicationId: string, input: { certificateNo: string; issuedOnDate: string; validUntilDate: string; templateKey?: string }) {
+export async function upsertCertification(actor: SessionActor, applicationId: string, input: { certificateNo: string; issuedOnDate: string; startsOnDate?: string; validUntilDate?: string; templateKey?: string }) {
   const { assertCertificationDates, composeCertificateBody } = await import("../platform/certificates");
-  assertCertificationDates(input.issuedOnDate, input.validUntilDate);
+  const { contractFillSnapshotSchema, plannedExpiresOnFromFill, plannedStartsOnFromFill, taipeiDateString } = await import("@mf/contracts");
   const app = await prisma.application.findUnique({
     where: { id: applicationId },
-    select: { id: true, organizationId: true, priorApplicationId: true, sourceSystem: true, sourceRecordKey: true },
+    select: { id: true, organizationId: true, priorApplicationId: true, sourceSystem: true, sourceRecordKey: true, status: true },
   });
-  if (app) {
-    const signed = await prisma.contractRecord.findFirst({
-      where: {
-        applicationId,
-        status: { in: ["SIGNED", "RENEWED"] },
-      },
-      select: { id: true },
-    });
-    if (!signed) {
-      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "請先完成簽約確認後再核發證書");
+  if (!app) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+  const signed = await prisma.contractRecord.findFirst({
+    where: {
+      applicationId,
+      organizationId: app.organizationId,
+      status: { in: ["SIGNED", "RENEWED"] },
+    },
+    select: { id: true, fillSnapshot: true, applicationId: true },
+  });
+  const existing = await prisma.certification.findUnique({ where: { applicationId } });
+  if (!signed || signed.applicationId !== applicationId) {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "請先完成簽約確認後再核發證書");
+  }
+  const fill = contractFillSnapshotSchema.safeParse(signed.fillSnapshot);
+  const startsOnDate = fill.success ? plannedStartsOnFromFill(fill.data) : null;
+  const validUntilDate = fill.success ? plannedExpiresOnFromFill(fill.data) : null;
+  if (existing) {
+    const storedStartsOn = existing.startsOnDate || existing.issuedOnDate;
+    if (input.startsOnDate && input.startsOnDate !== storedStartsOn) {
+      throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "已核發證書的生效日期不可直接修改");
+    }
+    if (input.validUntilDate && input.validUntilDate !== existing.validUntilDate) {
+      throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "已核發證書的到期日期不可直接修改");
+    }
+  } else {
+    if (!startsOnDate || !validUntilDate) {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "已簽署合約缺少生效日或到期日，不能核發證書");
+    }
+    if (input.startsOnDate && input.startsOnDate !== startsOnDate) {
+      throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "證書生效日期必須與已簽署合約一致");
+    }
+    if (input.validUntilDate && input.validUntilDate !== validUntilDate) {
+      throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "證書到期日期必須與已簽署合約一致");
+    }
+    if (validUntilDate < taipeiDateString()) {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "合約已到期，不能直接核發新的有效證書");
     }
   }
-  if (app) {
+  const resolvedStartsOn = existing ? (existing.startsOnDate || existing.issuedOnDate) : startsOnDate!;
+  const resolvedUntil = existing ? existing.validUntilDate : validUntilDate!;
+  assertCertificationDates(input.issuedOnDate, resolvedUntil);
+  {
     const { resolveRenewalPriorLink } = await import("../applications/renewal-link");
     const { renewalCertificateStartIssue } = await import("@mf/contracts");
     const link = await resolveRenewalPriorLink(app);
     const issue = link ? renewalCertificateStartIssue(input.issuedOnDate, link.previousEndsOn) : null;
     if (issue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, issue);
   }
-  const composed = await composeCertificateBody(applicationId, input);
+  const composed = await composeCertificateBody(applicationId, {
+    certificateNo: input.certificateNo,
+    issuedOnDate: input.issuedOnDate,
+    validUntilDate: resolvedUntil,
+    templateKey: input.templateKey,
+  });
   const saved = await prisma.certification.upsert({
     where: { applicationId },
     create: {
       applicationId,
       certificateNo: input.certificateNo,
       issuedOnDate: input.issuedOnDate,
-      validUntilDate: input.validUntilDate,
+      startsOnDate: resolvedStartsOn,
+      validUntilDate: resolvedUntil,
       templateKey: composed.templateKey,
       bodyHtml: composed.bodyHtml,
       productAnnex: composed.productAnnex ?? undefined,
@@ -336,7 +373,6 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     update: {
       certificateNo: input.certificateNo,
       issuedOnDate: input.issuedOnDate,
-      validUntilDate: input.validUntilDate,
       templateKey: composed.templateKey,
       bodyHtml: composed.bodyHtml,
       productAnnex: composed.productAnnex ?? undefined,
@@ -344,15 +380,15 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     },
   });
   await prisma.auditLog.create({
-    data: { actorId: actor.id, action: "CERTIFICATION_SAVE", entityType: "Certification", entityId: saved.id, requestId: saved.id, safeChanges: { certificateNo: saved.certificateNo, templateKey: composed.templateKey, validUntilDate: saved.validUntilDate } },
+    data: { actorId: actor.id, action: "CERTIFICATION_SAVE", entityType: "Certification", entityId: saved.id, requestId: saved.id, safeChanges: { certificateNo: saved.certificateNo, templateKey: composed.templateKey, startsOnDate: saved.startsOnDate, validUntilDate: saved.validUntilDate } },
   });
-  // 合約／續約提醒到期日以證書效期為準；已建立的續約案件一併更新。
+  // 續約提醒改以合約到期日為準；證書只同步編號與核發日，不反向改寫合約效期。
   await prisma.renewalCase.updateMany({
     where: { certificationId: saved.id },
     data: {
       certificateNo: saved.certificateNo,
       certificateIssuedOn: saved.issuedOnDate,
-      certificateValidUntil: saved.validUntilDate,
+      certificateValidUntil: validUntilDate || saved.validUntilDate,
     },
   });
   const { completeRenewalForSuccessor } = await import("../platform/renewals");
@@ -365,6 +401,7 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     organizationName: composed.app.organization.organizationName,
     certificateNo: saved.certificateNo,
     issuedOnDate: saved.issuedOnDate,
+    startsOnDate: saved.startsOnDate,
     validUntilDate: saved.validUntilDate,
     templateKey: saved.templateKey,
     templateTitle: composed.templateTitle,
@@ -391,6 +428,7 @@ export async function myCertifications(actor: SessionActor) {
       organizationName: row.application.organization.organizationName,
       certificateNo: row.certificateNo,
       issuedOnDate: row.issuedOnDate,
+      startsOnDate: row.startsOnDate,
       validUntilDate: row.validUntilDate,
       templateKey: row.templateKey,
       templateTitle: row.templateKey ? findCertificateTemplateDef(row.templateKey)?.titleZh ?? null : null,

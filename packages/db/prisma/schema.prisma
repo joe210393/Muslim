@@ -932,6 +932,8 @@ model Certification {
   applicationId  String   @unique @map("application_id") @db.Uuid
   certificateNo  String   @unique @map("certificate_no") @db.VarChar(64)
   issuedOnDate   String   @map("issued_on_date") @db.Char(10)
+  /// 證書生效日；新發證繼承已簽署合約生效日。舊資料可先等於核發日。
+  startsOnDate   String?  @map("starts_on_date") @db.Char(10)
   validUntilDate String   @map("valid_until_date") @db.Char(10)
   templateKey    String?  @map("template_key") @db.VarChar(64)
   bodyHtml       String?  @map("body_html") @db.Text

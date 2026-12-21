@@ -53,8 +53,20 @@ export const applicationListItemSchema = z.object({
   /** 由 certifications 關聯帶出；尚未發證為 null。 */
   certificateNo: z.string().nullable(),
   issuedOnDate: z.string().nullable(),
+  /** 證書生效日；舊資料可能等於核發日。 */
+  startsOnDate: z.string().nullable().optional(),
   validUntilDate: z.string().nullable(),
   templateKey: z.string().nullable(),
+  /** 對應合約；尚未確認內容或已收回為 null。業者看不到 PREPARED。 */
+  contractId: z.string().uuid().nullable().optional(),
+  contractNo: z.string().nullable().optional(),
+  contractStatus: z.enum(["PREPARED", "ISSUED", "PENDING_SEAL", "SIGNED", "RENEWED", "NOT_RENEWED", "VOID"]).nullable().optional(),
+  contractIssuedOn: z.string().nullable().optional(),
+  contractStartsOn: z.string().nullable().optional(),
+  contractExpiresOn: z.string().nullable().optional(),
+  contractContentRevision: z.number().int().nullable().optional(),
+  /** 已簽署合約與已核發證書效期不一致時為 true；不自動覆寫歷史文件。 */
+  termMismatch: z.boolean().optional(),
   version: z.number().int(),
   submittedAt: z.string().datetime().nullable(),
   updatedAt: z.string().datetime(),
@@ -67,7 +79,7 @@ export const applicationListItemSchema = z.object({
   /** 這張舊案已開出的續約案件；尚未開案為 null。 */
   successorApplicationId: z.string().uuid().nullable(),
   successorApplicationNo: z.string().nullable(),
-  /** 已填問卷、已開後續案或續約完成後，舊案不再列入續約提醒。 */
+  /** 已送出續約方案、已開後續案或續約完成後，舊案不再列入續約提醒。問卷送出後仍可繼續選方案。 */
   renewalClosed: z.boolean(),
   /** 舊案續約結果；完成後驗證歷程在待續約後顯示已完成續約或未完成續約。 */
   renewalOutcome: renewalOutcomeSchema,
@@ -299,6 +311,7 @@ export const certificationSchema = z.object({
   organizationName: z.string(),
   certificateNo: z.string(),
   issuedOnDate: z.string(),
+  startsOnDate: z.string().nullable().optional(),
   validUntilDate: z.string(),
   templateKey: z.string().nullable().optional(),
   templateTitle: z.string().nullable().optional(),
@@ -312,7 +325,9 @@ export const certificationSchema = z.object({
 export const certificationWriteSchema = z.object({
   certificateNo: z.string().trim().min(1, "請填證書編號").max(64, "證書編號過長"),
   issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇核發日").refine(isValidDateOnly, "核發日不是有效的日曆日期"),
-  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇到期日").refine(isValidDateOnly, "到期日不是有效的日曆日期"),
+  /** 新發證由後端依已簽署合約帶入；若傳入必須與合約一致。 */
+  startsOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇生效日").refine(isValidDateOnly, "生效日不是有效的日曆日期").optional(),
+  validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇到期日").refine(isValidDateOnly, "到期日不是有效的日曆日期").optional(),
   templateKey: z.preprocess(
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().trim().min(1, "請選擇證書範本").max(64).optional(),

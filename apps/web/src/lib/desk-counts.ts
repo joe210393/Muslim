@@ -255,6 +255,11 @@ export function deskFocusCounts(input: {
     unpaid: verification.filter((item) => paymentAwaitsReceipt(item.status)).length,
     paymentReview: verification.filter((item) => item.status === "PAID_PENDING").length,
     unsigned: contracts.filter((item) => item.status === "ISSUED" || item.status === "PENDING_SEAL").length,
+    /** 已核定、合約仍待確認效期後發出 */
+    contractTermConfirm: contracts.filter((item) => {
+      if (item.status !== "PREPARED" || !item.applicationId) return false;
+      return apps.some((app) => app.id === item.applicationId && app.status === "APPROVED");
+    }).length,
     /** 已核帳、尚未確認合約內容 */
     contractConfirm: awaitingContractConfirm,
     renewal: contracts.filter((item) => contractNeedsRenewalReminder(item, renewalCases, now, reminderDays)).length,
@@ -270,7 +275,10 @@ export function deskFocusCounts(input: {
       item.status === "FINAL_REVIEW"
       || (item.status === "APPROVED" && !item.certificateNo),
     ).length,
-    certificateReview: apps.filter((item) => item.status === "APPROVED" && !item.certificateNo).length,
+    certificateReview: apps.filter((item) => {
+      if (item.status !== "APPROVED" || item.certificateNo) return false;
+      return contracts.some((contract) => contract.applicationId === item.id && (contract.status === "SIGNED" || contract.status === "RENEWED"));
+    }).length,
     certified: apps.filter((item) => Boolean(item.certificateNo)).length,
     voided: verification.filter((item) => item.status === "VOID").length + apps.filter((item) => item.status === "REJECTED").length,
     learning: waitingBasic,

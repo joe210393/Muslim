@@ -124,9 +124,8 @@ export type ContractItem = {
   signerTitle: string | null;
   signedAt: string | null;
   /**
-   * 續約／列表用的到期日：有綁定證書時＝證書到期日；
-   * 尚無證書時先用承辦寫入的合約到期日，再退回簽署日＋365。
-   * 核發或調整證書效期後，此欄會跟著證書變。
+   * 續約／列表用的到期日：優先合約快照到期日；
+   * 缺少合約日期的歷史資料才相容讀證書或簽署日＋365。
    */
   expiresOn: string | null;
   /** 綁定申請之證書到期日；無證書為 null。 */
@@ -375,7 +374,21 @@ export type Services = {
   }>;
   uploadCertificateSignature: (key: string, file: File) => Promise<Awaited<ReturnType<Services["uploadCertificateLogo"]>>>;
   certifications: () => Promise<Certification[]>;
-  saveCertification: (applicationId: string, input: { certificateNo: string; issuedOnDate: string; validUntilDate: string; templateKey?: string }) => Promise<Certification>;
+  saveCertification: (applicationId: string, input: { certificateNo: string; issuedOnDate: string; startsOnDate?: string; validUntilDate?: string; templateKey?: string }) => Promise<Certification>;
+  contractTermMismatches: () => Promise<Array<{
+    organizationName: string;
+    applicationNo: string;
+    applicationId: string;
+    contractId: string;
+    contractNo: string;
+    contractStartsOn: string | null;
+    contractExpiresOn: string | null;
+    certificateNo: string;
+    certificateStartsOn: string | null;
+    certificateExpiresOn: string;
+    startDiffDays: number | null;
+    endDiffDays: number | null;
+  }>>;
   certificationDocument: (applicationId: string) => Promise<{ blob: Blob; name: string }>;
   applicationDocument: (applicationId: string, kind?: "application" | "site-review") => Promise<{ blob: Blob; name: string }>;
   users: (q?: string) => Promise<Array<{ id: string; email: string; displayName: string; role: string; organizationName: string | null; isActive: boolean }>>;
@@ -442,6 +455,7 @@ export type Services = {
   contract: (id: string) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null; sealReturns?: ContractSealReturnItem[] }>;
   uploadSignedContract: (id: string, input: { expectedVersion: number; expectedContentRevision: number; pdf: Blob }) => Promise<ContractItem & { body: string }>;
   contractDocument: (id: string) => Promise<{ blob: Blob; name: string }>;
+  contractSealReturnDocument: (contractId: string, returnId: string) => Promise<{ blob: Blob; name: string }>;
   recordRenewal: (id: string, input: { decision: "RENEWED" | "NOT_RENEWED"; expectedVersion: number }) => Promise<ContractItem & { body: string; renewalApplicationNo: string | null; renewalApplicationId: string | null; renewalNote: string | null }>;
   myRenewals: () => Promise<import("@mf/contracts").RenewalCaseItem[]>;
   renewalCase: (id: string) => Promise<import("@mf/contracts").RenewalCaseItem>;
@@ -603,6 +617,7 @@ export type Services = {
     startsOn?: string;
     expiresOn?: string;
   }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
+  issuePreparedContract: (id: string, input: { expectedVersion: number; issuedOn: string; startsOn: string; expiresOn: string }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   recallContract: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   confirmContractSeal: (id: string, input: { expectedVersion: number }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null }>;
   returnContractSeal: (id: string, input: { expectedVersion: number; reasonCode: string; reasonNote?: string }) => Promise<ContractItem & { body: string; templateId?: string; fill?: ContractFillSnapshot | null; sealReturns?: ContractSealReturnItem[] }>;

@@ -823,6 +823,7 @@ export function ApplicationEditPage() {
   const [keepLocalEdit, setKeepLocalEdit] = useState(false);
   const [pendingStep, setPendingStep] = useState<{ next: number; issues: { path: string; message: string }[] } | null>(null);
   const [adjust, setAdjust] = useState<{ key: string; files: File[] } | null>(null);
+  const ownAttachmentSync = useRef(false);
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const focusHandled = useRef<string | null>(null);
   const orgSeededFor = useRef<string | null>(null);
@@ -888,9 +889,23 @@ export function ApplicationEditPage() {
       setDraft(app);
       return;
     }
+    if (ownAttachmentSync.current && draft.version >= app.version) {
+      ownAttachmentSync.current = false;
+    }
     if (draft.version < app.version) {
       setPreviewed(false);
       setConfirm(false);
+      if (ownAttachmentSync.current) {
+        ownAttachmentSync.current = false;
+        setDraft({
+          ...draft,
+          version: app.version,
+          updatedAt: app.updatedAt,
+          attachments: app.attachments,
+          declarationAccepted: false,
+        });
+        return;
+      }
       if (dirty) {
         setConflictServer(app);
         return;
@@ -943,6 +958,21 @@ export function ApplicationEditPage() {
   const blockedByConflict = Boolean(conflictServer);
   function supplementFor(key: string) {
     return supplements.find((item) => item.key === key);
+  }
+  async function syncOwnAttachmentChange() {
+    if (!draft) return;
+    ownAttachmentSync.current = true;
+    const latest = await services.application(draft.id);
+    setDraft((current) => (current && current.id === latest.id ? {
+      ...current,
+      version: latest.version,
+      updatedAt: latest.updatedAt,
+      attachments: latest.attachments,
+      declarationAccepted: false,
+    } : latest));
+    setPreviewed(false);
+    setConfirm(false);
+    client.setQueryData(["application", applicationId], latest);
   }
   async function save() {
     if (!draft) return false;
@@ -1117,7 +1147,17 @@ export function ApplicationEditPage() {
                   <div key={file.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                     {file.mimeType === "application/pdf" ? <OpenPdfButton fileId={file.fileId} name={file.originalName} /> : <span>{file.originalName}</span>}
                     <span className="text-[var(--muted)]">{formatBytes(file.sizeBytes)}</span>
-                    <button className="text-[var(--link)]" type="button" onClick={async () => { await services.removeAttachment(draft.id, file.id); setPreviewed(false); setDraft((current) => current ? { ...current, declarationAccepted: false } : current); setMessage(null); await client.invalidateQueries({ queryKey: ["application", applicationId] }); }}>移除</button>
+                    <button className="text-[var(--link)]" type="button" onClick={async () => {
+                      ownAttachmentSync.current = true;
+                      try {
+                        await services.removeAttachment(draft.id, file.id);
+                        setMessage(null);
+                        await syncOwnAttachmentChange();
+                      } catch (reason) {
+                        ownAttachmentSync.current = false;
+                        setError(reason instanceof ClientError ? reason.message : "無法移除附件");
+                      }
+                    }}>移除</button>
                   </div>
                 ))}
                 <AttachmentImages files={files} />
@@ -1135,6 +1175,7 @@ export function ApplicationEditPage() {
                       }));
                       const saved = await save();
                       if (!saved) return;
+                      ownAttachmentSync.current = true;
                       const photos = snapshots.filter((file) => file.type.startsWith("image/"));
                       const docs = snapshots.filter((file) => !file.type.startsWith("image/"));
                       for (const file of docs) await services.upload(draft.id, requirement.key, file);
@@ -1144,10 +1185,9 @@ export function ApplicationEditPage() {
                         return;
                       }
                       setMessage("附件已上傳");
-                      setPreviewed(false);
-                      setDraft((current) => current ? { ...current, declarationAccepted: false } : current);
-                      await client.invalidateQueries({ queryKey: ["application", applicationId] });
+                      await syncOwnAttachmentChange();
                     } catch (reason) {
+                      ownAttachmentSync.current = false;
                       setError(reason instanceof ClientError ? reason.message : "上傳失敗");
                     }
                   }}
@@ -1209,13 +1249,14 @@ export function ApplicationEditPage() {
           files={adjust.files}
           onClose={() => {
             setAdjust(null);
-            void client.invalidateQueries({ queryKey: ["application", applicationId] });
+            ownAttachmentSync.current = true;
+            void syncOwnAttachmentChange();
           }}
           onUse={async (file) => {
+            ownAttachmentSync.current = true;
             await services.upload(draft.id, adjust.key, file);
-            setPreviewed(false);
-            setDraft((current) => current ? { ...current, declarationAccepted: false } : current);
             setMessage("照片已上傳，可以在下方查看。");
+            await syncOwnAttachmentChange();
             // 對話框還沒關完前不重抓列表，避免附件預覽 blob 邊換邊 revoke。
           }}
         />
@@ -1693,7 +1734,7 @@ export function CertificationPage() {
         <Card key={item.id} className="space-y-2">
           <p className="font-medium">{item.certificateNo}</p>
           <p className="text-sm text-[var(--muted)]">
-            {item.templateTitle ?? "驗證證書"} · 案件 {item.applicationNo} · {item.issuedOnDate} 至 {item.validUntilDate} · {item.validityLabel}
+            {item.templateTitle ?? "驗證證書"} · 案件 {item.applicationNo} · 核發 {item.issuedOnDate} · 生效 {item.startsOnDate ?? item.issuedOnDate} 至 {item.validUntilDate} · {item.validityLabel}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button

@@ -7,7 +7,11 @@ import {
   decideRenewalIntentSchema,
   emptyRenewalSurveyAnswers,
   nextRenewalRemindOn,
+  contractFillSnapshotSchema,
   paymentApplicantSnapshotSchema,
+  plannedExpiresOnFromFill,
+  resolveContractExpiresOn,
+  restoreWizardDetailsFromSnapshot,
   renewalApplicantCanContinue,
   renewalPendingOutsideWindow,
   renewalPriorDetailsSchema,
@@ -30,7 +34,12 @@ type PriorSnap = {
   venueName?: string;
   meals?: string[];
   sizeLabel?: string;
+  size?: string;
+  bf?: string;
+  food?: string;
   productItems?: Array<{ zh: string; en: string }>;
+  wizardExtras?: Record<string, string | string[]>;
+  verificationChecks?: Record<string, boolean>;
   organizationName?: string;
   organizationNameEn?: string | null;
   address?: string;
@@ -63,17 +72,17 @@ function priorFromSnapshot(snap: PriorSnap | null | undefined, fallbackOrg?: {
   const staff = (snap?.staff as Record<string, unknown> | undefined)
     ?? (categoryCode ? (staffMap[categoryCode] as Record<string, unknown> | undefined) : undefined)
     ?? {};
-  const sizeParts = String(snap?.sizeLabel ?? "").split(/[／/]/);
+  const details = restoreWizardDetailsFromSnapshot(snap);
   return renewalPriorDetailsSchema.parse({
     wizardCardId: snap?.wizardCardId ?? "",
     planSummaryLabel: snap?.planSummaryLabel ?? "",
-    venue: snap?.venueName ?? "",
-    meals: snap?.meals ?? [],
-    size: sizeParts[0]?.trim() || "",
-    bf: "",
-    food: "",
-    products: snap?.productItems ?? [],
-    extras: {},
+    venue: details.venue,
+    meals: details.meals,
+    size: details.size,
+    bf: details.bf,
+    food: details.food,
+    products: details.products,
+    extras: details.extras,
     organizationName: snap?.organizationName ?? fallbackOrg?.organizationName ?? "",
     organizationNameEn: snap?.organizationNameEn ?? fallbackOrg?.organizationNameEn ?? "",
     address: snap?.address ?? fallbackOrg?.address ?? "",
@@ -181,6 +190,31 @@ async function priorPaymentForCertificate(input: {
   return { payment, contractId: contract?.id ?? null, needsManualConfirm: false };
 }
 
+async function resolvedRenewalUntil(input: {
+  applicationId?: string | null;
+  contractId?: string | null;
+  certificateValidUntil?: string | null;
+}): Promise<string | null> {
+  const contract = input.contractId
+    ? await prisma.contractRecord.findUnique({
+      where: { id: input.contractId },
+      select: { signedAt: true, fillSnapshot: true, applicationId: true },
+    })
+    : input.applicationId
+      ? await prisma.contractRecord.findFirst({
+        where: { applicationId: input.applicationId, status: { in: ["SIGNED", "RENEWED", "NOT_RENEWED"] } },
+        orderBy: { updatedAt: "desc" },
+        select: { signedAt: true, fillSnapshot: true, applicationId: true },
+      })
+      : null;
+  const fill = contractFillSnapshotSchema.safeParse(contract?.fillSnapshot);
+  return resolveContractExpiresOn({
+    signedAt: contract?.signedAt?.toISOString() ?? null,
+    certificateValidUntil: input.certificateValidUntil ?? null,
+    plannedExpiresOn: fill.success ? plannedExpiresOnFromFill(fill.data) : null,
+  });
+}
+
 async function refreshRenewalCertificate(id: string) {
   const row = await prisma.renewalCase.findUniqueOrThrow({
     where: { id },
@@ -189,16 +223,21 @@ async function refreshRenewalCertificate(id: string) {
   if (!row.certificationId) return row;
   const cert = await prisma.certification.findUnique({
     where: { id: row.certificationId },
-    select: { certificateNo: true, issuedOnDate: true, validUntilDate: true },
+    select: { applicationId: true, certificateNo: true, issuedOnDate: true, validUntilDate: true },
   });
   if (!cert) return row;
+  const until = (await resolvedRenewalUntil({
+    applicationId: cert.applicationId,
+    contractId: row.contractId,
+    certificateValidUntil: cert.validUntilDate,
+  })) ?? cert.validUntilDate;
   return prisma.renewalCase.update({
     where: { id: row.id },
     data: {
       certificateNo: cert.certificateNo,
       certificateIssuedOn: cert.issuedOnDate,
-      certificateValidUntil: cert.validUntilDate,
-      ...(row.intentStatus === "DEFERRED" ? { nextRemindOn: nextRenewalRemindOn(cert.validUntilDate) } : {}),
+      certificateValidUntil: until,
+      ...(row.intentStatus === "DEFERRED" ? { nextRemindOn: nextRenewalRemindOn(until) } : {}),
     },
     include: { organization: { select: { organizationName: true } } },
   });
@@ -213,6 +252,29 @@ function assertRenewalStage(item: RenewalCaseItem, windowDays: number, action: s
 async function reminderDays() {
   const setting = await getOperationSetting();
   return setting.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
+}
+
+async function restoreStoredPriorDetails<T extends {
+  id: string;
+  organizationId: string;
+  priorPaymentId: string | null;
+  priorDetails: unknown;
+}>(row: T): Promise<T> {
+  if (!row.priorPaymentId) return row;
+  const payment = await prisma.paymentRecord.findUnique({
+    where: { id: row.priorPaymentId },
+    select: { applicantSnapshot: true, organizationId: true },
+  });
+  if (!payment || payment.organizationId !== row.organizationId) return row;
+  const snapParsed = paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot);
+  if (!snapParsed.success) return row;
+  const org = await prisma.organization.findUnique({ where: { id: row.organizationId } });
+  const priorDetails = priorFromSnapshot(snapParsed.data, org ?? undefined, snapParsed.data.categoryCode);
+  await prisma.renewalCase.update({
+    where: { id: row.id },
+    data: { priorDetails: priorDetails as unknown as Prisma.InputJsonValue },
+  });
+  return { ...row, priorDetails };
 }
 
 /** 依即將到期證書／已存在案件，同步並回傳業者續約清單。 */
@@ -238,13 +300,21 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
   });
 
   for (const cert of certs) {
-    const remaining = daysUntilDateOnly(cert.validUntilDate);
+    const until = (await resolvedRenewalUntil({
+      applicationId: cert.applicationId,
+      contractId: cert.application.contracts[0]?.id ?? null,
+      certificateValidUntil: cert.validUntilDate,
+    })) ?? cert.validUntilDate;
+    const remaining = daysUntilDateOnly(until);
     const existing = await prisma.renewalCase.findUnique({ where: { certificationId: cert.id } });
     const successor = await prisma.application.findFirst({
       where: { priorApplicationId: cert.applicationId },
       select: { id: true },
     });
-    if (successor) continue;
+    if (successor) {
+      if (existing) await restoreStoredPriorDetails(existing);
+      continue;
+    }
     if (!existing && remaining > windowDays) continue;
     if (existing && (existing.intentStatus === "DECLINED" || existing.resultingPaymentId)) {
       // 仍刷新效期，讓提醒重新計算；不刪既有續約紀錄
@@ -279,7 +349,7 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
           priorPaymentId: matchingPay?.id ?? null,
           certificateNo: cert.certificateNo,
           certificateIssuedOn: cert.issuedOnDate,
-          certificateValidUntil: cert.validUntilDate,
+          certificateValidUntil: until,
           planSummaryLabel,
           priorDetails: priorDetails as unknown as Prisma.InputJsonValue,
           intentStatus: "PENDING_REMIND",
@@ -290,7 +360,7 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
       await prisma.renewalCase.update({
         where: { id: existing.id },
         data: {
-          certificateValidUntil: cert.validUntilDate,
+          certificateValidUntil: until,
           certificateIssuedOn: cert.issuedOnDate,
           certificateNo: cert.certificateNo,
           contractId: existing.contractId ?? linked.contractId ?? app.contracts[0]?.id ?? null,
@@ -299,7 +369,7 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
           priorDetails: linked.needsManualConfirm
             ? (priorFromSnapshot(null, org) as unknown as Prisma.InputJsonValue)
             : (priorDetails as unknown as Prisma.InputJsonValue),
-          ...(existing.intentStatus === "DEFERRED" ? { nextRemindOn: nextRenewalRemindOn(cert.validUntilDate) } : {}),
+          ...(existing.intentStatus === "DEFERRED" ? { nextRemindOn: nextRenewalRemindOn(until) } : {}),
         },
       });
     }
@@ -330,7 +400,7 @@ export async function getRenewalCase(actor: SessionActor, id: string): Promise<R
     include: { organization: { select: { organizationName: true } } },
   });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到續約案件");
-  const refreshed = await refreshRenewalCertificate(row.id);
+  const refreshed = await restoreStoredPriorDetails(await refreshRenewalCertificate(row.id));
   const windowDays = await reminderDays();
   const item = present({ ...refreshed, needsManualConfirm: !refreshed.priorPaymentId }, windowDays);
   if (renewalPendingOutsideWindow(item, windowDays)) {
@@ -495,7 +565,8 @@ export async function listAdminRenewalCases(actor: SessionActor): Promise<Renewa
     orderBy: { certificateValidUntil: "asc" },
   });
   const windowDays = await reminderDays();
-  return rows.map((row) => present({
+  const refreshed = await Promise.all(rows.map(async (row) => refreshRenewalCertificate(row.id).catch(() => row)));
+  return refreshed.map((row) => present({
     ...row,
     needsManualConfirm: !row.priorPaymentId,
     needsStaffConfirm: daysUntilDateOnly(row.certificateValidUntil) > windowDays
@@ -624,6 +695,7 @@ export function renewalDiffForSubmit(prior: RenewalPriorDetails, cardId: string,
   bf?: string;
   food?: string;
   products?: Array<{ zh: string; en: string }>;
+  extras?: Record<string, string | string[]>;
 }, cardName?: string) {
   const lines = computeRenewalDiff({
     priorCardId: prior.wizardCardId || "",
@@ -634,10 +706,11 @@ export function renewalDiffForSubmit(prior: RenewalPriorDetails, cardId: string,
       bf: prior.bf,
       food: prior.food,
       products: prior.products,
+      extras: prior.extras,
     },
     priorCardName: prior.planSummaryLabel || prior.wizardCardId,
     nextCardId: cardId,
-    nextDetails: details,
+    nextDetails: { ...details, extras: details.extras },
     nextCardName: cardName,
   });
   const planChanged = lines.some((line) => line.isPlanChange);

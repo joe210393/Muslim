@@ -225,7 +225,7 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
             <Field label="匯款備註（選填）" hint="可記錄實際匯款資訊；不填也可以直接完成。">
               <TextArea value={remitNote} onChange={(event) => setRemitNote(event.target.value)} rows={3} placeholder="例如匯款人、帳號末五碼、入帳日期" />
             </Field>
-            <p className="text-sm text-[var(--muted)]">此頁只完成核帳並分派承辦。合約內容請到「確認合約內容」頁處理；確認後業者才可申請，已核定後系統才會自動送約。</p>
+            <p className="text-sm text-[var(--muted)]">此頁只完成核帳並分派承辦。合約內容請到「確認合約內容」頁處理；確認後業者才可申請，已核定後須確認效期才送約。</p>
             <div className="flex flex-wrap gap-2">
               <Button disabled={busyId === reconcileRow.id} onClick={() => void submitReconcile()}>
                 {busyId === reconcileRow.id ? "核帳中…" : "確認核帳"}
@@ -431,6 +431,7 @@ function QuoteApproveModal({ row, onClose, onDone, onError, onBusy }: {
                 );
               } catch (error) {
                 onError(error instanceof ClientError ? error.message : "無法核准");
+              } finally {
                 setBusy(false);
                 onBusy(null);
               }
@@ -500,6 +501,7 @@ function ExtendDueModal({ row, onClose, onDone, onError, onBusy }: {
                 await onDone(`已展延 ${row.organizationName} 的繳費期限至 ${formatTaipei(saved.dueAt)}`);
               } catch (error) {
                 onError(error instanceof ClientError ? error.message : "無法展延期限");
+              } finally {
                 setBusy(false);
                 onBusy(null);
               }
@@ -541,6 +543,7 @@ function ReasonModal({ row, decision, onClose, onDone, onError }: {
                 await onDone(decision === "RETURN_RECEIPT" ? `已退回 ${row.organizationName} 的單據。` : `${row.organizationName} 的「${row.planName}」已改為未成立。`);
               } catch (error) {
                 onError(error instanceof ClientError ? error.message : "無法處理");
+              } finally {
                 setBusy(false);
               }
             }}
