@@ -19,6 +19,20 @@ import { categoryBlueprints, cat01DefinitionV1, cat01DefinitionV2, genericCatego
 
 export const DEMO_PASSWORD = "Demo1234!";
 export const DEMO_SOURCE_SYSTEM = "DEMO_SEED";
+
+const DEMO_STAFF_EMAILS = new Set([
+  "admin@example.test",
+  "officer.lin@example.test",
+  "officer.chen@example.test",
+  "accountant@example.test",
+]);
+
+/** 驗收切帳只允許已登入的示範帳；一般註冊信箱不能靠切帳取得管理員權限。 */
+export function isDemoAcceptanceEmail(email: string): boolean {
+  const value = email.trim().toLowerCase();
+  if (DEMO_STAFF_EMAILS.has(value)) return true;
+  return /^applicant[0-9]{3}(?:r[0-9]+)?@example\.test$/.test(value);
+}
 export const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
@@ -54,6 +68,8 @@ export type DemoOrganization = {
   companyScale: string;
   muslimTeam: Array<{ name: string; title: string; phone: string; email: string }>;
   categoryStaff: import("../schemas/organization").CategoryStaffMap;
+  promoIntroZh: string | null;
+  promoIntroEn: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -91,7 +107,8 @@ export type DemoApplication = {
   siteReviewScheduledAt: string | null;
   siteChecks: Array<{
     key: string;
-    result: "pass" | "fail";
+    result?: "pass" | "fail" | null;
+    note?: string;
     acknowledgedAt?: string;
     acknowledgerName?: string;
     signatureDataUrl?: string;
@@ -116,6 +133,7 @@ export type DemoApplication = {
   priorApplicationId: string | null;
   submittedAt: string | null;
   decidedAt: string | null;
+  learningReportedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -248,7 +266,13 @@ export type DemoDataset = {
     track: "BASIC" | "ADVANCED";
     wizardCardId?: string | null;
     organizationId: string | null;
+    applicationId?: string | null;
+    paymentId?: string | null;
     recipientEmail: string;
+    rosterMemberId?: string | null;
+    roleKey?: string | null;
+    requiredSeat?: boolean;
+    attemptNo?: number;
     drawCount: number;
     passCountSnapshot: number;
     expiresAt: string;
@@ -492,6 +516,8 @@ export function buildDemoDataset(): DemoDataset {
       email: `team${index + 1}m${member + 1}@example.test`,
     })),
     categoryStaff: {},
+    promoIntroZh: null,
+    promoIntroEn: null,
     createdAt: isoDaysBefore(40 - index),
     updatedAt: isoDaysBefore(3),
   }));

@@ -1,4 +1,4 @@
-import { CONTRACT_FIELD_DEFS, CONTRACT_REMITTANCE_FIELD_DEFS, ensureContractHtml } from "@mf/contracts";
+import { CONTRACT_FIELD_DEFS, CONTRACT_REMITTANCE_FIELD_DEFS, contractFieldLabel, ensureContractHtml, isContractDateField } from "@mf/contracts";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Table } from "@tiptap/extension-table";
 import TableCell from "@tiptap/extension-table-cell";
@@ -30,7 +30,11 @@ const ContractField = Node.create({
         getAttrs: (el) => {
           if (!(el instanceof HTMLElement)) return false;
           const key = el.getAttribute("data-contract-field") || "siteName";
-          return { key, label: el.textContent?.trim() || key };
+          const raw = el.textContent?.trim() || "";
+          const unresolved = !raw || raw === key || raw === `{{${key}}}` || raw === contractFieldLabel(key);
+          // 空白日期欄維持空白，避免預覽／PDF 露出 issuedOn、signYear 或「簽約年」提示。
+          const label = unresolved ? (isContractDateField(key) ? "　" : contractFieldLabel(key)) : raw;
+          return { key, label };
         },
       },
     ];
@@ -42,7 +46,7 @@ const ContractField = Node.create({
         "data-contract-field": node.attrs.key,
         class: "contract-field",
       }),
-      node.attrs.label || node.attrs.key,
+      node.attrs.label || (isContractDateField(String(node.attrs.key || "")) ? "　" : contractFieldLabel(String(node.attrs.key || ""))),
     ];
   },
 });
@@ -147,6 +151,8 @@ type Props = {
   /** 切換範本／版本時改變，用來重載內容；打字時不要變，否則游標會跳走。 */
   contentKey?: string;
   placeholder?: string;
+  /** 僅範本排版可拖曳大小章位置。確認空白約時不顯示業主章。 */
+  showSealPositioning?: boolean;
 };
 
 function partiesInsertContent() {
@@ -209,6 +215,7 @@ export function ContractRichEditor({
   onChange,
   contentKey = "default",
   placeholder = "在此編排合約內容，可用工具列插入表格與可填欄位。",
+  showSealPositioning = false,
 }: Props) {
   const lastEmitted = useRef<string | null>(null);
   const onChangeRef = useRef(onChange);
@@ -265,10 +272,9 @@ export function ContractRichEditor({
 
   return (
     <div className="space-y-2">
-      <p className="text-sm text-[var(--muted)]">
-        立約方為左右對列。可直接拖曳甲方欄上的大小章調整蓋章位置。
-        <span className="ml-1 text-[var(--ink)]" role="status">{sealStatus.saving ? "儲存中…" : sealStatus.message}</span>
-      </p>
+      {showSealPositioning ? (
+        <p className="text-sm text-[var(--ink)]" role="status">{sealStatus.saving ? "儲存中…" : sealStatus.message}</p>
+      ) : null}
       <div className="overflow-hidden rounded-md border border-[var(--line)] bg-white">
         <div className="flex flex-wrap gap-2 border-b border-[var(--line)] bg-[var(--panel)] p-2">
           <MarkButtons editor={editor} />
@@ -285,7 +291,9 @@ export function ContractRichEditor({
         </div>
         <div ref={shellRef} className="contract-rich-editor-shell relative">
           <EditorContent editor={editor} />
-          <PartySealOverlaysConnected rootRef={shellRef} editable watchKey={watchKey} onStatus={onSealStatus} />
+          {showSealPositioning ? (
+            <PartySealOverlaysConnected rootRef={shellRef} editable watchKey={watchKey} onStatus={onSealStatus} />
+          ) : null}
         </div>
       </div>
     </div>

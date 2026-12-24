@@ -20,6 +20,7 @@ import {
   matchCertificateTemplates,
   paymentApplicantSnapshotSchema,
   productCountFromChecks,
+  productStandardQuoteAmount,
   productVerificationIssues,
   reviewTargets,
   certificateDefaultUntil,
@@ -44,7 +45,6 @@ import * as training from "../modules/training/service";
 const STATUS_PATH = path.resolve(repoRoot(), "tmp/e2e-two-teams-status.json");
 const REPORT_PATH = path.resolve(repoRoot(), "tmp/e2e-admin-report.md");
 const TEAM_RE = /^team20-(\d{2})@example\.test$/i;
-const PRODUCT_UNIT = 15_000;
 const SIG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
@@ -152,7 +152,7 @@ function quoteAmountFor(categoryCode: string | null | undefined, planAmount: num
   if (categoryCode === "CAT_02") {
     const count = productCountFromChecks(checks);
     if (count < 1) return { ok: false as const, amount: 0, reason: "CAT_02 未勾選驗證項數 1～7，不可核定報價" };
-    const expected = count * PRODUCT_UNIT;
+    const expected = productStandardQuoteAmount(count) ?? 0;
     // 舊分項方案可能已帶金額；仍以項數為準，差太多記 finding 但仍用項數報價
     return { ok: true as const, amount: expected, planAmount, count };
   }
@@ -458,7 +458,7 @@ async function processQuotes(rt: Runtime) {
         area: "核帳",
         email,
         title: "CAT_02 方案表列金額與項數報價不一致",
-        detail: `plan/list amount=${full.amount}，依項數 ${quoted.count}×${PRODUCT_UNIT}=${quoted.amount}；已採用項數報價`,
+        detail: `plan/list amount=${full.amount}，依項數標準報價 ${quoted.amount}；已採用項數報價`,
       });
     }
 
@@ -976,6 +976,21 @@ async function processApplications(rt: Runtime) {
     if (current.status === ApplicationStatus.NEED_SUPPLEMENT) {
       pushStep(rt, email, "等待業者補件後再審");
       continue;
+    }
+
+    if (current.status === ApplicationStatus.SUPPLEMENT_REVIEW) {
+      try {
+        current = await applications.reviewApplication(getEnv(), rt.admin, current.id, {
+          action: ApplicationAction.ACCEPT_SUPPLEMENT,
+          expectedVersion: current.version,
+          requestId: randomUUID(),
+          internalNote: "補件核可，回到原審查階段",
+        });
+        pushStep(rt, email, `補件核可 → ${current.status}`);
+      } catch (error) {
+        noteOf(rt, email).errors.push(`ACCEPT_SUPPLEMENT 失敗：${errMsg(error)}`);
+        continue;
+      }
     }
 
     // 補件後回到初審

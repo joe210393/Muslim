@@ -175,6 +175,19 @@ a {
   background: #085538;
 }
 
+.btn-report-blocked,
+.app-area .btn-report-blocked {
+  background: #d6d3d1;
+  border-color: #a8a29e;
+  color: #1c1917;
+}
+
+.btn-report-blocked:hover,
+.app-area .btn-report-blocked:hover {
+  background: #d6d3d1;
+  color: #1c1917;
+}
+
 .app-top {
   position: sticky;
   top: 0;
@@ -232,6 +245,8 @@ a {
 
 .app-brand-name {
   display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .app-brand-area {
@@ -271,6 +286,9 @@ a {
   font-weight: 600;
   line-height: 1.5;
   color: #ffe29a;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .app-workspace {
@@ -358,13 +376,16 @@ a {
   width: 100%;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   border-radius: 10px;
   padding: 8px 10px;
   color: var(--ink);
   text-align: left;
   text-decoration: none;
   font-size: 13px;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .nav-item:hover {
@@ -426,6 +447,7 @@ a {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 9px 10px;
@@ -434,6 +456,12 @@ a {
   color: var(--ink);
   text-decoration: none;
   background: var(--card);
+}
+
+.mod-tile > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .mod-tile:hover {
@@ -562,17 +590,26 @@ a {
   width: 6.5rem;
 }
 
-/* 後台案件總覽：百分比欄寬，不超出可視寬（VF-15） */
+/* 後台案件總覽：表頭不拆字；操作欄固定在右側，避免被擠出畫面 */
 .case-desk-table--admin th,
 .case-desk-table--admin td {
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
   vertical-align: top;
+}
+
+.case-desk-table--admin th {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: keep-all;
 }
 
 .case-desk-table--admin th:nth-child(1),
 .case-desk-table--admin td:nth-child(1) {
   width: 12%;
+  overflow-wrap: normal;
+  word-break: keep-all;
+  white-space: nowrap;
 }
 
 .case-desk-table--admin th:nth-child(2),
@@ -602,12 +639,20 @@ a {
 
 .case-desk-table--admin th:nth-child(7),
 .case-desk-table--admin td:nth-child(7) {
-  width: 12%;
+  width: 10%;
 }
 
 .case-desk-table--admin th:nth-child(8),
 .case-desk-table--admin td:nth-child(8) {
-  width: 10%;
+  width: 16%;
+  position: sticky;
+  right: 0;
+  background: var(--surface);
+  box-shadow: -8px 0 8px -8px rgb(15 23 42 / 18%);
+}
+
+.case-desk-table--admin td:nth-child(8) a {
+  white-space: nowrap;
 }
 
 .app-back {
@@ -1090,6 +1135,102 @@ html,
 body,
 #root {
   max-width: 100%;
+  overflow-x: clip;
+}
+
+.app-area h1,
+.app-area h2,
+.app-area p,
+.app-area label,
+.app-area .break-words {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.promo-panel {
+  min-width: 0;
+}
+
+.promo-auth {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.promo-photo-count {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.promo-photo-count.is-short {
+  color: var(--warn);
+}
+
+.promo-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.promo-photo-card {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.promo-photo-card img,
+.promo-photo-fallback {
+  display: block;
+  width: 100%;
+  height: 8.5rem;
+  object-fit: cover;
+  background: var(--panel);
+}
+
+.promo-photo-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.promo-photo-card figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+}
+
+.promo-photo-name {
+  min-width: 0;
+  flex: 1 1 8rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-size: 13px;
+}
+
+.promo-char-count {
+  display: block;
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (min-width: 640px) {
+  .promo-photo-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .app-area,
@@ -1131,7 +1272,8 @@ body,
 }
 
 .app-area .case-desk-table--admin table {
-  min-width: 56rem;
+  min-width: 58rem;
+  width: 100%;
 }
 
 .app-area table th,
@@ -1162,5 +1304,11 @@ body,
   }
   .mod-grid {
     grid-template-columns: 1fr;
+  }
+  .mod-card-body {
+    grid-template-columns: 1fr;
+  }
+  .promo-photo-grid {
+    grid-template-columns: 1fr 1fr;
   }
 }

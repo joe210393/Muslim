@@ -19,8 +19,10 @@
 | Organization | 員工規模 | companyScale | company_scale | string；最多 100 字；畫面標籤為員工規模 | 是 | 申請類別時必填 | 申請帶入 | 中 | 可改；申請時寫入 |
 | Organization | 類別人員資料 | categoryStaff | category_staff | json；依 CAT_xx 存監督主管／業務窗口／餐廳或旅宿窗口 | 否 | 申請類別時寫入 | 同類別申請帶入 | 高 | 申請時寫入；人員資料可改 |
 | Organization | 穆斯林小組清單 | muslimTeam | muslim_team | json；固定五人；每人姓名／職稱／電話／Email（示範欄位） | 否 | 人員資料必填五位 | 人員資料必填五位 | 高 | 業者在人員資料維護；正式欄位待確認 |
+| Organization | 單位簡介（中文） | promoIntroZh | promo_intro_zh | string；最多 300 字；宣傳提醒，不擋單位資料存檔 | 是 | 否 | 否 | 中 | 業者可改 |
+| Organization | 單位簡介（英文） | promoIntroEn | promo_intro_en | string；最多 300 字；宣傳提醒，不擋單位資料存檔 | 是 | 否 | 否 | 中 | 業者可改 |
 | OrganizationDocument | 單位檔案 | label | label | string；最多 120 字標籤 | 否 | 註冊必填營業登記與行業許可證 | 申請時可下載 | 中 | 存 organization_documents |
-| OrganizationDocument | 檔案種類 | kind | kind | OrganizationDocumentKind；BUSINESS_REGISTRATION／INDUSTRY_LICENSE／OTHER；前兩者每單位各限一份 | 否 | 註冊寫入 | 申請時可下載 | 中 | 上傳時決定；同種類會覆蓋 |
+| OrganizationDocument | 檔案種類 | kind | kind | OrganizationDocumentKind；BUSINESS_REGISTRATION／INDUSTRY_LICENSE／OTHER／PROMO_PHOTO；前兩者每單位各限一份；宣傳照片可多張且只接受 JPEG／PNG | 否 | 註冊寫入 | 申請時可下載 | 中 | 上傳時決定；營業登記與行業許可證同種類會覆蓋 |
 | User | 登入 Email | email | email | string；正規化小寫後唯一 | 否 | 必填 | 必填 | 高 | 不可改為他人帳號 |
 | User | 顯示名稱 | displayName | display_name | string；1–100 字 | 否 | 必填 | 必填 | 中 | 可改 |
 | User | 角色 | role | role | UserRole；APPLICANT / CASE_OFFICER / ADMIN | 否 | 必填 | 必填 | 中 | 僅管理員可改內部帳號 |
@@ -32,10 +34,10 @@
 | Application | 表單版本 | categoryFormVersionId | category_form_version_id | uuid；送件後不自動改版 | 否 | 建立時綁定 | 必填 | 低 | 建立時決定 |
 | Application | 案件狀態 | status | status | ApplicationStatus；禁止魔法數字與任意下拉改狀態 | 否 | 是 | 僅 workflow | 低 | 只經動作 |
 | Application | 補件返回階段 | resumeStatus | resume_status | ApplicationStatus；只允許三種審查階段 | 是 | 否 | 補件時寫入 | 低 | 補件結束清空 |
-| Application | 承辦人 | assignedToId | assigned_to_id | uuid；必須是承辦或管理員 | 是 | 否 | 開始初審前需要 | 中 | 管理員派案。初審維持這位承辦 |
-| Application | 複審人員 | siteReviewerId | site_reviewer_id | uuid；須為有「複審」權限的承辦；管理員不進自動派案池 | 是 | 否 | 初審通過時自動分派 | 中 | 初審通過時依複審權限自動分派。現場複審由這位或管理員處理 |
-| Application | 複審時間 | siteReviewScheduledAt | site_review_scheduled_at | timestamptz；存庫為上午 09:00／下午 14:00 台北時間；業者列表亦可見預約日 | 是 | 否 | 初審通過時必填（日期＋上午／下午） | 中 | 初審通過時指定；複審中可調整 |
-| Application | 現場附件結果 | siteChecks | site_checks | json；通過／沒通過＋業者簽名告知（acknowledgedAt／acknowledgerName／signatureDataUrl）。業者可看自己案件的紀錄 | 否 | 否 | 現場複審時寫入 | 中 | 現場複審人員或管理員可改；每項結果都需簽名；業者詳情頁可讀 |
+| Application | 承辦人 | assignedToId | assigned_to_id | uuid；必須是承辦或管理員 | 是 | 否 | 開始初審前需要 | 中 | 具初審權限者按開始審查後承接。其他承辦可查看案件事實，但不能改。補件回原承辦。管理員可改派 |
+| Application | 複審人員 | siteReviewerId | site_reviewer_id | uuid；聯絡參考，不排除其他有複審權限者 | 是 | 否 | 初審通過時可指定聯絡人 | 中 | 有複審權限者可共同登錄。核定另需核定權限 |
+| Application | 複審時間 | siteReviewScheduledAt | site_review_scheduled_at | timestamptz；存庫為台北時間 timestamptz。舊資料若剛好 09:00／14:00 畫面仍顯示上午／下午；其他時間顯示 HH:mm | 是 | 否 | 初審通過時必填（日期＋台北時間） | 中 | 初審通過時指定；複審中可調整 |
+| Application | 現場複審結果 | siteChecks | site_checks | json；新案依官方檢查表逐項存合格／不合格、打字註記、手寫註記、逐項簽名與逐項版本。簽名綁該項內容版本、查核人與伺服器時間。表頭另存檢查日期與雙方簽名。實質異動後該項舊簽名保留於 previousSignatures。歷史附件檢查紀錄保留不覆寫 | 否 | 否 | 現場複審時寫入 | 中 | 有複審權限者可共同改；同項目衝突須明確處理，重新整理不可自動覆蓋。歷史已送複審不可改寫成新表。已核定舊案不回寫、不補簽 |
 | Application | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
 | Application | 業者名稱快照 | organizationName | organization_name_snapshot | string；API 欄位 organizationName | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 統編快照 | taxId | tax_id_snapshot | string；API 欄位 taxId | 是 | 否 | 空白申請表寫無則免填；有填仍檢查 8 位數字 | 高 | 草稿／補件可改 |
@@ -47,10 +49,11 @@
 | Application | 營業登記地址快照 | businessRegistrationAddress | business_registration_address_snapshot | string；API 欄位 businessRegistrationAddress；新建草稿自單位資料帶入 | 是 | 否 | 送件必填 | 高 | 草稿／補件可改 |
 | Application | 單位名稱（中文） | siteName | site_name | string；新建草稿自單位中文名稱帶入；印在證書 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
 | Application | 單位地址（中文） | siteAddress | site_address | string；新建草稿自單位中文地址帶入；印在證書 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
-| Application | 申請說明 | applicationDescription | application_description | string；最多 4000 字 | 是 | 否 | 送件必填 | 中 | 草稿／補件可改 |
+| Application | 申請說明 | applicationDescription | application_description | string；最多 4000 字；歷史值保留，送件不再必填 | 是 | 否 | 否 | 中 | 草稿／補件可改 |
 | Application | 資料聲明 | declarationAccepted | declaration_accepted | boolean；未勾選不能送件 | 否 | 否 | 送件必須 true | 低 | 草稿／補件可改 |
 | Application | 類別額外欄位 | formData | form_data | json；不可含保留 key 或未知欄位 | 否 | 否 | 依類別版本 | 中 | 草稿／補件可改 |
 | Application | 欄位審查 | fieldReviews | field_reviews | json；每項含是否補件、公開意見、內部註記。業者看不到內部註記。申請類別不能勾成要求補件 | 否 | 否 | 審查時寫入 | 中 | 初審由指派承辦勾選，申請類別不可要求補件。現場複審的附件結果另記在 siteChecks |
+| Application | 學習完成回報 | learningReportedAt | learning_reported_at | timestamptz；未回報前案件留在未學習。歷史案件可空，不得批次補造 | 是 | 否 | 業者回報完成後寫入 | 低 | 業者回報；資料事後缺漏仍由發證再查 |
 | Application | 外部來源 | sourceSystem | source_system | string；與 sourceRecordKey 聯合唯一 | 與 sourceRecordKey 同空或同有 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 外部鍵 | sourceRecordKey | source_record_key | string；不可只用公司名稱去重 | 與 sourceSystem 成對 | 否 | 匯入時成對 | 低 | 匯入寫入 |
 | Application | 續約前案件 | priorApplicationId | prior_application_id | uuid；續約案連回前一申請；效期依前案已簽署合約到期日判斷 | 是 | 否 | 否 | 低 | 開續約申請時寫入；既有續約案啟動時補連 |
@@ -98,6 +101,7 @@
 | Certification | 範本鍵 | templateKey | template_key | string；對應 CertificateTemplateKey | 是 | 否 | 否 | 低 | 發證時寫入 |
 | Certification | 證書內文 | bodyHtml | body_html | text；填入欄位後的 HTML 快照 | 是 | 否 | 否 | 低 | 發證時寫入 |
 | Certification | 產品附件 | productAnnex | product_annex | json；產品證書發證當下的中英文品項清單 | 是 | 否 | 否 | 低 | 發證時寫入；下載證書時一併輸出，不回讀後來的申請表 |
+| Certification | 發證資格快照 | issue | issue_snapshot | json；核發當下的應考名單、通過紀錄與單位資料。歷史已發證可為空 | 是 | 否 | 否 | 低 | 成功核發時寫入，不回寫歷史證書 |
 | Certification | 核發日 | issuedOnDate | issued_on_date | date；YYYY-MM-DD，不可晚於到期日 | 否 | 必填 | 必填 | 低 | 管理員可更正核發日；不可改效期 |
 | Certification | 生效日 | startsOnDate | starts_on_date | date；YYYY-MM-DD；新發證繼承已簽署合約生效日。舊資料可等於核發日 | 是 | 發證時寫入 | 否 | 低 | 發證時依合約帶入，不可獨立修改 |
 | Certification | 到期日 | validUntilDate | valid_until_date | date；date-only；新發證繼承已簽署合約到期日。是否有效依 Asia/Taipei 計算 | 否 | 必填 | 必填 | 低 | 發證時依合約帶入，不可獨立修改 |
@@ -129,6 +133,11 @@
 | CourseCompletionNominee | 出席 | attended | attended | boolean；線下學員資料表勾選；已勾不可取消 | 否 | 否 | 否 | 低 | 有 training.manage 可勾 |
 | CourseCompletionNominee | 出席時間 | attendedAt | attended_at | datetime；勾選出席當下寫入 | 是 | 否 | 否 | 低 | 系統寫入 |
 | CourseCompletionNominee | 認可分鐘 | recognizedMinutes | recognized_minutes | int；線下勾選出席時＝課程 durationMinutes | 否 | 否 | 否 | 低 | 系統寫入 |
+| CourseCompletionNominee | 時數證明檔 | proofFileId | proof_file_id | uuid；與寄出 Email 附件同一份 PDF。歷史缺原檔保持空值 | 是 | 核發完課證明時寫入 | 否 | 中 | 核發後不改檔 |
+| CourseCompletionNominee | 時數證明檔名 | proofOriginalName | proof_original_name | string；實際寄出附件檔名 | 是 | 核發完課證明時寫入 | 否 | 低 | 核發後不改 |
+| CourseCompletionNominee | 時數證明類別 | proofCategoryId | proof_category_id | string；課程當時驗證類別，不從課名推測 | 是 | 核發完課證明時寫入 | 否 | 低 | 核發後不改 |
+| CourseCompletionNominee | 時數證明類別名稱 | proofCategoryLabel | proof_category_label | string；核發當時類別名稱快照 | 是 | 核發完課證明時寫入 | 否 | 低 | 核發後不改 |
+| Application | 正式通過時間 | officialPassedAt | application_events.created_at | datetime；取本案 APPROVE 事件時間。沒有紀錄時保持空值，不以生效日或更新日代填 | 是 | 否 | 核定時寫入事件 | 低 | 系統寫入 |
 | FileObject | 儲存鍵 | storageKey | storage_key | string；不可覆寫；阻擋路徑穿越 | 否 | server 產生 | 不回傳實體路徑 | 高 | 不可改 |
 | ApplicationAttachment | 附件要求代碼 | requirementKey | requirement_key | string；必須存在於該表單版本 | 否 | 上傳必填 | 依類別版本 | 低 | 移除只標 removedAt |
 | ApplicationAttachment | 現場拍攝 | capturedOnSite | captured_on_site | boolean；現場複審可選上傳存證，掛在同一送件附件項。不取代業者原照，也不能拿來通過送件 | 否 | 否 | 否 | 低 | 現場複審人員或管理員上傳 |
@@ -175,15 +184,16 @@
 | ContractRecord | 對應申請 | applicationId | application_id | uuid；指向尚未完成合約的申請 | 是 | 否 | 發出時可選 | 中 | 發出後不改 |
 | ContractRecord | 合約標題 | title | title | string；1–200 字 | 否 | 發出時寫入 | 必填 | 低 | 待簽署可改 |
 | ContractRecord | 合約快照 | body | body_snapshot | string；API 欄位 body | 否 | 發出時寫入 | 必填 | 中 | 待上傳可改；已簽約凍結，須先收回 |
-| ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位、勾選，以及發出日 issuedOn、生效日 startsOn、到期日 expiresOn，供修改時帶回 | 是 | 否 | 否 | 中 | 確認內容、發出與修改時寫入。尚未簽約可改日期；已簽約凍結。證書效期繼承此快照 |
+| ContractRecord | 填寫快照 | fill | fill_snapshot | json；黃底欄位、勾選，以及發出日 issuedOn、生效日 startsOn、到期日 expiresOn，供修改時帶回 | 是 | 否 | 否 | 中 | 確認內容、發出與修改時寫入。尚未簽約可改日期；已簽約凍結。證書效期獨立設定，不繼承此快照 |
 | ContractRecord | 內容版次 | contentRevision | content_revision | int；承辦修改合約內文後加一。上傳須對上目前版次 | 否 | 否 | 否 | 低 | 修改內文時加一，不改已簽署合約 |
 | ContractRecord | 已下載內容版次 | downloadedContentRevision | downloaded_content_revision | int；業者下載待蓋章 PDF 時寫入當時內容版次；0＝尚未下載 | 否 | 否 | 否 | 低 | 業者下載時更新；內容版次變更後須重新下載 |
-| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 內部確認／ISSUED 待上傳 / PENDING_SEAL 未核簽約 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | PREPARED 業者不可見；核定後須承辦確認效期才改 ISSUED。上傳後先未核簽約，承辦確認用印才已簽約。待上傳可改內文。已發給廠商可收回 |
+| ContractRecord | 合約狀態 | status | status | ContractStatus；PREPARED 核帳前內部確認／ISSUED 待上傳空白約 / PENDING_SEAL 未核簽約 / SIGNED 已簽約 / RENEWED 已續約 / NOT_RENEWED 未續約 / VOID 已收回 | 否 | 是 | 簽署、續約或收回 | 低 | 未核付款階段確認內容寫 PREPARED；核帳成功後改 ISSUED。第三步通知發送成功後業者才可下載空白約。確認用印才寫正式效期並已簽約。待上傳可改內文 |
 | ContractRecord | 簽署人 | signerName | signer_name | string；1–100 字 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 簽署人職稱 | signerTitle | signer_title | string；1–100 字 | 是 | 否 | 簽署必填 | 中 | 簽署時寫入 |
 | ContractRecord | 人像檔 | faceFileId | face_file_id | uuid；JPEG 或 PNG，最短邊 120 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
 | ContractRecord | 手寫簽名檔 | signatureFileId | signature_file_id | uuid；PNG，需有筆畫 | 是 | 否 | 簽署必填 | 高 | 簽署時寫入 |
-| ContractRecord | 合約 PDF | pdfFileId | pdf_file_id | uuid；內含簽名與人像 | 是 | 否 | 簽署後產生 | 高 | 簽署時產生 |
+| ContractRecord | 合約 PDF | pdfFileId | pdf_file_id | uuid；業者蓋章上傳的原始 PDF | 是 | 否 | 簽署後產生 | 高 | 上傳時寫入；確認用印後仍保留原檔 |
+| ContractRecord | 正式合約 PDF | officialPdfFileId | official_pdf_file_id | uuid；套印業主大小章後的正式檔；失敗時維持未核簽約 | 是 | 否 | 確認用印後產生 | 高 | 確認用印成功才寫入 |
 | ContractSealReturn | 退回合約 | contractId | contract_id | uuid；指向被退回的合約 | 否 | 退回時寫入 | 否 | 中 | 寫入後不改 |
 | ContractSealReturn | 原始上傳檔 | pdfFileId | pdf_file_id | uuid；退回前業者上傳的蓋章 PDF | 是 | 退回時保留 | 否 | 高 | 寫入後不改 |
 | ContractSealReturn | 文件版次 | contentRevision | content_revision | int；退回當時的內容版次 | 否 | 退回時寫入 | 否 | 低 | 寫入後不改 |
@@ -198,11 +208,11 @@
 | ContractSealSetting | 公司大章 Y | companySealY | company_seal_y | float；甲方欄位高度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
 | ContractSealSetting | 負責人小章 X | personSealX | person_seal_x | float；甲方欄位寬度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
 | ContractSealSetting | 負責人小章 Y | personSealY | person_seal_y | float；甲方欄位高度百分比 0–100 | 否 | 否 | 管理員拖曳 | 低 | 可改 |
-| OperationSetting | 續約提醒天數 | renewalReminderDays | renewal_reminder_days | int；1–365。已簽約且尚未過期、剩餘天數在這個範圍內，才出現在可續約。不改合約本文與狀態 | 否 | 必填 | 否 | 低 | 有 contracts.issue 可改 |
+| OperationSetting | 續約提醒天數 | renewalReminderDays | renewal_reminder_days | int；1–365。已發證且證書尚未過期、剩餘天數在這個範圍內，才出現續約提醒。缺證書效期不自動用合約日期填補。不改合約本文與狀態 | 否 | 必填 | 否 | 低 | 有 contracts.issue 可改 |
 | OperationSetting | 續約折扣％ | renewalDiscountPercent | renewal_discount_percent | int；0–100。無異動續約一鍵套用＝目錄價×(100−％)/100；0＝不折。不回寫已核准單 | 否 | 必填 | 否 | 低 | 有 payments.manage，在全域設定修改 |
-| OperationSetting | 合約預設月數 | certificateTermMonths | certificate_term_months | int；1–36。確認合約效期時帶出預設到期日；證書繼承合約效期，不回寫已核發證書 | 否 | 必填 | 否 | 低 | 有 applications.decide 可改 |
+| OperationSetting | 合約預設月數 | certificateTermMonths | certificate_term_months | int；1–36。確認用印後以核定日起算合約到期日；證書日期獨立設定，不回寫已核發證書 | 否 | 必填 | 否 | 低 | 有 applications.decide 可改 |
 | OperationSetting | 附件大小 | attachmentMaxBytes | attachment_max_bytes | int；1–200 MB。申請附件單檔上限，文件欄可含 PDF、JPEG、PNG、MP4、WebM。照片欄仍只收 JPEG、PNG | 否 | 必填 | 否 | 低 | 有 users.manage，在管理／設定修改 |
-| OperationSetting | 繳費期限天數 | paymentDueDays | payment_due_days | int；1–90。管理員核准方案當天起算，截止於台北時間第 N 天 23:59:59；預設天數待業主確認 | 否 | 必填 | 否 | 低 | 有 payments.manage（方案與收款設定）可改；不回寫已產生的匯款單 |
+| OperationSetting | 繳費期限天數 | paymentDueDays | payment_due_days | int；1–90。管理員核准方案當天起算，截止於台北時間第 N 天 23:59:59。流程圖預設 60 天 | 否 | 必填 | 否 | 低 | 有 payments.manage（方案與收款設定）可改；不回寫已產生的匯款單 |
 | OperationSetting | 收款銀行 | remitBankName | remit_bank_name | string；最多 120 字；未填時匯款單顯示待設定。既有資料可能仍含分行與代碼 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
 | OperationSetting | 收款分行 | remitBranchName | remit_branch_name | string；最多 80 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
 | OperationSetting | 收款銀行代碼 | remitBankCode | remit_bank_code | string；最多 16 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改；不回寫已開立匯款單 |
@@ -253,14 +263,16 @@
 | PlanWizardCategory | 廚房人員 | requireKitchenStaff | require_kitchen_staff | boolean；是否需主管與廚師 | 否 | 否 | 否 | 中 | 可改 |
 | PlanWizardCategory | 旅宿人員 | requireLodgingStaff | require_lodging_staff | boolean；是否需客房主管 | 否 | 否 | 否 | 中 | 可改 |
 | PlanWizardCategory | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 每次更新比對 | 低 | server 遞增 |
+| PaymentRecord | 案件編號 | caseNo | case_no | string；與申請編號同一套 MF-年-流水；已有申請編號的舊案沿用，不重編 | 是 | 選方案送出時寫入 | 否 | 低 | 寫入後不改 |
 | PaymentRecord | 業者 | organizationId | organization_id | uuid；必須是既有業者 | 否 | 登錄必填 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 業者名稱快照 | organizationName | organization_name | string；最多 200 字 | 否 | 登錄時寫入 | 必填 | 中 | 登錄後不改 |
 | PaymentRecord | 方案 | planId | plan_id | uuid；必須是既有方案 | 否 | 登錄必填 | 必填 | 低 | 登錄後不改 |
 | PaymentRecord | 方案名稱快照 | planName | plan_name | string；最多 80 字 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
-| PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員、驗證勾選，以及選方案規模／早餐／食用品／產品／自訂細項；續約還原上期方案用 | 是 | 選方案寫入 | 否 | 中 | 寫入後不改 |
+| PaymentRecord | 申請資料快照 | applicant | applicant_snapshot | json；單位資料、人員、驗證勾選、選方案規模／早餐／食用品／產品／自訂細項，以及本案必考名單 examRoster；新案由方案角色產生，舊案可缺 | 是 | 選方案寫入 | 否 | 中 | 單位與方案寫入後不改；缺應考名單時請人工核對。歷史缺名單可由承辦補登 examRoster。加邀於邀請時追加，不得取代必考 |
+| PaymentRecord | 選方案重試代碼 | clientRequestId | client_request_id | uuid；同一業者同一代碼只建立一案 | 是 | 選方案寫入 | 否 | 低 | 寫入後不改 |
 | PaymentRecord | 收款資料快照 | remittance | remittance_snapshot | json；銀行、分行、代碼、帳號、戶名；之後改全域設定不回寫 | 是 | 開立匯款單時寫入 | 否 | 中 | 開單時寫入後不改 |
 | PaymentRecord | 付款金額 | amount | amount | int；新台幣整數元 | 否 | 登錄時寫入 | 必填 | 低 | 登錄後不改 |
-| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款；退回單據＝RECEIPT_RETURNED 待補繳費證明。案件表付款欄：QUOTED 顯示 —，其後為未付款／待補繳費證明／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單；會計核帳寫 PAID 並分派承辦；申請仍須承辦確認合約（PREPARED） |
+| PaymentRecord | 付款狀態 | status | status | PaymentStatus；選方案＝QUOTED 未核案件；核准發單＝PENDING 未付款；上傳單據＝PAID_PENDING 未核付款；退回單據＝RECEIPT_RETURNED，畫面仍顯示未付款。案件表付款欄：QUOTED 顯示 —，其後為未付款／已付款／未成立 | 否 | 是 | 選方案／付款／核帳 | 低 | 選方案不直接出匯款單；管理員核准後才發單。核帳獨立，成功寫 PAID、分派承辦並依方案自動產生空白約。產檔失敗不回滾已核帳。第三步通知發送成功後，未申請、未簽約、驗證須知才開放 |
 | PaymentRecord | 繳費期限 | dueAt | due_at | timestamptz；核准當天＋繳費期限天數，台北時間 23:59:59；未付款或待補繳費證明可手動展延，且必須晚於目前截止日 | 是 | 核准時寫入 | 後台可展延 | 低 | 核准時寫入；未付款或待補繳費證明可由有核帳／報價權限者展延；退回單據時取原期限與退回日起 7 天較晚者 |
 | PaymentRecord | 繳費單據 | receiptFileId | receipt_file_id | uuid；PDF、JPEG、PNG；大小依附件上限。只有該業者與有 payments.quote／reconcile／manage 任一者可下載 | 是 | 業者上傳 | 否 | 中 | 退回重傳時保留原檔與付款時間，新上傳後換檔，舊檔保留 |
 | PaymentRecord | 未成立時間 | voidedAt | voided_at | timestamptz；不核准、逾期或管理員改未成立時寫入 | 是 | server 寫入 | 否 | 低 | 寫入後不改 |
@@ -276,6 +288,15 @@
 | PaymentRecord | 付款方式 | paymentMethod | payment_method | string；綠界 PaymentType，最多 20 字 | 否 | 否 | 付款通知寫入 | 低 | 通知時寫入 |
 | PaymentRecord | 付款時間 | paidAt | paid_at | timestamptz；本月統計用 Asia/Taipei，只算已付款 | 待付款可空 | server 寫入 | 已付款必填 | 低 | 變成已付款時寫入 |
 | PaymentRecord | 備註 | note | note | string；最多 200 字 | 否 | 否 | 否 | 低 | 登錄後不改 |
+| QuizMailInvite | 綁定申請 | applicationId | application_id | uuid；必須是該付款對應申請；一般課程測驗可空 | 是 | 驗證考試寄出時寫入 | 否 | 中 | 寫入後不改 |
+| QuizMailInvite | 綁定付款 | paymentId | payment_id | uuid；必須是該業者已核帳驗證付款；每案每軌最多 5 人 | 是 | 驗證考試寄出時寫入 | 否 | 中 | 寫入後不改 |
+| QuizMailInvite | 綁定課程 | courseId | course_id | uuid；一般課程名單邀請綁定該梯次；正式案件測驗與獨立邀請可空 | 是 | 課程名單發信時寫入 | 否 | 中 | 寫入後不改 |
+| QuizMailInvite | 應考人員識別 | rosterMemberId | roster_member_id | string；同案同人識別；同信箱不同人必須分開。舊邀請可空 | 是 | 正式案件邀請寫入 | 否 | 中 | 寫入後不改 |
+| QuizMailInvite | 應考角色 | roleKey | role_key | string；supervisor／liaison／kitchenManager／chef／roomManager／extra | 是 | 正式案件邀請寫入 | 否 | 低 | 寫入後不改 |
+| QuizMailInvite | 必考席次 | requiredSeat | required_seat | boolean；必考為 true；加邀為 false | 否 | 正式案件邀請寫入 | 否 | 低 | 寫入後不改 |
+| QuizMailInvite | 應考次數 | attemptNo | attempt_no | int；同一人補考遞增；舊答卷保留 | 否 | 邀請寫入 | 否 | 低 | 寫入後不改 |
+| QuizMailInvite | 測驗證明檔 | proofFileId | proof_file_id | uuid；與寄出 Email 附件同一份 PDF。歷史缺原檔保持空值 | 是 | 核發測驗證明時寫入 | 否 | 中 | 核發後不改檔 |
+| QuizMailInvite | 測驗證明檔名 | proofOriginalName | proof_original_name | string；實際寄出附件檔名 | 是 | 核發測驗證明時寫入 | 否 | 低 | 核發後不改 |
 | NotificationJob | 信件主旨 | subject | subject | string；最多 200 字。案件下一步產生 | 否 | 系統寫入 | 不由客戶填 | 低 | 寄出後不改 |
 | NotificationJob | 信件本文 | body | body | string；不含內部審查意見、密碼與重設 token | 否 | 系統寫入 | 不由客戶填 | 中 | 寄出後不改 |
 | MailTemplate | 主旨 | subject | subject | string；1–200 字。之後的自動信使用這份 | 否 | 管理員必填 | 必填 | 低 | 管理員可改 |

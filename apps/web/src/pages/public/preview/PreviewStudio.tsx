@@ -231,7 +231,7 @@ export function SiteStudio() {
   const selectedColumn = selection?.kind === "column" ? locatedColumn(selection.id) : selection?.kind === "widget" ? locatedColumn(locatedWidget(selection.id)?.column.id ?? "") : null;
   const selectedWidget = selection?.kind === "widget" ? locatedWidget(selection.id) : null;
   const status = !record
-    ? (dirty ? "有未儲存的修改" : "前台目前就是這個版面")
+    ? (dirty ? "有未儲存的修改" : "已發布")
     : !record.publishedAt
       ? (fixedInfo ? "草稿未發布 · 前台仍是發布前的版面" : "未發布")
       : dirty || record.hasUnpublishedChanges ? "有未發布的修改" : "已發布";
@@ -316,7 +316,6 @@ export function SiteStudio() {
                     </nav>
                   ) : null}
                 </div>
-                <p className="studio-banner">下面是草稿。隱藏的區塊不會出現在前台。手機寬度時直欄改成上下排。</p>
                 {sections.length === 0 ? <p className="studio-help">這一頁還沒有區塊，按上方「加入區塊」。</p> : null}
                 {sections.map((entry, index) => (
                   <section

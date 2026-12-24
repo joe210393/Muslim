@@ -1,6 +1,6 @@
 import {
   ORGANIZATION_DOCUMENT_KIND_LABELS,
-  applicationStatusLabels,
+  adminApplicationStatusLabel,
   contractStatusLabels,
   formatTwd,
   paymentStatusLabels,
@@ -100,9 +100,9 @@ function OrgProfileModal({ lookup, onClose }: { lookup: OrganizationLookup; onCl
           <Block title={`申請案件（${data.applications.length}）`} empty={data.applicationsLimited ? "沒有你可以看的案件。" : "還沒有申請案件。"} note={data.applicationsLimited ? "只列出你可以看的案件。" : undefined}>
             {data.applications.map((app) => (
               <li key={app.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <Link className="font-medium text-[var(--link)] underline" to={`/admin/applications/${app.id}`} onClick={onClose}>{app.applicationNo}</Link>
+                <Link className="font-medium text-[var(--link)] underline" to={`/admin/cases/${app.id}`} onClick={onClose}>{app.applicationNo}</Link>
                 <span className="text-[var(--muted)]">{app.categoryName}</span>
-                <Badge tone={applicationStatusLabels[app.status].tone}>{applicationStatusLabels[app.status].label}</Badge>
+                <Badge tone={adminApplicationStatusLabel(app.status).tone}>{adminApplicationStatusLabel(app.status).label}</Badge>
               </li>
             ))}
           </Block>
@@ -137,7 +137,7 @@ function OrgProfileModal({ lookup, onClose }: { lookup: OrganizationLookup; onCl
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Link className="text-[var(--link)] underline" to={`/admin/applications/${row.applicationId}`} onClick={onClose}>
+                  <Link className="text-[var(--link)] underline" to={`/admin/cases/${row.applicationId}`} onClick={onClose}>
                     案件
                   </Link>
                   <CertOpenButton applicationId={row.applicationId} certificateNo={row.certificateNo} />

@@ -1,4 +1,4 @@
-import { CONTRACT_PAGE_HEIGHT, CONTRACT_PAGE_WIDTH, paintContract, pngPagesToPdf, type ContractPainter, type PdfTextRun } from "@mf/contracts";
+import { CONTRACT_PAGE_HEIGHT, CONTRACT_PAGE_WIDTH, ensureContractHtml, paintContract, pngPagesToPdf, prepareBlankIssuedContractBody, type ContractPainter, type PdfTextRun } from "@mf/contracts";
 import { createCanvas, GlobalFonts, loadImage, type Image } from "@napi-rs/canvas";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -118,11 +118,17 @@ export async function renderIssuedContractPdf(
       personSealY: number;
     };
   },
+  options?: { ownerSeals?: boolean },
 ) {
   const pages: Uint8Array[] = [];
   const textPages: PdfTextRun[][] = [];
-  const seals = await imagesFromBytes(sealBytes);
+  const ownerSeals = options?.ownerSeals !== false;
+  const seals = ownerSeals ? await imagesFromBytes(sealBytes) : {};
   const { painter, finish } = makePainter(repoRoot, pages, textPages, seals);
-  paintContract(painter, { ...input, mode: "unsigned", sealLayout: sealBytes?.layout });
+  // 空白約下載：即使 ISSUED 快照仍留舊 key／證書效期／（確認後產生），產檔當下清掉。已簽署正式檔不走這條。
+  const body = ownerSeals
+    ? ensureContractHtml(input.body)
+    : prepareBlankIssuedContractBody(input.body, input.contractNo);
+  paintContract(painter, { ...input, body, mode: "unsigned", sealLayout: sealBytes?.layout, ownerSeals });
   return finish();
 }

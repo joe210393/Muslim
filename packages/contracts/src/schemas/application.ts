@@ -50,12 +50,16 @@ export const applicationListItemSchema = z.object({
   siteReviewerName: z.string().nullable(),
   /** 預約現場複審時間；初審通過時指定，之後可調整。業者亦可見自己的預約。 */
   siteReviewScheduledAt: z.string().datetime().nullable(),
-  /** 由 certifications 關聯帶出；尚未發證為 null。 */
+  /** 由 certifications 關聯帶出；尚未發證為 null。業者端不回傳證號。 */
   certificateNo: z.string().nullable(),
+  /** 是否已核發驗證證書。業者端可知道已發證與效期，但不回傳證號。 */
+  certificateIssued: z.boolean().optional(),
   issuedOnDate: z.string().nullable(),
   /** 證書生效日；舊資料可能等於核發日。 */
   startsOnDate: z.string().nullable().optional(),
   validUntilDate: z.string().nullable(),
+  /** 本案正式核准時間。沒有 APPROVE 紀錄時為 null，不以生效日或更新日代填。 */
+  officialPassedAt: z.string().datetime().nullable().optional(),
   templateKey: z.string().nullable(),
   /** 對應合約；尚未確認內容或已收回為 null。業者看不到 PREPARED。 */
   contractId: z.string().uuid().nullable().optional(),
@@ -83,6 +87,17 @@ export const applicationListItemSchema = z.object({
   renewalClosed: z.boolean(),
   /** 舊案續約結果；完成後驗證歷程在待續約後顯示已完成續約或未完成續約。 */
   renewalOutcome: renewalOutcomeSchema,
+  /** 11 正式通過後，考試與單位資料是否都已完成。未完成留在未學習。 */
+  learningComplete: z.boolean().optional(),
+  /** 業者回報完成時間。未回報前即使資料齊全仍留在未學習。 */
+  learningReportedAt: z.string().datetime().nullable().optional(),
+  /** 回報、考試、單位資料、核定與簽約都齊，才可核發。 */
+  certificateEligible: z.boolean().optional(),
+  /** 發證或缺項說明，前後台共用。 */
+  learningBlockers: z.array(z.string()).optional(),
+  examRequired: z.number().int().optional(),
+  examPassed: z.number().int().optional(),
+  examPassedNames: z.array(z.string()).optional(),
 });
 
 export const attachmentSchema = z.object({
@@ -102,12 +117,30 @@ const siteCheckSignatureMaxChars = 1_200_000;
 
 export const siteCheckSchema = z.object({
   key: z.string().min(1).max(64),
-  result: z.enum(["pass", "fail"]),
+  /** 舊附件檢查必填；新複審表草稿可先空白。 */
+  result: z.enum(["pass", "fail"]).nullable().optional(),
+  /** 複審檢查表註記，或檢查日期等表頭資料。 */
+  note: z.string().max(1000).optional(),
   /** 業者已簽名表示知悉通過／未通過結果。 */
   acknowledgedAt: z.string().datetime().optional(),
   acknowledgerName: z.string().trim().min(1).max(100).optional(),
   /** 手寫簽名 PNG data URL；現場告知用。 */
   signatureDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars).optional(),
+  /** 逐項手寫註記 PNG data URL；可與打字註記同時存在。 */
+  noteInkDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars).optional(),
+  /** 逐項簽名所綁定的該項內容版本。 */
+  signedItemVersion: z.number().int().nonnegative().optional(),
+  /** 逐項儲存版本；同項目衝突時比對。 */
+  itemVersion: z.number().int().nonnegative().optional(),
+  updatedAt: z.string().datetime().optional(),
+  updatedById: z.string().uuid().optional(),
+  updatedByName: z.string().trim().max(100).optional(),
+  previousSignatures: z.array(z.object({
+    acknowledgerName: z.string().trim().max(100).optional(),
+    signatureDataUrl: z.string().max(siteCheckSignatureMaxChars).optional(),
+    acknowledgedAt: z.string().datetime().optional(),
+    invalidatedAt: z.string().datetime(),
+  })).max(20).optional(),
 });
 
 export const siteChecksSchema = z.array(siteCheckSchema).max(80);
@@ -124,12 +157,16 @@ export function parseSiteChecks(value: unknown) {
     // 單筆簽名壞掉時不可整包清空，否則複審結果會「消失」或看起來像被蓋掉。
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    if (typeof row.key !== "string" || (row.result !== "pass" && row.result !== "fail")) continue;
+    if (typeof row.key !== "string") continue;
+    if (row.result != null && row.result !== "pass" && row.result !== "fail") continue;
     const soft = siteCheckSchema.safeParse({
       key: row.key,
-      result: row.result,
+      result: row.result === "pass" || row.result === "fail" ? row.result : null,
+      note: typeof row.note === "string" ? row.note : undefined,
+      noteInkDataUrl: typeof row.noteInkDataUrl === "string" ? row.noteInkDataUrl : undefined,
       acknowledgerName: typeof row.acknowledgerName === "string" ? row.acknowledgerName : undefined,
       acknowledgedAt: typeof row.acknowledgedAt === "string" ? row.acknowledgedAt : undefined,
+      signedItemVersion: typeof row.signedItemVersion === "number" ? row.signedItemVersion : undefined,
     });
     if (soft.success) rows.push(soft.data);
   }
@@ -138,6 +175,11 @@ export function parseSiteChecks(value: unknown) {
 
 export function siteCheckAcknowledged(check: z.infer<typeof siteCheckSchema> | undefined) {
   return Boolean(check?.acknowledgedAt && check.acknowledgerName?.trim() && check.signatureDataUrl?.startsWith("data:image/png;base64,"));
+}
+
+/** 逐項簽名須已留下簽名圖，且綁定目前該項內容版本。空白、已清除或過期簽名不算。單點誤觸由存檔與複審通過時另檢筆跡範圍。 */
+export function siteCheckItemSigned(check: z.infer<typeof siteCheckSchema> | undefined) {
+  return siteCheckAcknowledged(check) && check?.signedItemVersion === (check?.itemVersion ?? 0);
 }
 
 export const applicationContentSchema = z.object({
@@ -188,6 +230,8 @@ export const applicationDetailSchema = applicationListItemSchema.merge(applicati
   attachments: z.array(attachmentSchema),
   fieldReviews: fieldReviewsSchema,
   siteChecks: siteChecksSchema,
+  /** 選方案時的驗證勾選快照。複審依此組合檢查表，不寫回申請表。 */
+  verificationChecks: z.record(z.string(), z.boolean()).nullable().optional(),
 });
 
 export const applicationEventSchema = z.object({
@@ -218,6 +262,8 @@ export const createApplicationSchema = z.object({
    * 有傳則覆寫並帶入本案。
    */
   staff: categoryStaffProfileSchema.optional(),
+  /** 可選。從本案未申請入口帶入，避免猜到其他付款。 */
+  paymentId: z.string().uuid().optional(),
 });
 
 export const applicationPatchSchema = z
@@ -255,7 +301,7 @@ export const submitApplicationSchema = z.object({
 });
 
 export const reviewActionSchema = z.object({
-  action: z.enum(["START_REVIEW", "PASS_INITIAL", "PASS_SECOND", "APPROVE", "REQUEST_SUPPLEMENT", "REJECT"]),
+  action: z.enum(["START_REVIEW", "PASS_INITIAL", "PASS_SECOND", "APPROVE", "REQUEST_SUPPLEMENT", "ACCEPT_SUPPLEMENT", "REJECT"]),
   expectedVersion: z.number().int(),
   requestId: z.string().uuid(),
   publicComment: z.string().trim().max(2000).optional(),
@@ -264,14 +310,25 @@ export const reviewActionSchema = z.object({
   siteReviewerId: z.string().uuid().optional(),
   /** 初審通過時必填：預約複審日期（YYYY-MM-DD，台北日）。 */
   siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "複審日期不是有效的日曆日期").optional(),
-  /** 初審通過時必填：上午或下午。 */
+  /** 初審通過時可填：上午或下午。舊客戶端仍可用；有 siteReviewTime 時以時分為準。 */
   siteReviewSlot: z.enum(siteReviewSlots).optional(),
+  /** 初審通過時可填：台北時間 HH:mm。 */
+  siteReviewTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "請選擇複審時間").optional(),
+}).superRefine((value, ctx) => {
+  if (value.action === "PASS_INITIAL" && !value.siteReviewTime && !value.siteReviewSlot) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["siteReviewTime"], message: "請選擇複審時間" });
+  }
 });
 
 export const updateSiteReviewScheduleSchema = z.object({
   expectedVersion: z.number().int(),
   siteReviewDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidDateOnly, "複審日期不是有效的日曆日期"),
-  siteReviewSlot: z.enum(siteReviewSlots),
+  siteReviewSlot: z.enum(siteReviewSlots).optional(),
+  siteReviewTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "請選擇複審時間").optional(),
+}).superRefine((value, ctx) => {
+  if (!value.siteReviewTime && !value.siteReviewSlot) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["siteReviewTime"], message: "請選擇複審時間" });
+  }
 });
 
 export const saveSiteCheckSchema = z.object({
@@ -280,6 +337,29 @@ export const saveSiteCheckSchema = z.object({
   result: z.enum(["pass", "fail"]),
   acknowledgerName: z.string().trim().min(1).max(100),
   signatureDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars),
+});
+
+const siteReviewSignatureSchema = z.object({
+  acknowledgerName: z.string().trim().min(1).max(100),
+  signatureDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars),
+});
+
+export const saveSiteReviewFormSchema = z.object({
+  expectedVersion: z.number().int(),
+  inspectionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  items: z.array(z.object({
+    key: z.string().trim().min(1).max(64),
+    result: z.enum(["pass", "fail"]).nullable(),
+    note: z.string().max(1000).optional(),
+    noteInkDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars).nullable().optional(),
+    itemSignatureDataUrl: z.string().regex(siteCheckSignatureRegex).max(siteCheckSignatureMaxChars).nullable().optional(),
+    clearItemSignature: z.boolean().optional(),
+    expectedItemVersion: z.number().int().nonnegative().optional(),
+    operationId: z.string().uuid().optional(),
+  })).max(50),
+  operationId: z.string().uuid().optional(),
+  organizationSignature: siteReviewSignatureSchema.optional(),
+  inspectorSignature: siteReviewSignatureSchema.optional(),
 });
 
 export const saveFieldReviewsSchema = z.object({
@@ -325,7 +405,7 @@ export const certificationSchema = z.object({
 export const certificationWriteSchema = z.object({
   certificateNo: z.string().trim().min(1, "請填證書編號").max(64, "證書編號過長"),
   issuedOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇核發日").refine(isValidDateOnly, "核發日不是有效的日曆日期"),
-  /** 新發證由後端依已簽署合約帶入；若傳入必須與合約一致。 */
+  /** 證書日期由承辦自行設定，不與合約效期強制同步。 */
   startsOnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇生效日").refine(isValidDateOnly, "生效日不是有效的日曆日期").optional(),
   validUntilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請選擇到期日").refine(isValidDateOnly, "到期日不是有效的日曆日期").optional(),
   templateKey: z.preprocess(

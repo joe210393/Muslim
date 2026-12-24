@@ -13,20 +13,40 @@ import {
   categoryStaffLookupKeys,
   commentRequirement,
   formatApplicationNo,
+  formatTableFieldValue,
   pageMeta,
   parseCategoryDefinition,
   parseSiteChecks,
   siteCheckAcknowledged,
+  siteCheckItemSigned,
+  siteResultPublishedToApplicant,
+  SECOND_REVIEW_FORMS,
+  SECOND_REVIEW_META_KEYS,
+  isOfficialSecondReviewItemKey,
+  isSecondReviewMetaKey,
+  secondReviewFormByKey,
+  selectSecondReviewForms,
+  usesLegacyAttachmentSiteChecks,
+  applicantVisiblePublicComment,
   checkFieldReviews,
+  isSiteReviewSupplementRound,
+  siteReviewSupplementPublicComment,
   reviewTargets,
   resolveApplicationCategoryCode,
   resolveRenewalOutcome,
   resolveTransition,
   customerNotice,
   sha256Hex,
-  siteReviewAtFromDateSlot,
+  formatSiteReviewSchedule,
+  resolveSiteReviewAt,
+  applySiteReviewItemWrites,
+  applyInspectionDateWrite,
+  invalidateSiteReviewItemEvidence,
+  siteItemIdFromEvidenceKey,
   categoryStaffToFormData,
   CONTRACT_CHECK_KEYS,
+  canonicalApplicationContent,
+  normalizeApplicationFormData,
   formDataFromOrganization,
   formDataFromVerificationChecks,
   productApplyTypeFromPlanName,
@@ -55,7 +75,9 @@ import { ContractStatus, OrganizationDocumentKind, PlanKind } from "@mf/db/enums
 import { Prisma, prisma } from "@mf/db/server";
 import type { Env } from "../../config/env";
 import { ApiError } from "../../lib/errors";
+import { assertContinuousSignature, signatureHasContinuousInk } from "./signature-ink";
 import { enabledFeatureKeys } from "../platform/access";
+import { eligibilityListFields, loadCertificateEligibility, loadCertificateEligibilityMap } from "./certificate-eligibility";
 import { fieldFailure } from "../../lib/http";
 import type { SessionActor as Actor } from "../../middleware/auth";
 import { deliverNotification } from "../notifications/mailer";
@@ -68,6 +90,7 @@ const ORG_DOC_REQUIREMENT_KEYS: Record<OrganizationDocumentKind, string[]> = {
   // operating_license＝廚房／餐廳；lodging_license＝旅宿；trade_license＝商店／旅行社／環境／體驗
   [OrganizationDocumentKind.INDUSTRY_LICENSE]: ["operating_license", "lodging_license", "trade_license"],
   [OrganizationDocumentKind.OTHER]: [],
+  [OrganizationDocumentKind.PROMO_PHOTO]: [],
 };
 
 /** 把單位「公司營業登記／行業許可證」掛到草稿附件（共用同一 fileId，不重傳）。 */
@@ -105,6 +128,7 @@ const OPEN_REVIEW_STATUSES: ApplicationStatus[] = [
   ApplicationStatus.SUBMITTED,
   ApplicationStatus.INITIAL_REVIEW,
   ApplicationStatus.NEED_SUPPLEMENT,
+  ApplicationStatus.SUPPLEMENT_REVIEW,
   ApplicationStatus.SECOND_REVIEW,
   ApplicationStatus.FINAL_REVIEW,
 ];
@@ -189,7 +213,7 @@ const SEED_FORM_KEYS = new Set<string>([
 
 type Tx = Prisma.TransactionClient;
 
-const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, startsOnDate: true, validUntilDate: true, templateKey: true, renewalCase: { select: { intentStatus: true, surveyStatus: true, resultingPaymentId: true, resultingApplicationId: true, completedAt: true } } } }, priorApplication: { select: { id: true, applicationNo: true } }, renewalApplications: { select: { id: true, applicationNo: true, certification: { select: { id: true } } }, orderBy: { createdAt: "desc" }, take: 1 }, contracts: { where: { status: { not: "VOID" } }, select: { id: true, contractNo: true, status: true, contentRevision: true, fillSnapshot: true }, orderBy: { updatedAt: "desc" }, take: 1 } } satisfies Prisma.ApplicationInclude;
+const listInclude = { organization: true, category: true, assignedTo: true, siteReviewer: true, certification: { select: { certificateNo: true, issuedOnDate: true, startsOnDate: true, validUntilDate: true, templateKey: true, renewalCase: { select: { intentStatus: true, surveyStatus: true, resultingPaymentId: true, resultingApplicationId: true, completedAt: true } } } }, priorApplication: { select: { id: true, applicationNo: true } }, renewalApplications: { select: { id: true, applicationNo: true, certification: { select: { id: true } } }, orderBy: { createdAt: "desc" }, take: 1 }, contracts: { where: { status: { not: "VOID" } }, select: { id: true, contractNo: true, status: true, contentRevision: true, fillSnapshot: true }, orderBy: { updatedAt: "desc" }, take: 1 }, events: { where: { action: "APPROVE" }, orderBy: { createdAt: "asc" }, take: 1, select: { createdAt: true } } } satisfies Prisma.ApplicationInclude;
 
 function contractIsSignedStatus(status: ContractStatus) {
   return status === ContractStatus.SIGNED || status === ContractStatus.RENEWED;
@@ -210,6 +234,23 @@ async function resolvePaymentCategoryCode(
     wizardCardId: (snap.success ? snap.data.wizardCardId : null) ?? payment.plan?.wizardCardId,
     verificationChecks: snap.success ? snap.data.verificationChecks : null,
   });
+}
+
+async function paymentChecksForCase(caseNo: string) {
+  const payment = await prisma.paymentRecord.findFirst({
+    where: { caseNo },
+    include: { plan: { select: { wizardCardId: true } } },
+  });
+  if (!payment) return { wizardCardId: null as string | null, verificationChecks: {} as Record<string, boolean> };
+  const snap = paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot);
+  const raw = (snap.success ? snap.data.verificationChecks : null) ?? {};
+  const verificationChecks = Object.fromEntries(
+    Object.entries(raw).filter((entry): entry is [string, boolean] => entry[1] === true),
+  );
+  return {
+    wizardCardId: (snap.success ? snap.data.wizardCardId : null) ?? payment.plan?.wizardCardId ?? null,
+    verificationChecks,
+  };
 }
 
 /**
@@ -390,27 +431,7 @@ function iso(value: Date | null | undefined): string | null {
 }
 
 function asFormData(value: unknown): Record<string, string | number | boolean | null | Array<Record<string, string>>> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const result: Record<string, string | number | boolean | null | Array<Record<string, string>>> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (item === null || typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
-      result[key] = item;
-      continue;
-    }
-    if (Array.isArray(item)) {
-      const rows: Array<Record<string, string>> = [];
-      for (const row of item) {
-        if (!row || typeof row !== "object" || Array.isArray(row)) continue;
-        const next: Record<string, string> = {};
-        for (const [cellKey, cellValue] of Object.entries(row as Record<string, unknown>)) {
-          next[cellKey] = cellValue == null ? "" : String(cellValue);
-        }
-        rows.push(next);
-      }
-      result[key] = rows;
-    }
-  }
-  return result;
+  return normalizeApplicationFormData(value) as Record<string, string | number | boolean | null | Array<Record<string, string>>>;
 }
 
 function presentFieldReviews(value: unknown, includeInternal: boolean): FieldReview[] {
@@ -473,11 +494,11 @@ function currentContractOf(app: Prisma.ApplicationGetPayload<{ include: typeof l
 function contractTermFields(app: Prisma.ApplicationGetPayload<{ include: typeof listInclude }>, staff: boolean) {
   const contract = currentContractOf(app, staff);
   const fill = contract ? contractFillSnapshotSchema.safeParse(contract.fillSnapshot) : null;
-  const contractStartsOn = fill?.success ? plannedStartsOnFromFill(fill.data) : null;
-  const contractExpiresOn = fill?.success ? plannedExpiresOnFromFill(fill.data) : null;
-  const contractIssuedOn = fill?.success && /^\d{4}-\d{2}-\d{2}$/.test(fill.data.issuedOn) ? fill.data.issuedOn : null;
+  const signed = Boolean(contract && (contract.status === ContractStatus.SIGNED || contract.status === ContractStatus.RENEWED || contract.status === ContractStatus.NOT_RENEWED));
+  const contractStartsOn = signed && fill?.success ? plannedStartsOnFromFill(fill.data) : null;
+  const contractExpiresOn = signed && fill?.success ? plannedExpiresOnFromFill(fill.data) : null;
+  const contractIssuedOn = signed && fill?.success && /^\d{4}-\d{2}-\d{2}$/.test(fill.data.issuedOn) ? fill.data.issuedOn : null;
   const certificateStartsOn = app.certification?.startsOnDate || app.certification?.issuedOnDate || null;
-  const signed = contract && (contract.status === ContractStatus.SIGNED || contract.status === ContractStatus.RENEWED || contract.status === ContractStatus.NOT_RENEWED);
   const mismatch = signed && app.certification
     ? contractCertificateTermMismatch({
       contractStartsOn,
@@ -499,6 +520,21 @@ function contractTermFields(app: Prisma.ApplicationGetPayload<{ include: typeof 
   };
 }
 
+async function historicalAssigneeName(applicationId: string) {
+  const event = await prisma.applicationEvent.findFirst({
+    where: { applicationId, action: ApplicationAction.START_REVIEW },
+    orderBy: { createdAt: "asc" },
+    select: { actor: { select: { displayName: true } } },
+  });
+  return event?.actor.displayName ?? null;
+}
+
+async function withHistoricalAssignee<T extends { id: string; assignedToId: string | null; assignedToName: string | null }>(item: T): Promise<T> {
+  if (item.assignedToId || item.assignedToName) return item;
+  const name = await historicalAssigneeName(item.id);
+  return name ? { ...item, assignedToName: name } : item;
+}
+
 export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof listInclude }>, actor?: Actor) {
   const staff = !actor || actor.role !== UserRole.APPLICANT;
   const signedContract = app.contracts.find((row) => row.status === ContractStatus.SIGNED || row.status === ContractStatus.RENEWED || row.status === ContractStatus.NOT_RENEWED);
@@ -518,14 +554,16 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
     assignedToId: app.assignedToId,
     assignedToName: app.assignedTo?.displayName ?? null,
     siteReviewerId: staff ? app.siteReviewerId : null,
-    siteReviewerName: staff ? app.siteReviewer?.displayName ?? null : null,
-    // 業者可見預約時間（驗證歷程現場查核）；複審人員姓名仍僅內部。
+    // 業者可見本案預約複審人員；不把單位聯絡人當成全體查核委員。
+    siteReviewerName: app.siteReviewer?.displayName ?? null,
     siteReviewScheduledAt: iso(app.siteReviewScheduledAt),
-    certificateNo: app.certification?.certificateNo ?? null,
+    certificateNo: staff ? (app.certification?.certificateNo ?? null) : null,
+    certificateIssued: Boolean(app.certification),
     issuedOnDate: app.certification?.issuedOnDate ?? null,
     startsOnDate: term.startsOnDate,
     validUntilDate: app.certification?.validUntilDate ?? null,
-    templateKey: app.certification?.templateKey ?? null,
+    officialPassedAt: "events" in app && Array.isArray(app.events) ? (app.events[0]?.createdAt.toISOString() ?? null) : null,
+    templateKey: staff ? (app.certification?.templateKey ?? null) : null,
     contractId: term.contractId,
     contractNo: term.contractNo,
     contractStatus: term.contractStatus,
@@ -533,8 +571,9 @@ export function toListItem(app: Prisma.ApplicationGetPayload<{ include: typeof l
     contractStartsOn: term.contractStartsOn,
     contractExpiresOn: term.contractExpiresOn,
     contractContentRevision: term.contractContentRevision,
-    termMismatch: term.termMismatch,
+    termMismatch: staff ? term.termMismatch : false,
     version: app.version,
+    learningReportedAt: iso(app.learningReportedAt),
     submittedAt: iso(app.submittedAt),
     updatedAt: app.updatedAt.toISOString(),
     createdAt: app.createdAt.toISOString(),
@@ -570,15 +609,9 @@ async function nextApplicationNo(tx: Tx): Promise<string> {
   return formatApplicationNo(taipeiYear(), sequence);
 }
 
-export function officerCaseWhere(actorId: string): Prisma.ApplicationWhereInput {
-  // 與 canViewApplication 對齊：承辦只看派給自己／複審給自己／尚未派案。
-  return {
-    OR: [
-      { assignedToId: actorId },
-      { siteReviewerId: actorId },
-      { assignedToId: null, status: { not: ApplicationStatus.DRAFT } },
-    ],
-  };
+export function officerCaseWhere(_actorId: string): Prisma.ApplicationWhereInput {
+  // 與 canViewApplication 對齊：已送件案件事實共同可見，草稿仍不開放。
+  return { status: { not: ApplicationStatus.DRAFT } };
 }
 
 function scopeWhere(actor: Actor): Prisma.ApplicationWhereInput {
@@ -595,10 +628,18 @@ export async function listApplications(actor: Actor, query: { q?: string; status
     await persistContractApplicationLinks().catch(() => undefined);
   }
   const where: Prisma.ApplicationWhereInput = { ...scopeWhere(actor) };
-  if (query.status) where.status = query.status as never;
+  if (query.status === ApplicationStatus.NEED_SUPPLEMENT && actor.role !== UserRole.APPLICANT) {
+    where.status = ApplicationStatus.SUPPLEMENT_REVIEW;
+  } else if (query.status === ApplicationStatus.SUBMITTED && actor.role !== UserRole.APPLICANT) {
+    where.status = { in: [ApplicationStatus.SUBMITTED, ApplicationStatus.INITIAL_REVIEW] };
+  } else if (query.status === ApplicationStatus.SECOND_REVIEW && actor.role !== UserRole.APPLICANT) {
+    where.status = { in: [ApplicationStatus.SECOND_REVIEW, ApplicationStatus.FINAL_REVIEW] };
+  } else if (query.status) {
+    where.status = query.status as never;
+  }
   if (query.certification === "pending") {
     where.certification = { is: null };
-    where.contracts = { some: { status: { in: [ContractStatus.SIGNED, ContractStatus.RENEWED] } } };
+    where.learningReportedAt = { not: null };
   }
   if (query.certification === "issued") where.certification = { isNot: null };
   if (query.categoryId) where.categoryId = query.categoryId;
@@ -609,17 +650,38 @@ export async function listApplications(actor: Actor, query: { q?: string; status
       { organization: { organizationName: { contains: query.q, mode: "insensitive" } } },
     ];
   }
+  const pendingOnly = query.certification === "pending";
   const [total, rows] = await prisma.$transaction([
     prisma.application.count({ where }),
     prisma.application.findMany({
       where,
       include: listInclude,
       orderBy: { updatedAt: "desc" },
-      skip: (query.page - 1) * query.pageSize,
-      take: query.pageSize,
+      ...(pendingOnly ? {} : { skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
     }),
   ]);
-  return { items: rows.map((row) => toListItem(row, actor)), meta: pageMeta(query.page, query.pageSize, total) };
+  const eligibility = await loadCertificateEligibilityMap(rows);
+  const mapped = await Promise.all(rows.map(async (row) => {
+    const item = await withHistoricalAssignee(toListItem(row, actor));
+    const signed = row.contracts.some((contract) => contract.status === ContractStatus.SIGNED || contract.status === ContractStatus.RENEWED);
+    return {
+      ...item,
+      ...eligibilityListFields(eligibility.get(row.id)!, {
+        status: row.status,
+        certified: Boolean(row.certification),
+        signed,
+        learningReportedAt: row.learningReportedAt?.toISOString() ?? null,
+      }),
+    };
+  }));
+  // 待發證列：已有效回報且目前學習條件仍齊全。缺約仍列出，由核發再擋。回報後條件失效則回未學習。
+  const eligible = pendingOnly
+    ? mapped.filter((item) => Boolean(item.learningReportedAt) && item.learningComplete === true)
+    : mapped;
+  const items = pendingOnly
+    ? eligible.slice((query.page - 1) * query.pageSize, query.page * query.pageSize)
+    : eligible;
+  return { items, meta: pageMeta(query.page, query.pageSize, pendingOnly ? eligible.length : total) };
 }
 
 async function consecutiveValidityHint(app: {
@@ -644,6 +706,7 @@ export async function getApplication(actor: Actor, id: string) {
     },
   });
   if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+  await assertApplicantDraftCaseUnlocked(actor, app, "請等本案通知發送成功後，才能查看驗證申請");
   const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
   // 可編輯草稿：單位營業登記／行業許可證尚未掛到申請附件時自動帶入。
   if (canEditApplicationContent(actor, app) && (app.status === ApplicationStatus.DRAFT || app.status === ApplicationStatus.NEED_SUPPLEMENT)) {
@@ -661,8 +724,20 @@ export async function getApplication(actor: Actor, id: string) {
   const { resolveRenewalPriorLink } = await import("./renewal-link");
   const renewalLink = await resolveRenewalPriorLink(app);
   const consecutiveValidity = renewalLink?.consecutiveValidity ?? null;
+  const paymentChecks = await paymentChecksForCase(app.applicationNo);
+  const eligibility = await loadCertificateEligibility(app);
+  const signed = app.contracts.some((contract) => contract.status === ContractStatus.SIGNED || contract.status === ContractStatus.RENEWED);
+  const listed = await withHistoricalAssignee(toListItem(app, actor));
   return {
-    ...toListItem(app, actor),
+    ...listed,
+    ...eligibilityListFields(eligibility, {
+      status: app.status,
+      certified: Boolean(app.certification),
+      signed,
+      learningReportedAt: app.learningReportedAt?.toISOString() ?? null,
+    }),
+    wizardCardId: paymentChecks.wizardCardId ?? app.category.wizardCardId ?? null,
+    verificationChecks: paymentChecks.verificationChecks,
     ...contentOf(app),
     priorApplicationId: renewalLink?.priorApplicationId ?? app.priorApplicationId ?? null,
     priorApplicationNo: renewalLink?.priorApplicationNo ?? app.priorApplication?.applicationNo ?? null,
@@ -674,8 +749,8 @@ export async function getApplication(actor: Actor, id: string) {
     sourceSystem: app.sourceSystem,
     sourceRecordKey: app.sourceRecordKey,
     decidedAt: iso(app.decidedAt),
-    consecutiveValidity,
-    attachments: app.attachments.filter((item) => staff || !item.capturedOnSite).map((item) => ({
+    consecutiveValidity: staff ? consecutiveValidity : null,
+    attachments: app.attachments.filter((item) => staff || !item.capturedOnSite || siteResultPublishedToApplicant(app.status)).map((item) => ({
       id: item.id,
       requirementKey: item.requirementKey,
       fileId: item.fileId,
@@ -686,19 +761,17 @@ export async function getApplication(actor: Actor, id: string) {
       createdAt: item.createdAt.toISOString(),
     })),
     fieldReviews: presentFieldReviews(app.fieldReviews, staff),
-    // 業者可看自己案件的複審通過／未通過與簽名告知；內部註記仍只在 fieldReviews 對職員開放。
-    siteChecks: parseSiteChecks(app.siteChecks),
+    // 業者只看已公布的本次結果；核定前草稿與內部註記不外露。
+    siteChecks: staff || siteResultPublishedToApplicant(app.status) ? parseSiteChecks(app.siteChecks) : [],
   };
 }
 
-export async function createDraft(actor: Actor, categoryId: string, staffInput?: CategoryStaffProfile) {
+export async function createDraft(actor: Actor, categoryId: string, staffInput?: CategoryStaffProfile, paymentId?: string) {
   if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
     throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以建立申請");
   }
   const { assertServiceUnlocked } = await import("../payments/service");
-  await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能建立驗證申請");
-  const { assertBasicTrainingGate } = await import("../training/basic");
-  await assertBasicTrainingGate(actor);
+  await assertServiceUnlocked(actor, "請先完成方案付款、核帳與通知發送後，才能建立驗證申請");
   const [category, organization] = await Promise.all([
     prisma.applicationCategory.findUnique({
       where: { id: categoryId },
@@ -731,9 +804,14 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
     },
     orderBy: { createdAt: "desc" },
     include: { plan: { select: { categoryCode: true, wizardCardId: true, name: true } }, contracts: true },
-    take: 40,
   });
+  const { paymentIsPipelineUnlocked } = await import("../payments/service");
+  const unlockedByPayment = new Map<string, boolean>();
+  for (const row of paidRows) {
+    unlockedByPayment.set(row.id, await paymentIsPipelineUnlocked(row.id));
+  }
   const matchingCandidates = paidRows.filter((row) => {
+    if (unlockedByPayment.get(row.id) !== true) return false;
     const snap = paymentApplicantSnapshotSchema.safeParse(row.applicantSnapshot);
     const resolved = resolveApplicationCategoryCode({
       categoryCode: (snap.success ? snap.data.categoryCode : null) ?? row.plan?.categoryCode,
@@ -748,20 +826,24 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
     return false;
   });
   let matchingPaid: (typeof paidRows)[number] | null = null;
-  let matchingPreparedId: string | null = null;
-  for (const row of matchingCandidates) {
+  let matchingContractId: string | null = null;
+  const scopedCandidates = paymentId
+    ? matchingCandidates.filter((row) => row.id === paymentId)
+    : matchingCandidates;
+  if (paymentId && scopedCandidates.length === 0) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這筆付款不能用來建立本案申請");
+  }
+  for (const row of scopedCandidates) {
     if (await paymentAlreadyHasActiveApplication(prisma, row.id, organization.id)) continue;
-    const prepared = row.contracts.find((item) => item.status === ContractStatus.PREPARED) ?? null;
-    if (!prepared) continue;
     matchingPaid = row;
-    matchingPreparedId = prepared.id;
+    matchingContractId = row.contracts.find((item) => item.status !== ContractStatus.VOID)?.id ?? null;
     break;
   }
-  if (!matchingPaid || !matchingPreparedId) {
+  if (!matchingPaid) {
     throw new ApiError(
       400,
       ErrorCodes.VALIDATION_ERROR,
-      "此類別沒有可新建的方案（需已核帳、承辦已確認合約內容，且尚未建立案件）。",
+      "此類別沒有可新建的方案（需通知成功發送後，且尚未建立案件）。",
     );
   }
   const snap = paymentApplicantSnapshotSchema.safeParse(matchingPaid.applicantSnapshot);
@@ -809,7 +891,10 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
         },
       });
     }
-    const applicationNo = await nextApplicationNo(tx);
+    const applicationNo = matchingPaid.caseNo ?? await nextApplicationNo(tx);
+    if (!matchingPaid.caseNo) {
+      await tx.paymentRecord.update({ where: { id: matchingPaid.id }, data: { caseNo: applicationNo } });
+    }
     const createdApp = await tx.application.create({
       data: {
         applicationNo,
@@ -818,7 +903,8 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
         categoryId: category.id,
         categoryFormVersionId: version.id,
         status: ApplicationStatus.DRAFT,
-        assignedToId: matchingPaid.assignedOfficerId ?? null,
+        // 核帳仍可寫入付款承辦，但申請初審改為開始審查才接案，草稿不沿用付款分派。
+        assignedToId: null,
         organizationNameSnapshot: organization.organizationName,
         taxIdSnapshot: organization.taxId,
         contactNameSnapshot: organization.contactName,
@@ -835,15 +921,17 @@ export async function createDraft(actor: Actor, categoryId: string, staffInput?:
       },
       include: listInclude,
     });
-    await tx.contractRecord.updateMany({
-      where: {
-        id: matchingPreparedId,
-        organizationId: organization.id,
-        status: ContractStatus.PREPARED,
-        OR: [{ applicationId: null }, { application: { status: ApplicationStatus.REJECTED } }],
-      },
-      data: { applicationId: createdApp.id },
-    });
+    if (matchingContractId) {
+      await tx.contractRecord.updateMany({
+        where: {
+          id: matchingContractId,
+          organizationId: organization.id,
+          status: { not: ContractStatus.VOID },
+          OR: [{ applicationId: null }, { application: { status: ApplicationStatus.REJECTED } }],
+        },
+        data: { applicationId: createdApp.id },
+      });
+    }
     return createdApp;
   });
   if (matchingPaid.id) {
@@ -869,8 +957,6 @@ export async function openRenewalDraft(actor: Actor, contractId: string, categor
   if (existing) return { id: existing.id, applicationNo: existing.applicationNo };
   const { assertServiceUnlocked } = await import("../payments/service");
   await assertServiceUnlocked(actor, "續約已登記。新版申請要先完成方案付款與核帳才能建立");
-  const { assertBasicTrainingGate } = await import("../training/basic");
-  await assertBasicTrainingGate(actor);
   const [category, organization, source, sourceContract] = await Promise.all([
     prisma.applicationCategory.findUnique({
       where: { id: categoryId },
@@ -967,15 +1053,41 @@ export async function deleteDraft(actor: Actor, storage: StorageAdapter, id: str
   for (const item of app.attachments) await storage.delete(item.file.storageKey).catch(() => undefined);
 }
 
+/** 業者草稿要等本案第三步通知成功。續約草稿與已送件案件不走這道門。 */
+export async function assertApplicantDraftCaseUnlocked(
+  actor: Actor,
+  app: { id: string; applicationNo: string; organizationId: string; status: string; sourceSystem?: string | null },
+  message = "請等本案通知發送成功後，才能填寫或送出驗證申請",
+) {
+  if (actor.role !== UserRole.APPLICANT) return;
+  if (app.status !== ApplicationStatus.DRAFT) return;
+  if (app.sourceSystem === "renewal") return;
+  const { paymentIsPipelineUnlocked } = await import("../payments/service");
+  const payment = await prisma.paymentRecord.findFirst({
+    where: { organizationId: app.organizationId, caseNo: app.applicationNo },
+    select: { id: true },
+  });
+  const paymentId = payment?.id
+    ?? (await prisma.contractRecord.findFirst({
+      where: { applicationId: app.id, status: { not: ContractStatus.VOID } },
+      select: { paymentId: true },
+    }))?.paymentId
+    ?? null;
+  if (paymentId && !(await paymentIsPipelineUnlocked(paymentId))) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, message);
+  }
+}
+
 export async function updateDraft(actor: Actor, id: string, patch: ApplicationPatch) {
   return prisma.$transaction(async (tx) => {
     const app = await tx.application.findUnique({ where: { id }, include: { categoryFormVersion: true, attachments: true } });
     if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
     if (!canEditApplicationContent(actor, app)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "目前狀態不能修改申請內容");
+    await assertApplicantDraftCaseUnlocked(actor, app);
     if (app.version !== patch.expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
     const categoryFormVersionId = app.categoryFormVersionId;
     const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
-    const formData = patch.formData ?? asFormData(app.formData);
+    const formData = asFormData(patch.formData ?? app.formData);
     if (patch.categoryId && patch.categoryId !== app.categoryId) {
       throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "申請類別依選方案綁定，不能變更");
     }
@@ -996,32 +1108,12 @@ export async function updateDraft(actor: Actor, id: string, patch: ApplicationPa
       formData,
     };
     const stored = contentOf(app);
-    const contentChanged = JSON.stringify({
-      organizationName: stored.organizationName,
-      taxId: stored.taxId,
-      contactName: stored.contactName,
-      contactPhone: stored.contactPhone,
-      contactEmail: stored.contactEmail,
-      organizationAddress: stored.organizationAddress,
-      businessRegistrationName: stored.businessRegistrationName,
-      businessRegistrationAddress: stored.businessRegistrationAddress,
-      siteName: stored.siteName,
-      siteAddress: stored.siteAddress,
-      applicationDescription: stored.applicationDescription,
-      formData: stored.formData,
-    }) !== JSON.stringify({
-      organizationName: next.organizationName,
-      taxId: next.taxId,
-      contactName: next.contactName,
-      contactPhone: next.contactPhone,
-      contactEmail: next.contactEmail,
-      organizationAddress: next.organizationAddress,
-      businessRegistrationName: next.businessRegistrationName,
-      businessRegistrationAddress: next.businessRegistrationAddress,
-      siteName: next.siteName,
-      siteAddress: next.siteAddress,
-      applicationDescription: next.applicationDescription,
-      formData: next.formData,
+    const contentChanged = canonicalApplicationContent({
+      ...stored,
+      formData: stored.formData as Record<string, unknown>,
+    }) !== canonicalApplicationContent({
+      ...next,
+      formData: next.formData as Record<string, unknown>,
     });
     if (contentChanged) {
       next.declarationAccepted = false;
@@ -1050,17 +1142,22 @@ export async function updateDraft(actor: Actor, id: string, patch: ApplicationPa
       },
     });
     if (updated.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
-    return { version: app.version + 1, updatedAt: new Date().toISOString() };
+    return { version: app.version + 1, updatedAt: new Date().toISOString(), declarationAccepted: next.declarationAccepted };
   });
 }
 
 async function writeSubmission(env: Env, actor: Actor, id: string, action: typeof ApplicationAction.SUBMIT | typeof ApplicationAction.RESUBMIT, expectedVersion: number, requestId: string) {
   if (action === ApplicationAction.SUBMIT) {
     const { assertServiceUnlocked } = await import("../payments/service");
-    await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能送出驗證申請");
+    await assertServiceUnlocked(actor, "請先完成方案付款、核帳與通知發送後，才能送出驗證申請");
     if (!actor.organizationId) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以送出驗證申請");
-    const { assertBasicTrainingGate } = await import("../training/basic");
-    await assertBasicTrainingGate(actor);
+    const draft = await prisma.application.findUnique({
+      where: { id },
+      select: { id: true, applicationNo: true, organizationId: true, status: true, sourceSystem: true },
+    });
+    if (draft) {
+      await assertApplicantDraftCaseUnlocked(actor, draft, "請等本案通知發送成功後，才能送出驗證申請");
+    }
   }
   const requestHash = await sha256Hex(JSON.stringify({ action, expectedVersion, id }));
   const templates = await loadMailTemplates().catch(() => undefined);
@@ -1091,20 +1188,14 @@ async function writeSubmission(env: Env, actor: Actor, id: string, action: typeo
       throw new ApiError(409, ErrorCodes.CATEGORY_NOT_CONFIRMED, "此類別仍是示範或未確認設定，正式環境不能送件");
     }
     const content = contentOf(app);
+    if (!content.declarationAccepted) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請勾選資料聲明。內容若有變更，請重新預覽後再勾選。");
+    }
     const issues = validateSubmit(content, definition, app.attachments.filter((item) => !item.capturedOnSite).map((item) => item.requirementKey));
     if (issues.length) fieldFailure(issues);
-    // 首次送件自動分派「初審」承辦（不含管理員）；沒有可派則維持未派案。
-    let nextAssigneeId = app.assignedToId;
-    let assigneeName: string | null = null;
-    if (action === ApplicationAction.SUBMIT || !app.assignedToId) {
-      const assignee = await pickLeastLoadedByReviewFeature(tx, "applications.initial_review");
-      if (assignee) {
-        nextAssigneeId = assignee.id;
-        assigneeName = assignee.displayName;
-      } else if (action === ApplicationAction.SUBMIT) {
-        nextAssigneeId = null;
-      }
-    }
+    // 送件不再自動分派。新案進入未核申請，由具初審權限者自行承接。補件重送維持原承辦。
+    const nextAssigneeId = app.assignedToId;
+    const assigneeName: string | null = null;
     const revision = (await tx.applicationSubmission.count({ where: { applicationId: id } })) + 1;
     const changed = await tx.application.updateMany({
       where: { id, version: expectedVersion, status: app.status },
@@ -1197,6 +1288,42 @@ export function resubmitApplication(env: Env, actor: Actor, id: string, expected
   return writeSubmission(env, actor, id, ApplicationAction.RESUBMIT, expectedVersion, requestId);
 }
 
+export async function reportLearningComplete(actor: Actor, id: string, expectedVersion: number, requestId: string) {
+  if (actor.role !== UserRole.APPLICANT) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以回報學習完成");
+  const app = await prisma.application.findUnique({ where: { id } });
+  if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+  if (app.status !== ApplicationStatus.APPROVED) {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "查核正式通過後才能回報學習完成");
+  }
+  if (app.learningReportedAt) return getApplication(actor, id);
+  if (app.version !== expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+  const eligibility = await loadCertificateEligibility(app);
+  if (!eligibility.learningComplete) {
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, eligibility.blockers[0] ?? "尚未完成必要資料或測驗，不能回報");
+  }
+  const requestHash = await sha256Hex(JSON.stringify({ action: "LEARNING_REPORT", expectedVersion, id, requestId }));
+  const changed = await prisma.application.updateMany({
+    where: { id, version: expectedVersion, learningReportedAt: null, status: ApplicationStatus.APPROVED },
+    data: { learningReportedAt: new Date(), version: { increment: 1 } },
+  });
+  if (changed.count !== 1) {
+    const latest = await prisma.application.findUnique({ where: { id }, select: { learningReportedAt: true } });
+    if (latest?.learningReportedAt) return getApplication(actor, id);
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+  }
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "LEARNING_REPORT",
+      entityType: "Application",
+      entityId: id,
+      requestId,
+      safeChanges: { requestHash, learningReported: true },
+    },
+  });
+  return getApplication(actor, id);
+}
+
 export async function listEvents(actor: Actor, id: string) {
   const app = await prisma.application.findUnique({ where: { id } });
   if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
@@ -1205,18 +1332,41 @@ export async function listEvents(actor: Actor, id: string) {
     include: { actor: true },
     orderBy: { createdAt: "asc" },
   });
+  const scheduleUpdates = await prisma.auditLog.findMany({
+    where: { entityType: "Application", entityId: id, action: "SITE_REVIEW_SCHEDULE_UPDATE" },
+    include: { actor: true },
+    orderBy: { createdAt: "asc" },
+  });
   const showInternal = actor.role !== UserRole.APPLICANT;
-  return events.map((event) => ({
+  const mapped = events.map((event) => ({
     id: event.id,
     action: event.action,
     fromStatus: event.fromStatus,
     toStatus: event.toStatus,
-    publicComment: event.publicComment,
+    publicComment: showInternal ? event.publicComment : (applicantVisiblePublicComment(event.publicComment) || null),
     internalNote: showInternal ? event.internalNote : null,
     actorId: event.actorId,
     actorName: event.actor.displayName,
     createdAt: event.createdAt.toISOString(),
   }));
+  const scheduleEvents = scheduleUpdates.map((row) => {
+    const changes = row.safeChanges && typeof row.safeChanges === "object" && !Array.isArray(row.safeChanges)
+      ? row.safeChanges as { siteReviewScheduledAt?: string | null }
+      : {};
+    const when = changes.siteReviewScheduledAt ? formatSiteReviewSchedule(changes.siteReviewScheduledAt) : "—";
+    return {
+      id: row.id,
+      action: "SITE_REVIEW_SCHEDULE_UPDATE",
+      fromStatus: ApplicationStatus.SECOND_REVIEW,
+      toStatus: ApplicationStatus.SECOND_REVIEW,
+      publicComment: `預約改為 ${when}`,
+      internalNote: null,
+      actorId: row.actorId,
+      actorName: row.actor?.displayName ?? "系統",
+      createdAt: row.createdAt.toISOString(),
+    };
+  });
+  return [...mapped, ...scheduleEvents].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
 export async function listSubmissions(actor: Actor, id: string) {
@@ -1318,11 +1468,17 @@ export async function saveFieldReviews(actor: Actor, id: string, expectedVersion
   await prisma.$transaction(async (tx) => {
     const app = await tx.application.findUnique({ where: { id }, include: { categoryFormVersion: true } });
     if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+    const keys = actor.role === UserRole.ADMIN ? [] : await enabledFeatureKeys(actor.id, actor.role);
     const canMark = actor.role === UserRole.ADMIN
       || app.assignedToId === actor.id
-      || app.siteReviewerId === actor.id;
-    if (!canMark) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有指派承辦、複審人員或管理員可以寫審查意見");
-    if (app.status !== ApplicationStatus.INITIAL_REVIEW && app.status !== ApplicationStatus.SECOND_REVIEW && app.status !== ApplicationStatus.FINAL_REVIEW) {
+      || ((app.status === ApplicationStatus.SECOND_REVIEW || app.resumeStatus === ApplicationStatus.SECOND_REVIEW) && hasSiteReviewFeature(keys));
+    if (!canMark) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有本案初審承辦、具複審權限者或管理員可以寫審查意見");
+    if (
+      app.status !== ApplicationStatus.INITIAL_REVIEW
+      && app.status !== ApplicationStatus.SECOND_REVIEW
+      && app.status !== ApplicationStatus.FINAL_REVIEW
+      && app.status !== ApplicationStatus.SUPPLEMENT_REVIEW
+    ) {
       throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "目前階段不能勾選補件");
     }
     if (app.status === ApplicationStatus.FINAL_REVIEW) {
@@ -1357,6 +1513,7 @@ export async function reviewApplication(
     siteReviewerId?: string;
     siteReviewDate?: string;
     siteReviewSlot?: SiteReviewSlot;
+    siteReviewTime?: string;
   },
 ) {
   const action = input.action as ApplicationAction;
@@ -1372,19 +1529,31 @@ export async function reviewApplication(
       if (existing.requestHash !== requestHash) throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "相同 requestId 的內容不一致");
       return { jobId: null as string | null };
     }
-    const app = await tx.application.findUnique({ where: { id }, include: { createdBy: true, categoryFormVersion: true } });
-    if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+    const app = await tx.application.findUnique({ where: { id }, include: { createdBy: true, category: true, categoryFormVersion: true } });
+    if (!app) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+    // 同時接案時，後到的人已看不到被承接案件；仍要回 409，不能先變成 404。
+    if (action === ApplicationAction.START_REVIEW && app.assignedToId && app.assignedToId !== actor.id) {
+      const owner = await tx.user.findUnique({ where: { id: app.assignedToId }, select: { displayName: true } });
+      throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, `本案已由 ${owner?.displayName ?? "其他承辦"} 承接`);
+    }
+    if (!canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+    if (action === ApplicationAction.START_REVIEW && app.status === ApplicationStatus.INITIAL_REVIEW && (actor.role === UserRole.ADMIN || app.assignedToId === actor.id)) {
+      return { jobId: null as string | null, replay: true as const };
+    }
     // 管理員可介入任何動作；承辦依初審／複審權限分開。
     if (actor.role !== UserRole.ADMIN) {
       const keys = await enabledFeatureKeys(actor.id, actor.role);
+      const supplementSource = app.status === ApplicationStatus.SUPPLEMENT_REVIEW ? app.resumeStatus : app.status;
       const needInitial =
         action === ApplicationAction.START_REVIEW
         || action === ApplicationAction.PASS_INITIAL
-        || (action === ApplicationAction.REQUEST_SUPPLEMENT && app.status === ApplicationStatus.INITIAL_REVIEW);
+        || ((action === ApplicationAction.REQUEST_SUPPLEMENT || action === ApplicationAction.ACCEPT_SUPPLEMENT) && supplementSource === ApplicationStatus.INITIAL_REVIEW);
       const needSite =
         action === ApplicationAction.PASS_SECOND
-        || (action === ApplicationAction.REQUEST_SUPPLEMENT && app.status === ApplicationStatus.SECOND_REVIEW);
-      const needDecide = action === ApplicationAction.APPROVE || action === ApplicationAction.REJECT;
+        || ((action === ApplicationAction.REQUEST_SUPPLEMENT || action === ApplicationAction.ACCEPT_SUPPLEMENT) && supplementSource === ApplicationStatus.SECOND_REVIEW);
+      const needDecide = action === ApplicationAction.APPROVE
+        || action === ApplicationAction.REJECT
+        || (action === ApplicationAction.ACCEPT_SUPPLEMENT && supplementSource === ApplicationStatus.FINAL_REVIEW);
       if (needInitial && !hasInitialReviewFeature(keys)) {
         throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號沒有初審權限");
       }
@@ -1396,9 +1565,15 @@ export async function reviewApplication(
       }
     }
     const reviews = input.fieldReviews ?? presentFieldReviews(app.fieldReviews, true);
-    const checked = checkFieldReviews(action, reviewTargets(parseCategoryDefinition(app.categoryFormVersion.definition)), reviews);
+    const siteReviewSupplement = action === ApplicationAction.REQUEST_SUPPLEMENT && isSiteReviewSupplementRound(app.status, app.resumeStatus);
+    const checked = checkFieldReviews(action, reviewTargets(parseCategoryDefinition(app.categoryFormVersion.definition)), reviews, { siteReviewSupplement });
     if (!checked.ok) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, checked.message);
-    const publicComment = checked.publicComment ?? input.publicComment;
+    const siteChecksNow = siteReviewSupplement ? parseSiteChecks(app.siteChecks) : [];
+    const officialLabels = new Map(SECOND_REVIEW_FORMS.flatMap((form) => form.items.map((item) => [item.id, item.label] as const)));
+    const definitionNow = parseCategoryDefinition(app.categoryFormVersion.definition);
+    const publicComment = siteReviewSupplement
+      ? siteReviewSupplementPublicComment(input.publicComment, siteChecksNow, (key) => officialLabels.get(key) ?? definitionNow.attachmentRequirements.find((item) => item.key === key)?.label ?? key)
+      : (checked.publicComment ?? input.publicComment);
     const transition = resolveTransition({
       action,
       status: app.status,
@@ -1416,30 +1591,112 @@ export async function reviewApplication(
       fieldFailure([{ path: "publicComment", message: "請填寫審查意見" }]);
     }
     if (action === ApplicationAction.PASS_SECOND || (action === ApplicationAction.REQUEST_SUPPLEMENT && app.status === ApplicationStatus.SECOND_REVIEW)) {
-      const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
-      const formData = contentOf(app).formData;
-      // 與畫面一致：只要求「目前可見」的送件附件通過＋簽名；條件隱藏項（如飲品／點心）不擋。
-      const checkable = definition.attachmentRequirements.filter(
-        (item) => item.group !== "checklist" && attachmentIsVisible(item, formData),
-      );
       const checks = parseSiteChecks(app.siteChecks);
-      if (action === ApplicationAction.PASS_SECOND) {
-        const missing = checkable.filter((item) => {
-          const check = checks.find((row) => row.key === item.key);
-          return !check || check.result !== "pass" || !siteCheckAcknowledged(check);
+      if (!usesLegacyAttachmentSiteChecks(checks)) {
+        const formData = contentOf(app).formData;
+        const paymentChecks = await paymentChecksForCase(app.applicationNo);
+        const selected = selectSecondReviewForms({
+          categoryCode: app.category.code,
+          wizardCardId: paymentChecks.wizardCardId ?? app.category.wizardCardId,
+          formData,
+          verificationChecks: paymentChecks.verificationChecks,
         });
-        if (missing.length > 0) {
-          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
+        if (selected.missingNonFoodProductForm) {
+          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "非食品產品尚未提供專用檢查表，請先核對後再送審");
+        }
+        if (action === ApplicationAction.PASS_SECOND) {
+          const missing = selected.forms.flatMap((form) => form.items).filter((item) => {
+            const check = checks.find((row) => row.key === item.id);
+            return check?.result !== "pass" && check?.result !== "fail";
+          });
+          if (missing.length > 0) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，每一項檢查都要選擇合格或不合格");
+          }
+          const unsigned = selected.forms.flatMap((form) => form.items).filter((item) => {
+            const check = checks.find((row) => row.key === item.id);
+            return !siteCheckItemSigned(check);
+          });
+          if (unsigned.length > 0) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `複審通過前，請完成逐項簽名：${unsigned.map((item) => `${item.order}. ${item.label}`).join("、")}`);
+          }
+          const tapSigned = [];
+          for (const item of selected.forms.flatMap((form) => form.items)) {
+            const check = checks.find((row) => row.key === item.id);
+            if (check?.signatureDataUrl && !(await signatureHasContinuousInk(check.signatureDataUrl))) tapSigned.push(item);
+          }
+          if (tapSigned.length > 0) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `複審通過前，請完成逐項簽名：${tapSigned.map((item) => `${item.order}. ${item.label}`).join("、")}`);
+          }
+          const orgSign = checks.find((row) => row.key === SECOND_REVIEW_META_KEYS.organizationSignature);
+          const inspectorSign = checks.find((row) => row.key === SECOND_REVIEW_META_KEYS.inspectorSignature);
+          if (!siteCheckAcknowledged(orgSign) || !siteCheckAcknowledged(inspectorSign)) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，請完成受檢單位與執行單位簽名");
+          }
+          if (!(await signatureHasContinuousInk(orgSign?.signatureDataUrl ?? "")) || !(await signatureHasContinuousInk(inspectorSign?.signatureDataUrl ?? ""))) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，請完成受檢單位與執行單位簽名");
+          }
+        }
+        if (action === ApplicationAction.REQUEST_SUPPLEMENT) {
+          const failed = checks.filter((row) => isOfficialSecondReviewItemKey(row.key) && row.result === "fail");
+          if (failed.length === 0) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請先把不合格的檢查項目標出來");
+          }
+        }
+      } else {
+        const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
+        const formData = contentOf(app).formData;
+        const checkable = definition.attachmentRequirements.filter(
+          (item) => item.group !== "checklist" && attachmentIsVisible(item, formData),
+        );
+        if (action === ApplicationAction.PASS_SECOND) {
+          const missing = checkable.filter((item) => {
+            const check = checks.find((row) => row.key === item.key);
+            return !check || check.result !== "pass" || !siteCheckAcknowledged(check);
+          });
+          if (missing.length > 0) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
+          }
+          for (const requirement of checkable) {
+            const check = checks.find((row) => row.key === requirement.key);
+            if (check?.signatureDataUrl && !(await signatureHasContinuousInk(check.signatureDataUrl))) {
+              throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
+            }
+          }
+        }
+        if (action === ApplicationAction.REQUEST_SUPPLEMENT) {
+          const failed = checks.filter((row) => row.result === "fail");
+          if (failed.length === 0) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請先把沒通過的附件標出來");
+          }
+          if (failed.some((row) => !siteCheckAcknowledged(row))) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "沒通過的項目都要請業者簽名，表示已告知結果");
+          }
         }
       }
-      // 複審補件才強制 siteChecks；初審／待核定補件改依 fieldReviews.needsSupplement。
-      if (action === ApplicationAction.REQUEST_SUPPLEMENT) {
-        const failed = checks.filter((row) => row.result === "fail");
-        if (failed.length === 0) {
-          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請先把沒通過的附件標出來");
+    }
+    if (action === ApplicationAction.APPROVE) {
+      const checks = parseSiteChecks(app.siteChecks);
+      if (!usesLegacyAttachmentSiteChecks(checks)) {
+        const formData = contentOf(app).formData;
+        const paymentChecks = await paymentChecksForCase(app.applicationNo);
+        const selected = selectSecondReviewForms({
+          categoryCode: app.category.code,
+          wizardCardId: paymentChecks.wizardCardId ?? app.category.wizardCardId,
+          formData,
+          verificationChecks: paymentChecks.verificationChecks,
+        });
+        for (const item of selected.forms.flatMap((form) => form.items)) {
+          const check = checks.find((row) => row.key === item.id);
+          if (!siteCheckItemSigned(check) || !(await signatureHasContinuousInk(check?.signatureDataUrl ?? ""))) {
+            throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `核定前，請完成逐項簽名：${item.order}. ${item.label}`);
+          }
         }
-        if (failed.some((row) => !siteCheckAcknowledged(row))) {
-          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "沒通過的項目都要請業者簽名，表示已告知結果");
+        const orgSign = checks.find((row) => row.key === SECOND_REVIEW_META_KEYS.organizationSignature);
+        const inspectorSign = checks.find((row) => row.key === SECOND_REVIEW_META_KEYS.inspectorSignature);
+        if (!siteCheckAcknowledged(orgSign) || !siteCheckAcknowledged(inspectorSign)
+          || !(await signatureHasContinuousInk(orgSign?.signatureDataUrl ?? ""))
+          || !(await signatureHasContinuousInk(inspectorSign?.signatureDataUrl ?? ""))) {
+          throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "核定前，請完成受檢單位與執行單位簽名");
         }
       }
     }
@@ -1448,10 +1705,10 @@ export async function reviewApplication(
     let assignmentNote: string | null = null;
     if (action === ApplicationAction.PASS_INITIAL) {
       if (!input.siteReviewDate) fieldFailure([{ path: "siteReviewDate", message: "請選擇複審日期" }]);
-      if (!input.siteReviewSlot) fieldFailure([{ path: "siteReviewSlot", message: "請選擇上午或下午" }]);
+      if (!input.siteReviewTime && !input.siteReviewSlot) fieldFailure([{ path: "siteReviewTime", message: "請選擇複審時間" }]);
       let scheduledIso: string;
       try {
-        scheduledIso = siteReviewAtFromDateSlot(input.siteReviewDate!, input.siteReviewSlot!);
+        scheduledIso = resolveSiteReviewAt(input.siteReviewDate!, input.siteReviewTime, input.siteReviewSlot);
       } catch (error) {
         fieldFailure([{ path: "siteReviewDate", message: error instanceof Error ? error.message : "複審時間格式不正確" }]);
         throw new Error("unreachable");
@@ -1487,20 +1744,34 @@ export async function reviewApplication(
       }
       nextSiteReviewerId = reviewerId;
       nextSiteReviewScheduledAt = new Date(scheduledIso);
-      const slotLabel = input.siteReviewSlot === "MORNING" ? "上午" : "下午";
-      assignmentNote = `已分派複審：${reviewerName}（預約 ${input.siteReviewDate} ${slotLabel}）`;
+      assignmentNote = `複審聯絡人：${reviewerName}（預約 ${formatSiteReviewSchedule(scheduledIso)}）。`;
+    }
+    if (action === ApplicationAction.ACCEPT_SUPPLEMENT && transition.toStatus === ApplicationStatus.SECOND_REVIEW && !nextSiteReviewerId) {
+      const picked = await pickLeastLoadedByReviewFeature(tx, "applications.site_review");
+      if (picked) nextSiteReviewerId = picked.id;
     }
     // 初審通過後清掉補件旗標，避免複審頁誤顯示「業者已補件送回」。
     const reviewsToStore = action === ApplicationAction.PASS_INITIAL
       ? reviews.map((row) => (row.needsSupplement ? { ...row, needsSupplement: false } : row))
       : reviews;
     const visibleComment = [publicComment?.trim(), assignmentNote].filter(Boolean).join("\n");
+    const claimAssignee = action === ApplicationAction.START_REVIEW
+      ? (app.assignedToId ?? actor.id)
+      : app.assignedToId;
     const changed = await tx.application.updateMany({
-      where: { id, version: input.expectedVersion, status: app.status },
+      where: {
+        id,
+        version: input.expectedVersion,
+        status: app.status,
+        ...(action === ApplicationAction.START_REVIEW
+          ? { OR: [{ assignedToId: null }, { assignedToId: actor.id }] }
+          : {}),
+      },
       data: {
         status: transition.toStatus,
         resumeStatus: transition.nextResumeStatus,
         fieldReviews: reviewsToStore as Prisma.InputJsonValue,
+        assignedToId: claimAssignee,
         siteReviewerId: nextSiteReviewerId,
         siteReviewScheduledAt: nextSiteReviewScheduledAt,
         version: { increment: 1 },
@@ -1508,6 +1779,12 @@ export async function reviewApplication(
         ...(action === ApplicationAction.REQUEST_SUPPLEMENT ? { declarationAccepted: false } : {}),
       },
     });
+    if (changed.count !== 1 && action === ApplicationAction.START_REVIEW) {
+      const latest = await tx.application.findUnique({ where: { id }, include: { assignedTo: true } });
+      if (latest?.assignedToId && latest.assignedToId !== actor.id) {
+        throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, `本案已由 ${latest.assignedTo?.displayName ?? "其他承辦"} 承接`);
+      }
+    }
     if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
     if (action === ApplicationAction.PASS_SECOND) {
       const { applyContractStartAfterSecondReview } = await import("../platform/contracts");
@@ -1609,11 +1886,12 @@ export async function updateSiteReviewSchedule(
   id: string,
   expectedVersion: number,
   siteReviewDate: string,
-  siteReviewSlot: SiteReviewSlot,
+  siteReviewSlot?: SiteReviewSlot,
+  siteReviewTime?: string,
 ) {
   let scheduledAt: Date;
   try {
-    scheduledAt = new Date(siteReviewAtFromDateSlot(siteReviewDate, siteReviewSlot));
+    scheduledAt = new Date(resolveSiteReviewAt(siteReviewDate, siteReviewTime, siteReviewSlot));
   } catch (error) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, error instanceof Error ? error.message : "複審時間格式不正確");
   }
@@ -1623,8 +1901,9 @@ export async function updateSiteReviewSchedule(
     if (app.status !== ApplicationStatus.SECOND_REVIEW) {
       throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "只有複審中可以調整複審時間");
     }
-    if (actor.role !== UserRole.ADMIN && app.siteReviewerId !== actor.id) {
-      throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有指定的複審人員或管理員可以調整複審時間");
+    if (actor.role !== UserRole.ADMIN) {
+      const keys = await enabledFeatureKeys(actor.id, actor.role);
+      if (!hasSiteReviewFeature(keys)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號沒有複審權限");
     }
     if (app.version !== expectedVersion) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
     const changed = await tx.application.updateMany({
@@ -1642,7 +1921,8 @@ export async function updateSiteReviewSchedule(
         safeChanges: {
           siteReviewScheduledAt: scheduledAt.toISOString(),
           siteReviewDate,
-          siteReviewSlot,
+          siteReviewSlot: siteReviewSlot ?? null,
+          siteReviewTime: siteReviewTime ?? null,
         },
       },
     });
@@ -1650,7 +1930,7 @@ export async function updateSiteReviewSchedule(
   return getApplication(actor, id);
 }
 
-/** 現場複審人選：僅啟用中、有「複審」權限的承辦人（舊 review 鍵亦算）。初審畫面已改自動分派，此 API 供內部／相容查詢。 */
+/** 現場複審人選：僅啟用中、有「複審」權限的承辦人（舊 review 鍵亦算）。聯絡人僅供參考。 */
 export async function listStaffOptions() {
   return prisma.user.findMany({
     where: {
@@ -1679,7 +1959,10 @@ export async function saveSiteCheck(
     const app = await tx.application.findUnique({ where: { id }, include: { categoryFormVersion: true } });
     if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
     if (app.status !== ApplicationStatus.SECOND_REVIEW) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "目前不是現場複審");
-    if (actor.role !== UserRole.ADMIN && app.siteReviewerId !== actor.id) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有指定的複審人員或管理員可以登錄現場結果");
+    if (actor.role !== UserRole.ADMIN) {
+      const keys = await enabledFeatureKeys(actor.id, actor.role);
+      if (!hasSiteReviewFeature(keys)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號沒有複審權限");
+    }
     const definition = parseCategoryDefinition(app.categoryFormVersion.definition);
     const requirement = definition.attachmentRequirements.find((item) => item.key === requirementKey);
     if (!requirement || requirement.group === "checklist") throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這個項目不能標通過或沒通過");
@@ -1689,6 +1972,7 @@ export async function saveSiteCheck(
     if (!signatureDataUrl.startsWith("data:image/png;base64,")) {
       throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請業者完成手寫簽名");
     }
+    await assertContinuousSignature(signatureDataUrl, "請業者完成手寫簽名");
     // 保留 DB 既有列，避免 zod 重解析時因單筆簽名異常把其他項的通過／未通過清掉。
     const previous = Array.isArray(app.siteChecks) ? (app.siteChecks as Array<Record<string, unknown>>) : [];
     const checks = previous.filter((item) => item && item.key !== requirementKey);
@@ -1720,6 +2004,161 @@ export async function saveSiteCheck(
   return getApplication(actor, id);
 }
 
+async function assertSiteReviewWriter(actor: Actor) {
+  if (actor.role === UserRole.ADMIN) return;
+  const keys = await enabledFeatureKeys(actor.id, actor.role);
+  if (!hasSiteReviewFeature(keys)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號沒有複審權限");
+}
+
+function invalidateSignatures(rows: ReturnType<typeof parseSiteChecks>) {
+  const stamp = new Date().toISOString();
+  return rows.map((row) => {
+    if (row.key !== SECOND_REVIEW_META_KEYS.organizationSignature && row.key !== SECOND_REVIEW_META_KEYS.inspectorSignature) return row;
+    if (!row.signatureDataUrl && !row.acknowledgedAt) return row;
+    return {
+      ...row,
+      result: null,
+      acknowledgedAt: undefined,
+      signatureDataUrl: undefined,
+      previousSignatures: [
+        ...(row.previousSignatures ?? []),
+        {
+          acknowledgerName: row.acknowledgerName,
+          signatureDataUrl: row.signatureDataUrl,
+          acknowledgedAt: row.acknowledgedAt,
+          invalidatedAt: stamp,
+        },
+      ].slice(-20),
+    };
+  });
+}
+
+export async function invalidateSiteReviewSignatures(applicationId: string, requirementKey?: string) {
+  const app = await prisma.application.findUnique({ where: { id: applicationId }, select: { siteChecks: true, status: true, version: true } });
+  if (!app || app.status !== ApplicationStatus.SECOND_REVIEW) return;
+  const previous = parseSiteChecks(app.siteChecks);
+  const itemId = requirementKey ? siteItemIdFromEvidenceKey(requirementKey) : null;
+  const withItem = itemId ? invalidateSiteReviewItemEvidence(previous, itemId, new Date().toISOString()) : previous;
+  const next = invalidateSignatures(withItem);
+  await prisma.application.updateMany({
+    where: { id: applicationId, version: app.version, status: ApplicationStatus.SECOND_REVIEW },
+    data: { siteChecks: next as Prisma.InputJsonValue, version: { increment: 1 } },
+  });
+}
+
+export async function saveSiteReviewForm(
+  actor: Actor,
+  id: string,
+  input: {
+    expectedVersion: number;
+    inspectionDate?: string;
+    items: Array<{
+      key: string;
+      result: "pass" | "fail" | null;
+      note?: string;
+      noteInkDataUrl?: string | null;
+      itemSignatureDataUrl?: string | null;
+      clearItemSignature?: boolean;
+      expectedItemVersion?: number;
+      operationId?: string;
+    }>;
+    organizationSignature?: { acknowledgerName: string; signatureDataUrl: string };
+    inspectorSignature?: { acknowledgerName: string; signatureDataUrl: string };
+    operationId?: string;
+  },
+) {
+  await assertSiteReviewWriter(actor);
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM applications WHERE id = ${id}::uuid FOR UPDATE`;
+    const app = await tx.application.findUnique({ where: { id }, include: { category: true, categoryFormVersion: true } });
+    if (!app || !canViewApplication(actor, app)) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
+    if (app.status !== ApplicationStatus.SECOND_REVIEW) throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "目前不是現場複審");
+    const previous = parseSiteChecks(app.siteChecks);
+    if (usesLegacyAttachmentSiteChecks(previous)) {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "這筆歷史複審仍使用舊附件檢查，不能改寫成新檢查表");
+    }
+    const incomingOpIds = [input.operationId, ...input.items.map((item) => item.operationId)].filter((value): value is string => Boolean(value));
+    const previousOps = (() => {
+      try {
+        const raw = previous.find((row) => row.key === SECOND_REVIEW_META_KEYS.operationIds)?.note;
+        const parsed = raw ? JSON.parse(raw) as unknown : [];
+        return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+      } catch {
+        return [] as string[];
+      }
+    })();
+    if (incomingOpIds.some((id) => previousOps.includes(id))) {
+      return;
+    }
+    const formData = contentOf(app).formData;
+    const paymentChecks = await paymentChecksForCase(app.applicationNo);
+    const selected = selectSecondReviewForms({
+      categoryCode: app.category.code,
+      wizardCardId: paymentChecks.wizardCardId ?? app.category.wizardCardId,
+      formData,
+      verificationChecks: paymentChecks.verificationChecks,
+    });
+    const allowed = new Set(selected.forms.flatMap((form) => form.items.map((item) => item.id)));
+    const now = new Date().toISOString();
+      for (const item of input.items) {
+      if (!allowed.has(item.key)) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這個檢查項目不屬於本案檢查表");
+      if (item.itemSignatureDataUrl && !item.itemSignatureDataUrl.startsWith("data:image/png;base64,")) {
+        throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請完成手寫簽名");
+      }
+      if (item.itemSignatureDataUrl) await assertContinuousSignature(item.itemSignatureDataUrl, "請完成手寫簽名");
+      if (item.noteInkDataUrl && !item.noteInkDataUrl.startsWith("data:image/png;base64,")) {
+        throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "手寫註記格式不正確");
+      }
+    }
+    const savedItems = applySiteReviewItemWrites(previous, input.items, { id: actor.id, displayName: actor.displayName }, now);
+    if (savedItems.conflicts.length) {
+      throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, `同一檢查項目已被其他人更新，請重新載入後再核對：${savedItems.conflicts.join("、")}`);
+    }
+    const savedDate = applyInspectionDateWrite(savedItems.rows, input.inspectionDate, { id: actor.id, displayName: actor.displayName }, now);
+    let materialChanged = savedItems.materialChanged || savedDate.materialChanged;
+    let next = savedDate.rows;
+    const signing = Boolean(input.organizationSignature || input.inspectorSignature);
+    if (materialChanged && !signing) next = invalidateSignatures(next);
+    const stamp = async (key: string, signature?: { acknowledgerName: string; signatureDataUrl: string }) => {
+      if (!signature) return;
+      if (!signature.signatureDataUrl.startsWith("data:image/png;base64,")) {
+        throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請完成手寫簽名");
+      }
+      await assertContinuousSignature(signature.signatureDataUrl, "請完成手寫簽名");
+      const existing = next.find((row) => row.key === key);
+      next = next.filter((row) => row.key !== key);
+      next.push({
+        key,
+        result: "pass",
+        acknowledgerName: signature.acknowledgerName.trim(),
+        acknowledgedAt: now,
+        signatureDataUrl: signature.signatureDataUrl,
+        previousSignatures: existing?.previousSignatures,
+        itemVersion: (existing?.itemVersion ?? 0) + 1,
+        updatedAt: now,
+        updatedById: actor.id,
+        updatedByName: actor.displayName,
+      });
+    };
+    await stamp(SECOND_REVIEW_META_KEYS.organizationSignature, input.organizationSignature);
+    await stamp(SECOND_REVIEW_META_KEYS.inspectorSignature, input.inspectorSignature);
+    if (incomingOpIds.length) {
+      const mergedOps = [...incomingOpIds, ...previousOps].filter((id, index, all) => all.indexOf(id) === index).slice(0, 18);
+      next = next.filter((row) => row.key !== SECOND_REVIEW_META_KEYS.operationIds);
+      next.push({ key: SECOND_REVIEW_META_KEYS.operationIds, note: JSON.stringify(mergedOps) });
+    }
+    const changed = await tx.application.updateMany({
+      where: { id, status: ApplicationStatus.SECOND_REVIEW },
+      data: {
+        siteChecks: next as Prisma.InputJsonValue,
+        version: { increment: 1 },
+      },
+    });
+    if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "資料已被更新，請重新載入");
+  });
+  return getApplication(actor, id);
+}
+
 /** 業者／承辦於驗證歷程同頁預覽或下載用的申請表／查核摘要 PDF。 */
 export async function applicationDocument(
   actor: Actor,
@@ -1729,17 +2168,43 @@ export async function applicationDocument(
 ) {
   const detail = await getApplication(actor, id);
   if (kind === "site-review") {
-    if (detail.status !== ApplicationStatus.APPROVED && !detail.certificateNo) {
+    if (actor.role === UserRole.APPLICANT) {
+      if (!siteResultPublishedToApplicant(detail.status)) {
+        throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "查核結果尚未正式通過，不能下載");
+      }
+    } else if (detail.status !== ApplicationStatus.APPROVED && detail.status !== ApplicationStatus.FINAL_REVIEW) {
       throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "查核通過後才可下載查核結果");
     }
     const labelsByKey = new Map(
       detail.definition.attachmentRequirements.map((requirement) => [requirement.key, requirement.label] as const),
     );
-    const rows = (detail.siteChecks ?? []).map((check) => ({
-      label: labelsByKey.get(check.key) ?? check.key,
-      result: check.result === "pass" ? "通過" : "沒通過",
-      signer: check.acknowledgerName?.trim() ?? "",
-    }));
+    const officialLabels = new Map(
+      selectSecondReviewForms({
+        categoryCode: detail.categoryCode,
+        wizardCardId: detail.wizardCardId,
+        formData: detail.formData,
+        verificationChecks: detail.verificationChecks,
+      }).forms.flatMap((form) => form.items.map((item) => [item.id, `${form.title}／${item.label}`] as const)),
+    );
+    const inspectionDate = (detail.siteChecks ?? []).find((check) => check.key === SECOND_REVIEW_META_KEYS.inspectionDate)?.note;
+    const rows = (detail.siteChecks ?? [])
+      .filter((check) => check.key !== SECOND_REVIEW_META_KEYS.inspectionDate)
+      .filter((check) => !isSecondReviewMetaKey(check.key) || check.key === SECOND_REVIEW_META_KEYS.organizationSignature || check.key === SECOND_REVIEW_META_KEYS.inspectorSignature)
+      .map((check) => ({
+        label: officialLabels.get(check.key)
+          ?? (check.key === SECOND_REVIEW_META_KEYS.organizationSignature ? "受檢單位人員簽名" : null)
+          ?? (check.key === SECOND_REVIEW_META_KEYS.inspectorSignature ? "執行單位人員簽名" : null)
+          ?? labelsByKey.get(check.key)
+          ?? secondReviewFormByKey(check.key)?.title
+          ?? check.key,
+        result: `${check.result === "pass" ? "合格" : check.result === "fail" ? "不合格" : (check.note || "未填")}${check.note && (check.result === "pass" || check.result === "fail") ? ` · ${check.note}` : ""}${check.noteInkDataUrl ? " · 有手寫註記" : ""}`,
+        signer: check.acknowledgerName?.trim() ?? "",
+        noteInkDataUrl: check.noteInkDataUrl,
+        signatureDataUrl: isSecondReviewMetaKey(check.key) || isOfficialSecondReviewItemKey(check.key) ? check.signatureDataUrl : undefined,
+      }));
+    if (inspectionDate) {
+      rows.unshift({ label: "檢查日期", result: inspectionDate, signer: "", noteInkDataUrl: undefined, signatureDataUrl: undefined });
+    }
     const { renderSiteReviewSummaryPdf } = await import("./application-pdf");
     const bytes = await renderSiteReviewSummaryPdf(repoRoot, {
       applicationNo: detail.applicationNo,
@@ -1765,12 +2230,22 @@ export async function applicationDocument(
     { label: "營業登記地址", value: detail.businessRegistrationAddress ?? "" },
     { label: "場域名稱", value: detail.siteName ?? "" },
     { label: "場域地址", value: detail.siteAddress ?? "" },
-    { label: "申請說明", value: detail.applicationDescription ?? "" },
   ];
   for (const field of definition.fields) {
     const raw = formData[field.key];
     if (raw == null || raw === "") continue;
-    const value = Array.isArray(raw) ? raw.map(String).join("、") : typeof raw === "boolean" ? (raw ? "是" : "否") : String(raw);
+    const value = field.inputType === "table"
+      ? formatTableFieldValue(raw, field.columns)
+      : field.inputType === "select"
+        ? (field.options?.find((option) => option.value === String(raw))?.label ?? String(raw))
+        : field.inputType === "checkbox"
+          ? (raw === true ? "已勾選" : "未勾選")
+          : Array.isArray(raw)
+            ? raw.map((item) => (item && typeof item === "object" ? Object.values(item as Record<string, unknown>).map(String).join("／") : String(item))).join("、")
+            : typeof raw === "boolean"
+              ? (raw ? "是" : "否")
+              : String(raw);
+    if (!value) continue;
     rows.push({ label: field.label, value });
   }
   const { renderApplicationSummaryPdf } = await import("./application-pdf");

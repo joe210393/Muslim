@@ -54,7 +54,7 @@ export function PaymentApplicantSnapshotView({
               {typeof renewalDiscountPercent === "number"
                 ? `（全域設定目前 ${renewalDiscountPercent}%）`
                 : ""}
-              。下方「續約折扣」區塊會顯示折後參考價並可套用到實際報價。
+              。
             </p>
           ) : (
             <p>與上期有異動，請承辦重新報價；下方仍會顯示全域折扣％供參考。</p>
@@ -95,8 +95,8 @@ export function PaymentApplicantSnapshotView({
           <Row label="業務電話／信箱" value={`${staff.liaisonPhone}／${staff.liaisonEmail}`} />
           {categoryRequiresRestaurantContacts(snapshot.categoryCode) ? (
             <>
-              <Row label="餐廳主管" value={`${staff.managerName || "—"}／${staff.managerPhone || "—"}／${staff.managerEmail || "—"}`} />
-              <Row label="餐廳廚師" value={`${staff.chefName || "—"}／${staff.chefPhone || "—"}／${staff.chefEmail || "—"}`} />
+              <Row label={snapshot.wizardCardId === "kitchen" ? "廚房主管" : "餐廳主管"} value={`${staff.managerName || "—"}／${staff.managerPhone || "—"}／${staff.managerEmail || "—"}`} />
+              <Row label={snapshot.wizardCardId === "kitchen" ? "廚房廚師" : "餐廳廚師"} value={`${staff.chefName || "—"}／${staff.chefPhone || "—"}／${staff.chefEmail || "—"}`} />
             </>
           ) : null}
           {categoryRequiresLodgingContacts(snapshot.categoryCode) ? (

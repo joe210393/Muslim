@@ -12,8 +12,9 @@ import {
   productCountFromChecks,
   REPORT_SOURCES,
   STAFF_FEATURES,
-  applicationStatusLabels,
+  adminApplicationStatusLabel,
   attachmentIsVisible,
+  adminContractStatusLabel,
   contractAdminTabs,
   contractStatusLabels,
   consecutiveContractTerm,
@@ -35,8 +36,7 @@ import {
   CONTRACT_SEAL_RETURN_REASONS,
   reportFieldId,
   siteCheckAcknowledged,
-  siteReviewDateSlotFromAt,
-  type SiteReviewSlot,
+  siteReviewDateTimeFromAt,
   reportFieldsFor,
   sourceLabel,
   type ApplicationDetail,
@@ -49,6 +49,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { safeReturnTo } from "../../lib/return-to";
 import { caseFactRows } from "./ApplicationReview";
 import { CaseFacts, CaseLayout, type CaseJump } from "./CaseLayout";
 import { useServices, useSession } from "../../app/session";
@@ -57,9 +58,20 @@ import { OrgLink } from "../../components/OrgLink";
 import { ContractRichEditor } from "../../components/ContractRichEditor";
 import { ReceiptPreview } from "../../components/ReceiptPreview";
 import { SignaturePad } from "../../components/SignaturePad";
+import { officialFailedItems, officialSecondReviewFirstMissingId, officialSecondReviewMissing, officialSecondReviewReady, SecondReviewChecklistForm, secondReviewUsesOfficialForm } from "./SecondReviewChecklistForm";
+import { browserIsOffline, readSiteReviewOffline } from "../../lib/site-review-offline";
 import { standardReports } from "../../content/site-content";
-import { ApplicationPreview, FileChooser, OpenPdfButton } from "../portal/PortalPages";
-import { ContractBodyViewWithSeals, ContractPdfViewer, formatSignedDate } from "../portal/ContractFlow";
+import { FileChooser, OpenPdfButton } from "../portal/PortalPages";
+import { ContractBodyView, ContractBodyViewWithSeals, ContractPdfViewer, formatSignedDate } from "../portal/ContractFlow";
+import { TemplateShortcutBar } from "./TemplateShortcutBar";
+
+function ownerSealsVisible(status: string | null | undefined) {
+  return status === "SIGNED" || status === "RENEWED";
+}
+
+function ContractPreviewBody({ body, status }: { body: string; status?: string | null }) {
+  return ownerSealsVisible(status) ? <ContractBodyViewWithSeals body={body} /> : <ContractBodyView body={body} />;
+}
 import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Modal, PasswordInput, SectionHeader, SectionNav, SelectInput, StatCard, TextArea, TextInput, confirmDelete, tableRowClass, NoticeText, failNotice, type Notice } from "../../components/ui";
 import { ClientError, type ContractTemplateItem, type Services } from "../../services/types";
 import { formatTaipei } from "../../lib/format";
@@ -86,6 +98,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const services = useServices();
   const session = useSession();
   const client = useQueryClient();
+  const navigate = useNavigate();
+  const [siteParams] = useSearchParams();
   const [note, setNote] = useState("");
   const [openNote, setOpenNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,12 +112,16 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const signCooldownUntilRef = useRef(0);
   const signSessionRef = useRef(0);
   const signOpenedAtRef = useRef(0);
-  const initialSchedule = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
+  const initialSchedule = siteReviewDateTimeFromAt(item.siteReviewScheduledAt);
   const [scheduleDate, setScheduleDate] = useState(initialSchedule?.date ?? "");
-  const [scheduleSlot, setScheduleSlot] = useState<SiteReviewSlot | "">(initialSchedule?.slot ?? "");
+  const [scheduleTime, setScheduleTime] = useState(initialSchedule?.time ?? "");
   const [scheduleBusy, setScheduleBusy] = useState(false);
-  const canAct = session.user?.role === "ADMIN" || item.siteReviewerId === session.user?.id;
-  const canReject = session.user?.role === "ADMIN";
+  const canSiteReview = session.user?.role === "ADMIN"
+    || Boolean(session.user?.featureKeys?.includes("applications.site_review") || session.user?.featureKeys?.includes("applications.review") || session.user?.featureKeys?.includes("applications.decide"));
+  const canDecide = session.user?.role === "ADMIN" || Boolean(session.user?.featureKeys?.includes("applications.decide"));
+  const awaitingDecision = item.status === "FINAL_REVIEW";
+  const canAct = awaitingDecision ? canDecide : canSiteReview;
+  const canReject = canDecide;
   const applicationFiles = item.definition.attachmentRequirements.filter((requirement) => requirement.group !== "checklist" && attachmentIsVisible(requirement, item.formData));
   // 只有 fieldReviews.needsSupplement（複審按過「要求補件」後才會寫入）才算補件送回。
   // 現場剛標「沒通過」不會寫這個旗標，不可顯示「業者已補件送回」。
@@ -125,17 +143,17 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
     });
   }, [applicationFiles, returnedSupplementKeys]);
   useEffect(() => {
-    const next = siteReviewDateSlotFromAt(item.siteReviewScheduledAt);
+    const next = siteReviewDateTimeFromAt(item.siteReviewScheduledAt);
     setScheduleDate(next?.date ?? "");
-    setScheduleSlot(next?.slot ?? "");
+    setScheduleTime(next?.time ?? "");
   }, [item.id, item.version, item.siteReviewScheduledAt]);
   async function saveSchedule() {
     if (!scheduleDate.trim()) {
       setError("請選擇複審日期");
       return;
     }
-    if (!scheduleSlot) {
-      setError("請選擇上午或下午");
+    if (!scheduleTime) {
+      setError("請選擇複審時間");
       return;
     }
     setScheduleBusy(true);
@@ -143,7 +161,7 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       await services.updateSiteReviewSchedule(item.id, {
         expectedVersion: item.version,
         siteReviewDate: scheduleDate,
-        siteReviewSlot: scheduleSlot,
+        siteReviewTime: scheduleTime,
       });
       setError(null);
       setMessage("已更新複審時間");
@@ -221,12 +239,27 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       setError(reason instanceof ClientError ? reason.message : "照片沒有上傳");
     }
   }
-  async function act(action: "PASS_SECOND" | "REQUEST_SUPPLEMENT" | "REJECT") {
+  async function act(action: "PASS_SECOND" | "APPROVE" | "REQUEST_SUPPLEMENT" | "REJECT") {
+    if (browserIsOffline()) {
+      setError("離線時不能做正式審查操作。請先恢復連線並完成同步。");
+      return;
+    }
     const written = note.trim();
     let publicComment: string | undefined;
     let internalNote: string | undefined;
     let fieldReviews = item.fieldReviews;
     if (action === "REQUEST_SUPPLEMENT") {
+      if (secondReviewUsesOfficialForm(item)) {
+        if (officialFailedItems(item).length === 0) {
+          setError("請先把不合格的檢查項目標出來");
+          return;
+        }
+        if (!written) {
+          setError("請填寫給業者的補件說明");
+          return;
+        }
+        publicComment = written;
+      } else {
       const failed = applicationFiles.filter((requirement) => {
         const check = item.siteChecks.find((row) => row.key === requirement.key);
         return check?.result === "fail";
@@ -245,13 +278,37 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       }
       publicComment = written;
       fieldReviews = failed.map((requirement) => ({ key: `attachment:${requirement.key}`, needsSupplement: true, publicComment: written, internalNote: "" }));
+      }
     } else if (action === "REJECT") {
       if (!written) {
         setError("請填寫退件的公開意見");
         return;
       }
       publicComment = written;
+    } else if (action === "APPROVE") {
+      publicComment = written || undefined;
+      internalNote = written || "核定";
     } else {
+      if (secondReviewUsesOfficialForm(item)) {
+        if (browserIsOffline()) {
+          setError("離線時不能正式複審通過。請先恢復連線並完成同步。");
+          return;
+        }
+        const pending = session.user?.id ? await readSiteReviewOffline(session.user.id, item.id).catch(() => null) : null;
+        if (pending && ((pending.pendingOps?.length ?? 0) > 0 || (pending.pendingFiles ?? []).some((file) => !file.synced))) {
+          setError("還有尚未同步的本機資料，不能正式複審通過。");
+          return;
+        }
+        const latest = await services.application(item.id);
+        const missing = officialSecondReviewMissing(latest);
+        if (missing.length > 0 || !officialSecondReviewReady(latest)) {
+          setError(`複審通過前，請完成：${missing.join("、")}`);
+          const missingId = officialSecondReviewFirstMissingId(latest);
+          const target = missingId ? document.getElementById(`site-item-${missingId}`) : document.getElementById("site-checks");
+          target?.scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
+      } else {
       const incomplete = applicationFiles.filter((requirement) => {
         const check = item.siteChecks.find((row) => row.key === requirement.key);
         return !check || check.result !== "pass" || !siteCheckAcknowledged(check);
@@ -260,7 +317,9 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
         setError("複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
         return;
       }
-      internalNote = written || "現場複審完成";
+      }
+      publicComment = written || undefined;
+      internalNote = written ? undefined : "現場複審完成";
     }
     try {
       await services.review(item.id, {
@@ -272,10 +331,12 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
         fieldReviews,
       });
       setError(null);
-      const done = `${{ PASS_SECOND: "複審通過", REQUEST_SUPPLEMENT: "要求補件", REJECT: "退件" }[action]}：已完成`;
+      const done = `${{ PASS_SECOND: "複審通過", APPROVE: "核定", REQUEST_SUPPLEMENT: "要求補件", REJECT: "退件" }[action]}：已完成`;
       if (onFlash) onFlash(done);
       else setMessage(done);
       await onChanged();
+      const backTo = safeReturnTo(siteParams.get("returnTo"), "");
+      if (backTo && action !== "PASS_SECOND") navigate(backTo);
     } catch (reason) {
       setError(reason instanceof ClientError ? reason.message : "動作失敗");
     }
@@ -288,8 +349,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
           description={<><OrgLink name={item.organizationName} organizationId={item.organizationId} /> · {item.categoryName}</>}
           actions={
             <>
-              <Badge tone={applicationStatusLabels[item.status].tone}>{applicationStatusLabels[item.status].label}</Badge>
-              <Link className="text-sm text-[var(--link)] underline" to="/admin/site-reviews">回到現場複審</Link>
+              <Badge tone={adminApplicationStatusLabel(item.status).tone}>{adminApplicationStatusLabel(item.status).label}</Badge>
+              <Link className="text-sm text-[var(--link)] underline" to={safeReturnTo(siteParams.get("returnTo"), "/admin/applications/second-review")}>{siteParams.get("returnTo") ? "取消" : "回到現場複審"}</Link>
             </>
           }
         />
@@ -297,9 +358,10 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       <p className="text-sm text-[var(--muted)]">
         現場複審人員：{item.siteReviewerName ?? "未指定"}
         {item.siteReviewScheduledAt ? ` · 預約 ${formatSiteReviewSchedule(item.siteReviewScheduledAt)}` : ""}
-        。下面是初審通過的同一份線上預覽。通過後進入待核定。
       </p>
-      {!canAct ? <p className="text-sm">這件已指定給 {item.siteReviewerName ?? "複審人員"}。你可以查看，不能改現場結果。</p> : null}
+      {!canAct ? <p className="text-sm">你可以查看現場結果。登錄與通過需要複審權限。</p> : (
+        <p className="text-sm text-[var(--muted)]">複審聯絡人：{item.siteReviewerName ?? "未指定"}</p>
+      )}
       {returnedSupplementKeys.size > 0 ? (
         <Card id="supplement-focus" className="space-y-2 border-[var(--warn)] bg-[color-mix(in_srgb,var(--warn)_12%,white)] p-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -319,7 +381,9 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
           </ul>
         </Card>
       ) : null}
-      <section id="site-preview" className="scroll-mt-4"><ApplicationPreview item={item} categoryName={item.categoryName} /></section>
+      {secondReviewUsesOfficialForm(item) ? (
+        <SecondReviewChecklistForm item={item} canAct={canAct && !awaitingDecision} onSaved={onChanged} />
+      ) : (
       <Card id="site-checks" className="space-y-4">
         <h2 className="text-lg font-semibold">附件檢查</h2>
         <p className="text-sm text-[var(--muted)]">
@@ -351,8 +415,8 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
               {files.filter((file) => file.mimeType === "application/pdf").map((file) => <OpenPdfButton key={file.id} fileId={file.fileId} name={file.originalName} />)}
               <AttachmentImages files={files} />
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant={current === "pass" ? "primary" : "secondary"} aria-pressed={current === "pass"} disabled={!canAct || signingBusy || Boolean(pendingCheck)} onClick={() => openSign(requirement.key, requirement.label, "pass")}>通過</Button>
-                <Button type="button" variant={current === "fail" ? "danger" : "secondary"} aria-pressed={current === "fail"} disabled={!canAct || signingBusy || Boolean(pendingCheck)} onClick={() => openSign(requirement.key, requirement.label, "fail")}>沒通過</Button>
+                <Button type="button" variant={current === "pass" ? "primary" : "secondary"} aria-pressed={current === "pass"} disabled={!canAct || awaitingDecision || signingBusy || Boolean(pendingCheck)} onClick={() => openSign(requirement.key, requirement.label, "pass")}>通過</Button>
+                <Button type="button" variant={current === "fail" ? "danger" : "secondary"} aria-pressed={current === "fail"} disabled={!canAct || awaitingDecision || signingBusy || Boolean(pendingCheck)} onClick={() => openSign(requirement.key, requirement.label, "fail")}>沒通過</Button>
               </div>
               {check ? (
                 <div className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
@@ -369,11 +433,12 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
               )}
               <p className="text-sm text-[var(--muted)]">現場拍攝（可選）</p>
               {taken.length === 0 ? <p className="text-sm">尚未拍攝</p> : <AttachmentImages files={taken} />}
-              {canAct ? <FileChooser label="上傳現場拍攝" accept="image/jpeg,image/png" multiple ariaLabel={`${requirement.label}現場拍攝`} onFiles={(files) => addPhoto(requirement.key, files)} /> : null}
+              {canAct && !awaitingDecision ? <FileChooser label="上傳現場拍攝" accept="image/jpeg,image/png" multiple ariaLabel={`${requirement.label}現場拍攝`} onFiles={(files) => addPhoto(requirement.key, files)} /> : null}
             </div>
           );
         })}
       </Card>
+      )}
       {pendingCheck ? (
         <Modal title={`${pendingCheck.result === "pass" ? "通過" : "沒通過"}：請業者簽名告知`} onClose={closeSign} wide>
           <div className="space-y-3">
@@ -400,18 +465,14 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
   const panel = (
     <>
       {embedded ? <CaseFacts rows={caseFactRows(item)} /> : null}
-      {canAct ? (
+      {canAct && !awaitingDecision ? (
         <Card className="space-y-3 p-4">
           <h2 className="text-base font-semibold">複審時間</h2>
-          <Field label="複審日期" hint="可再調整。">
+          <Field label="複審日期">
             <TextInput type="date" value={scheduleDate} onChange={(event) => setScheduleDate(event.target.value)} />
           </Field>
-          <Field label="時段">
-            <SelectInput value={scheduleSlot} onChange={(event) => setScheduleSlot(event.target.value as SiteReviewSlot | "")}>
-              <option value="">選擇上午或下午</option>
-              <option value="MORNING">上午</option>
-              <option value="AFTERNOON">下午</option>
-            </SelectInput>
+          <Field label="複審時間">
+            <TextInput type="time" value={scheduleTime} onChange={(event) => setScheduleTime(event.target.value)} />
           </Field>
           <Button className="w-full" variant="secondary" disabled={scheduleBusy} onClick={() => void saveSchedule()}>
             {scheduleBusy ? "儲存中…" : "更新複審時間"}
@@ -420,11 +481,11 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
       ) : null}
       {canAct ? (
         <Card className="space-y-3 p-4">
-          <h2 className="text-base font-semibold">複審動作</h2>
+          <h2 className="text-base font-semibold">{awaitingDecision ? "核定動作" : "複審動作"}</h2>
           <Button className="w-full" variant="secondary" onClick={() => setOpenNote((current) => !current)}>{openNote ? "收合這次動作的意見" : "填寫這次動作的意見"}</Button>
-          {openNote ? <Field label="給業者的說明" hint="要求補件或退件時必填。複審通過可以不填。"><TextArea value={note} onChange={(event) => setNote(event.target.value)} /></Field> : null}
+          {openNote ? <Field label="給業者的說明" hint={awaitingDecision ? "要求補件或退件時必填。核定可以不填。" : "要求補件或退件時必填。複審通過可以不填。"}><TextArea value={note} onChange={(event) => setNote(event.target.value)} /></Field> : null}
           <div className="grid gap-2">
-            <Button onClick={() => void act("PASS_SECOND")}>複審通過</Button>
+            {awaitingDecision ? <Button onClick={() => void act("APPROVE")}>核定</Button> : <Button onClick={() => void act("PASS_SECOND")}>複審通過</Button>}
             <Button variant="secondary" onClick={() => void act("REQUEST_SUPPLEMENT")}>要求補件</Button>
             {canReject ? <Button variant="danger" onClick={() => { if (window.confirm("確定退件？退件後案件會結束。")) void act("REJECT"); }}>退件</Button> : null}
           </div>
@@ -441,8 +502,7 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
         panel={panel}
         jumps={[
           ...(returnedSupplementKeys.size > 0 ? [{ id: "supplement-focus", label: `補件重看（${returnedSupplementKeys.size}）` }] : []),
-          { id: "site-preview", label: "送件內容" },
-          { id: "site-checks", label: "附件檢查" },
+          { id: "site-checks", label: secondReviewUsesOfficialForm(item) ? "檢查表" : "附件檢查" },
           ...extraJumps,
         ]}
       />
@@ -452,7 +512,7 @@ export function SiteReviewBody({ item, onChanged, onFlash, embedded = false, ext
     <div className="space-y-4">
       {main}
       {panel}
-      <Link to="/admin/applications/second-review">回到案件審查</Link>
+      <Link to={safeReturnTo(typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("returnTo") : null, "/admin/applications/second-review")}>取消</Link>
     </div>
   );
 }
@@ -490,7 +550,7 @@ function RenewalReminderEditor() {
           }
         }}
       >
-        <Field label="續約提醒天數" hint="已簽約、還沒過期，而且剩餘天數在這個範圍內，才會出現在可續約。">
+        <Field label="續約提醒天數" hint="已發證、證書尚未過期，而且剩餘天數在這個範圍內，才會出現在續約提醒。缺少證書效期不會用合約日期填補。">
           <TextInput inputMode="numeric" className="w-28" value={days} onChange={(event) => setDays(event.target.value)} />
         </Field>
         <Button type="submit">儲存</Button>
@@ -542,14 +602,15 @@ function ContractTermMonthsEditor() {
 
 export function IssuedContractsPage() {
   const services = useServices();
+  const session = useSession();
   const [params, setParams] = useSearchParams();
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const requested = params.get("tab");
   const tab: AdminContractTab = contractAdminTabs.some((item) => item.id === requested) ? (requested as AdminContractTab) : "pending";
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const contracts = useQuery({ queryKey: ["admin-contracts"], queryFn: () => services.adminContracts() });
-  const renewals = useQuery({ queryKey: ["renewals", "admin"], queryFn: () => services.adminRenewals() });
+  const contracts = useQuery({ queryKey: ["admin-contracts", "all", session.user?.id], queryFn: () => services.adminContracts(), refetchOnMount: "always" });
+  const renewals = useQuery({ queryKey: ["renewals", "admin", session.user?.id], queryFn: () => services.adminRenewals(), refetchOnMount: "always" });
   const all = contracts.data ?? [];
   const renewalCases = renewals.data ?? [];
   const renewable = (item: { id: string; status: string; signedAt: string | null; certificateValidUntil?: string | null }) =>
@@ -583,36 +644,30 @@ export function IssuedContractsPage() {
   return (
     <div className="space-y-4">
       <AdminPageHeader
-        title="合約管理"
-        description="已確認內容（PREPARED）業者尚不可見；核定後須確認合約效期才發出。業者上傳蓋章 PDF 後先到未核簽約，承辦確認用印才算已簽約。"
-        actions={<Link to="/admin/contracts/issue" className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline">＋ 確認合約內容</Link>}
+        title={tab === "pending_seal" ? "未核合約" : "合約管理"}
+        actions={<Link to="/admin/contracts/issue" className="btn btn-primary rounded-md px-3 py-2 text-sm no-underline">補產空白合約</Link>}
       />
-      <RenewalReminderEditor />
-      <ContractTermMonthsEditor />
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
-        {contractAdminTabs.map((item) => (
-          <StatCard key={item.id} label={item.label} value={counts[item.id]} active={tab === item.id} onClick={() => selectTab(item.id)} />
-        ))}
-      </div>
+      {tab === "pending_seal" ? null : (
+        <>
+          <RenewalReminderEditor />
+          <ContractTermMonthsEditor />
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
+            {contractAdminTabs.map((item) => (
+              <StatCard key={item.id} label={item.label} value={counts[item.id]} active={tab === item.id} onClick={() => selectTab(item.id)} />
+            ))}
+          </div>
+        </>
+      )}
       {tab ? (
         <>
           <SectionHeader
             title={`${tabLabel}列表`}
-            hint={
-              tab === "prepared" ? "承辦已確認、業者尚不可見。申請核定後請確認效期再發出。"
-                : tab === "pending" ? "等業者下載 PDF、蓋章後上傳。用錯可以修改，或收回後重發。"
-                : tab === "pending_seal" ? "業者已上傳蓋章 PDF。請核對用印後確認簽約，或退回請業者重傳。"
-                : tab === "signed" ? "承辦確認用印後才算已簽約。發錯請收回後重發。"
-                  : tab === "renewable" ? `效期一年、剩餘 ${reminderDays} 天內的已簽約。續約付款方式尚未定。`
-                    : tab === "recalled" ? "已從廠商端收回。可以再到確認合約內容，確認一份正確的。"
-                      : "業者已登記為未續約的合約。"
-            }
           />
           {contracts.isLoading ? <p>載入中…</p> : null}
           {rows.length === 0 && !contracts.isLoading ? (
             <Empty
-              title={`沒有${tabLabel}的合約`}
-              body={tab === "renewable" ? `目前沒有剩餘 ${reminderDays} 天內到期的已簽約合約。` : "換上方的狀態，或到發送合約建立一份新合約。"}
+              title={tab === "pending_seal" ? "目前沒有待核定用印的合約。" : `沒有${tabLabel}的合約`}
+              body={tab === "renewable" ? `目前沒有剩餘 ${reminderDays} 天內到期的已簽約合約。` : undefined}
             />
           ) : null}
           {rows.length > 0 ? (
@@ -636,7 +691,7 @@ export function IssuedContractsPage() {
                       <td className="p-3"><OrgLink name={item.organizationName} organizationId={item.organizationId} /></td>
                       <td className="p-3">{item.title}</td>
                       <td className="p-3">
-                        <Badge tone={contractStatusLabels[item.status].tone}>{contractStatusLabels[item.status].label}</Badge>
+                        <Badge tone={contractStatusLabels[item.status].tone}>{adminContractStatusLabel(item.status)}</Badge>
                       </td>
                       <td className="p-3">
                         {tab === "pending" || tab === "recalled"
@@ -683,7 +738,7 @@ function ContractPreviewModal({ contractId, onClose }: { contractId: string; onC
         <div className="max-h-[75vh] space-y-3 overflow-y-auto pr-1">
           <div className="flex flex-wrap items-center gap-3">
             <h3 className="text-xl">{item.title}</h3>
-            <Badge tone={contractStatusLabels[item.status].tone}>{contractStatusLabels[item.status].label}</Badge>
+            <Badge tone={contractStatusLabels[item.status].tone}>{adminContractStatusLabel(item.status)}</Badge>
           </div>
           <p className="text-sm text-[var(--muted)]"><OrgLink name={item.organizationName} organizationId={item.organizationId} /></p>
           <p className="text-sm leading-7">{statusNote(item.status)}</p>
@@ -713,11 +768,11 @@ function ContractPreviewModal({ contractId, onClose }: { contractId: string; onC
           <NoticeText notice={message} />
           {item.hasPdf ? (
             <>
-              <p className="text-sm text-[var(--muted)]">以下為業者上傳的蓋章 PDF 原檔。</p>
+              <p className="text-sm text-[var(--muted)]">{item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED" ? "以下為確認用印後的正式合約 PDF。" : "以下為業者上傳的蓋章 PDF 原檔。"}</p>
               <ContractPdfViewer contractId={item.id} />
             </>
           ) : (
-            <ContractBodyViewWithSeals body={item.body} />
+            <ContractPreviewBody body={item.body} status={item.status} />
           )}
         </div>
       ) : null}
@@ -838,10 +893,10 @@ export function IssuedContractDetailPage() {
         title={item?.contractNo ?? "合約"}
         description={
           item?.status === "PREPARED"
-            ? "此份為內部已確認內容，業者尚不可見。申請核定後請確認效期，再按「確認並發出合約」。"
-            : "待上傳的合約可以改範本和黃底欄位。已經發給廠商的，可以收回；收回後廠商看不到，也不能再上傳。"
+            ? "此份為尚未發出的合約草稿，業者尚不可見。"
+            : undefined
         }
-        actions={<Link className="text-sm text-[var(--link)] underline" to="/admin/contracts">回到合約管理</Link>}
+        actions={<Link className="text-sm text-[var(--link)] underline" to={safeReturnTo(params.get("returnTo"), "/admin/contracts")}>{params.get("returnTo") ? "取消" : "回到合約管理"}</Link>}
       />
       {detail.isLoading ? <p>載入中…</p> : null}
       {detail.error ? <ErrorText message={detail.error instanceof ClientError ? detail.error.message : "找不到合約"} /> : null}
@@ -849,7 +904,7 @@ export function IssuedContractDetailPage() {
         <Card>
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-2xl">{item.title}</h2>
-            <Badge tone={contractStatusLabels[item.status].tone}>{contractStatusLabels[item.status].label}</Badge>
+            <Badge tone={contractStatusLabels[item.status].tone}>{adminContractStatusLabel(item.status)}</Badge>
           </div>
           <p className="mt-2 text-sm text-[var(--muted)]"><OrgLink name={item.organizationName} organizationId={item.organizationId} /></p>
           <p className="mt-3 text-sm leading-7">{statusNote(item.status)}</p>
@@ -863,18 +918,20 @@ export function IssuedContractDetailPage() {
               {item.fill?.expiresOn ? `${item.fill?.issuedOn || item.fill?.startsOn ? " · " : ""}合約到期日 ${item.fill.expiresOn}` : null}
             </p>
           ) : null}
-          {item.expiresOn ? (
+          {(item.status === "SIGNED" || item.status === "RENEWED") && item.expiresOn ? (
             <p className="mt-2 text-sm font-medium">
               到期日 {item.expiresOn}
-              {item.fill?.expiresOn ? "（以合約到期日為準）" : "（缺少合約日期，暫依歷史資料相容顯示）"}
+              {item.fill?.expiresOn ? "" : "（缺少合約日期，暫依歷史資料相容顯示）"}
             </p>
           ) : null}
           {item.certificateValidUntil && item.expiresOn && item.certificateValidUntil !== item.expiresOn ? (
             <p className="mt-2 text-sm text-amber-800">歷史資料的證書到期日與合約到期日不一致。系統不會自動覆寫已簽署合約或已核發證書。</p>
           ) : null}
-          {item.status === "PREPARED" ? <ContractIssueTermForm item={item} onIssued={setNotice} onDatesChange={setPreviewDates} /> : null}
-          {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays) ? (
-            <p className="mt-2 text-sm text-amber-800">剩餘約 {daysUntilDateOnly(item.expiresOn)} 天到期，列在「可續約」。續約付款方式尚未定。</p>
+          {item.status === "PREPARED" ? (
+            <p className="mt-3 text-sm text-[var(--muted)]">這份合約尚未發給業者。核帳成功後會依方案自動產生空白約。正式效期於確認用印後寫入。</p>
+          ) : null}
+          {item.status === "SIGNED" && item.certificateValidUntil && isExpiryDateRenewalDue(item.certificateValidUntil, new Date(), reminderDays) ? (
+            <p className="mt-2 text-sm text-amber-800">證書剩餘約 {daysUntilDateOnly(item.certificateValidUntil)} 天到期，列在「續約提醒」。續約付款方式尚未定。</p>
           ) : null}
           {item.status === "RENEWED" && item.signedAt ? (() => {
             const term = consecutiveContractTerm(item.signedAt, item.expiresOn);
@@ -886,7 +943,7 @@ export function IssuedContractDetailPage() {
           })() : null}
           <div className="mt-4 flex flex-wrap gap-3">
             <Button onClick={async () => downloadBlob(await services.contractDocument(item.id))}>
-              {item.hasPdf ? "下載業者上傳 PDF" : "下載待蓋章 PDF"}
+              {item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED" ? "下載合約 PDF" : item.hasPdf ? "下載業者上傳 PDF" : "下載待蓋章 PDF"}
             </Button>
             {item.status === "ISSUED" || item.status === "PREPARED" ? (
               <Button type="button" onClick={() => { setEditing((open) => !open); setParams(editing ? {} : { edit: "1" }, { replace: true }); }}>
@@ -970,13 +1027,17 @@ export function IssuedContractDetailPage() {
           ) : null}
           {item.hasPdf ? (
             <>
-              <p className="mt-3 text-sm text-[var(--muted)]">以下為業者上傳的蓋章 PDF 原檔（含雙方印章）。</p>
+              {item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED" ? (
+                <p className="mt-3 text-sm text-[var(--muted)]">以下為確認用印後的正式合約 PDF。</p>
+              ) : (
+                <p className="mt-3 text-sm text-[var(--muted)]">請核對業者上傳的 PDF 用印。</p>
+              )}
               <div className="mt-3">
                 <ContractPdfViewer contractId={item.id} />
               </div>
             </>
           ) : (
-            <ContractBodyViewWithSeals body={item.status === "PREPARED" && previewDates ? applyContractTermDatesToBody(item.body, previewDates) : item.body} />
+            <ContractPreviewBody body={item.status === "PREPARED" && previewDates ? applyContractTermDatesToBody(item.body, previewDates) : item.body} status={item.status} />
           )}
           {(item.sealReturns ?? []).length > 0 ? (
             <div className="mt-4 space-y-2">
@@ -1142,7 +1203,7 @@ function ContractReviseForm({
   const selectedTemplate = reviseTemplates.find((row) => row.id === templateId) ?? templates.data?.find((row) => row.id === templateId) ?? null;
   const autoRenderedBody = useMemo(() => {
     if (!selectedTemplate) return "";
-    return applyContractRemittanceToBody(renderContractBody(selectedTemplate.body, {
+    return applyContractTermDatesToBody(applyContractRemittanceToBody(renderContractBody(selectedTemplate.body, {
       organizationName: item.organizationName,
       taxId: partyBTaxId || "",
       contractNo: item.contractNo,
@@ -1196,7 +1257,7 @@ function ContractReviseForm({
       partyBAddress,
       partyBOwner,
       partyBTaxId,
-    }), reviseRemittance);
+    }), reviseRemittance), { issuedOn, startsOn, expiresOn });
   }, [
     selectedTemplate,
     item.organizationName,
@@ -1329,22 +1390,22 @@ function ContractReviseForm({
       <Field label="費用總金額（新臺幣元，稅外加）"><TextInput value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} required /></Field>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="合約發出日期">
-          <TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} required={item.status === "ISSUED"} />
+          <TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} />
         </Field>
         <Field label="合約生效日期">
           <TextInput type="date" value={startsOn} onChange={(event) => {
             const next = event.target.value;
             setStartsOn(next);
             if (!expiresTouched && next) setExpiresOn(certificateDefaultUntil(next, termMonths));
-          }} required={item.status === "ISSUED"} />
+          }} />
         </Field>
         <Field label="合約到期日期">
-          <TextInput type="date" value={expiresOn} onChange={(event) => { setExpiresTouched(true); setExpiresOn(event.target.value); }} required={item.status === "ISSUED"} />
+          <TextInput type="date" value={expiresOn} onChange={(event) => { setExpiresTouched(true); setExpiresOn(event.target.value); }} />
         </Field>
       </div>
       <p className="text-sm">有效期間 {startsOn || "—"}～{expiresOn || "—"}{contractTermInclusiveDays(startsOn, expiresOn) ? ` · 共 ${contractTermInclusiveDays(startsOn, expiresOn)} 天` : ""}</p>
       <p className="text-sm text-[var(--muted)]">
-        儲存後會同步寫入系統日期、合約全文與待蓋章 PDF。有效期間依生效日與到期日寫入民國年月日；發出日期欄與立約頁日期跟發出日期一致。
+        空白約階段正式起迄日可留空。確認用印後才寫入核定日與一年效期。
         {item.status === "ISSUED" ? " 若業者已下載舊版，修改後須重新下載最新版。" : ""}
       </p>
       <div className="space-y-4 text-sm">
@@ -1431,7 +1492,7 @@ function ContractReviseForm({
 }
 
 function statusNote(status: ContractStatus) {
-  if (status === "PREPARED") return "承辦已確認內容，業者尚不可見。申請核定後須確認效期才發出；此時仍可修改。";
+  if (status === "PREPARED") return "承辦已確認內容，業者尚不可見。核帳成功後才開放下載；此時仍可修改。";
   if (status === "ISSUED") return "這份合約已發給業者，還在等下載 PDF、蓋章後上傳。用錯範本或欄位可以直接修改；若要讓業者看不到，請收回。";
   if (status === "PENDING_SEAL") return "業者已上傳蓋章 PDF，等待確認用印。系統不會自動判定簽名或印章是否齊全，請人工核對後再確認簽約。";
   if (status === "SIGNED") return "承辦已確認用印。這份不能直接改內文；若發錯，請收回後重新發送。";
@@ -1479,7 +1540,7 @@ export function IssueContractPage() {
   const [submitting, setSubmitting] = useState(false);
   const pendingPreparePayments = useMemo(() => {
     const contracts = adminContracts.data ?? [];
-    return (paymentDesk.data?.payments ?? []).filter((item) => {
+    return [...(paymentDesk.data?.awaitingReconciliation ?? []), ...(paymentDesk.data?.payments ?? [])].filter((item) => {
       if (item.status !== "PAID" || (item.kind ?? "VERIFICATION") !== "VERIFICATION") return false;
       return !paymentHasOpenContract(item.id, contracts, item);
     });
@@ -1488,7 +1549,7 @@ export function IssueContractPage() {
   const pendingPayment = useMemo(() => {
     if (!presetPaymentId) return null;
     return pendingPreparePayments.find((item) => item.id === presetPaymentId)
-      ?? paymentDesk.data?.payments.find((item) => item.id === presetPaymentId && item.status === "PAID")
+      ?? [...(paymentDesk.data?.payments ?? [])].find((item) => item.id === presetPaymentId && item.status === "PAID")
       ?? null;
   }, [presetPaymentId, pendingPreparePayments, paymentDesk.data?.payments]);
   // 承辦確認合約不必打會員列表（users.manage）；單位資料以付款快照為準。
@@ -1557,7 +1618,7 @@ export function IssueContractPage() {
   const issueRemittance = pendingPayment?.remittance ?? remittanceFromSetting(setting.data);
   const autoRenderedBody = useMemo(() => {
     if (!selectedTemplate || !selectedOrg) return "";
-    return applyContractRemittanceToBody(renderContractBody(selectedTemplate.body, {
+    return applyContractTermDatesToBody(applyContractRemittanceToBody(renderContractBody(selectedTemplate.body, {
       organizationName: selectedOrg.organizationName,
       taxId: selectedOrg.taxId ?? "",
       contractNo: "（確認後產生）",
@@ -1612,7 +1673,7 @@ export function IssueContractPage() {
       partyBAddress: partyBAddress || selectedOrg.address || "",
       partyBOwner: partyBOwner || selectedOrg.contactName || "",
       partyBTaxId: partyBTaxId || selectedOrg.taxId || "",
-    }), issueRemittance);
+    }), issueRemittance), { issuedOn: "", startsOn: "", expiresOn: "" });
   }, [
     selectedTemplate,
     selectedOrg,
@@ -1645,25 +1706,24 @@ export function IssueContractPage() {
     && adminContracts.isFetched
     && Boolean(presetPaymentId)
     && !pendingPreparePayments.some((item) => item.id === presetPaymentId)
-    && Boolean(paymentDesk.data?.payments.some((item) => item.id === presetPaymentId && item.status === "PAID"));
+    && Boolean([...(paymentDesk.data?.awaitingReconciliation ?? []), ...(paymentDesk.data?.payments ?? [])].some((item) => item.id === presetPaymentId && (item.status === "PAID" || item.status === "PAID_PENDING")));
   const prepareMissing = fromPayment && paymentDesk.isFetched && !pendingPayment && !prepareAlreadyDone;
 
   if (!fromPayment) {
     return (
       <div className="space-y-4">
         <AdminPageHeader
-          title="確認合約內容"
-          description="下列為會計已核帳、尚未確認合約內容的廠商。點進去後會依選方案資料帶入類別、方案與相關欄位。"
+          title="補產空白合約"
         />
         {loading ? <p>載入中…</p> : null}
         {!loading && loadError ? (
-          <ErrorText message={loadError instanceof ClientError ? loadError.message : "無法載入待確認合約，請重新整理。"} />
+          <ErrorText message={loadError instanceof ClientError ? loadError.message : "無法載入待補產合約，請重新整理。"} />
         ) : null}
         {!loading && !loadError && pendingPreparePayments.length === 0 ? (
           <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
-            <p className="font-medium text-[var(--ink)]">目前沒有待確認合約的業者</p>
-            <p className="leading-6 text-[var(--muted)]">請先完成會計核帳；核帳後會出現在此，供承辦確認合約內容。</p>
-            <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/payments/reconciliation">去報價與核帳</Link>
+            <p className="font-medium text-[var(--ink)]">目前沒有需要補產空白合約的案件</p>
+            <p className="leading-6 text-[var(--muted)]">核帳成功後會依方案自動產生空白約。這裡只處理產檔失敗的案件。</p>
+            <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts">回合約管理</Link>
           </div>
         ) : null}
         {!loading && !loadError && pendingPreparePayments.length > 0 ? (
@@ -1682,25 +1742,25 @@ export function IssueContractPage() {
   return (
     <div className="space-y-4">
       <AdminPageHeader
-        title="確認合約內容"
-        description="只確認內容與黃底欄位；發出日此階段留空，複審通過隔日寫入生效日。核定後須確認效期才發出給業者。證書效期繼承已簽署合約。"
-        actions={<Link to="/admin/contracts/issue" className="btn rounded-md px-3 py-2 text-sm no-underline">回列表</Link>}
+        title="補產空白合約"
+        description="正式發出日與起迄日留空，待確認用印後再寫入。"
+        actions={<Link to={safeReturnTo(searchParams.get("returnTo"), "/admin/contracts")} className="btn rounded-md px-3 py-2 text-sm no-underline">{searchParams.get("returnTo") ? "取消" : "回合約管理"}</Link>}
       />
       {prepareMissing ? (
         <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
-          <p className="font-medium text-[var(--ink)]">這筆已核帳付款不存在或尚未核帳</p>
-          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts/issue">回待確認列表</Link>
+          <p className="font-medium text-[var(--ink)]">這筆付款不存在或尚未核帳</p>
+          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts/issue">回補產清單</Link>
         </div>
       ) : null}
       {prepareAlreadyDone ? (
         <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
-          <p className="font-medium text-[var(--ink)]">這筆付款已確認過合約內容</p>
-          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts/issue">回待確認列表</Link>
+          <p className="font-medium text-[var(--ink)]">這筆付款已有空白合約</p>
+          <Link className="btn btn-primary inline-block rounded-md px-3 py-2 no-underline" to="/admin/contracts">回合約管理</Link>
         </div>
       ) : null}
       {loading ? <p>載入中…</p> : null}
       {!loading && loadError ? (
-        <ErrorText message={loadError instanceof ClientError ? loadError.message : "無法載入待確認合約，請重新整理。"} />
+          <ErrorText message={loadError instanceof ClientError ? loadError.message : "無法載入待補產合約，請重新整理。"} />
       ) : null}
       {!loading && !loadError && pendingPayment && selectedOrg ? (
       <>
@@ -1779,9 +1839,9 @@ export function IssueContractPage() {
             await client.invalidateQueries({ queryKey: ["issuable-organizations"] });
             await client.invalidateQueries({ queryKey: ["payment-desk"] });
             await invalidateWorkspaceDesk(client);
-            setMessage("已確認合約內容。業者尚不可見；申請核定後請確認效期再發出。");
+            setMessage("空白合約已產生，業者可下載後用印。");
             if (paymentIdRef.current === startedPaymentId) {
-              navigate(`/admin/contracts/issued/${created.id}`);
+              navigate("/admin/contracts");
             }
           } catch (error) {
             setMessage(failNotice(error instanceof ClientError ? error.message : "確認失敗"));
@@ -1908,19 +1968,19 @@ export function IssueContractPage() {
               <p className="text-sm text-[var(--muted)]">請選擇範本並確認黃底欄位後，完整合約會出現於此。</p>
             )}
             <div>
-              <p className="mb-2 text-sm text-[var(--muted)]">預覽（含大小章位置）</p>
-              <ContractBodyViewWithSeals body={bodySnapshot || autoRenderedBody} />
+              <p className="mb-2 text-sm text-[var(--muted)]">預覽（確認用印前不含業主大小章）</p>
+              <ContractBodyView body={bodySnapshot || autoRenderedBody} />
             </div>
           </div>
           {issueRemittanceIssue ? <p className="text-sm text-[var(--danger)]">{issueRemittanceIssue}</p> : null}
           <p className="text-sm text-[var(--muted)]">
-            確認後寫入內部確認狀態，業者看不到。須等申請複審已核定，系統才會自動把此內容送出給業者簽署。
+            產生後業者即可下載空白約用印。正式發出日與起迄日於確認用印後寫入。
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={submitting || !organizationId || !selectedTemplate || !siteName.trim() || !feeAmount.trim() || !resolvedPaymentId || bodySnapshot.trim().length < 20 || Boolean(issueRemittanceIssue)}>
-              {submitting ? "處理中…" : "確認合約內容"}
+              {submitting ? "處理中…" : "產生空白合約"}
             </Button>
-            <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/contracts/issue">取消，回列表</Link>
+            <Link className="btn rounded-md px-3 py-2 text-sm no-underline" to={safeReturnTo(searchParams.get("returnTo"), "/admin/contracts")}>取消</Link>
           </div>
         </form>
         <NoticeText notice={message} />
@@ -1953,7 +2013,7 @@ function PreparePaymentRow({ row }: { row: PaymentItem }) {
           className="btn btn-primary inline-block rounded-md px-3 py-1.5 text-sm no-underline"
           to={`/admin/contracts/issue?organizationId=${row.organizationId}&paymentId=${row.id}`}
         >
-          確認合約
+          補產空白合約
         </Link>
       </td>
     </tr>
@@ -1981,7 +2041,7 @@ function ContractSealUploadCard({ onMessage }: { onMessage?: (message: Notice) =
   };
   return (
     <Card>
-      <p className="mb-4 text-sm text-[var(--muted)]">上傳甲方公司大章與負責人小章電子檔（JPEG／PNG）。蓋章位置請到「合約範本 → 內文排版」的立約方甲方欄拖曳調整，放開後會同步到預覽與下載 PDF。</p>
+      <p className="mb-4 text-sm text-[var(--muted)]">只接受 JPEG／PNG。</p>
       {seals.isLoading ? <p>載入中…</p> : null}
       <div className="grid gap-6 md:grid-cols-2">
         <div>
@@ -2035,7 +2095,8 @@ function ContractSealUploadCard({ onMessage }: { onMessage?: (message: Notice) =
 export function ContractSealsPage() {
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="大小章" description="上傳甲方公司大章與負責人小章電子檔（JPEG／PNG）。蓋章位置請到「合約範本 → 內文排版」的立約方甲方欄拖曳調整，放開後會同步到預覽與下載 PDF。" />
+      <TemplateShortcutBar />
+      <AdminPageHeader title="大小章" />
       <ContractSealUploadCard />
     </div>
   );
@@ -2060,15 +2121,12 @@ export function ContractTemplatesPage() {
   };
   return (
     <div className="space-y-4">
-      <AdminPageHeader
-        title="合約範本"
-        description="用視覺編輯器排版、畫表格，可填欄位用工具列插入。已發出的合約不會跟著改。大小章也可在各範本列上傳。"
-      />
+      <TemplateShortcutBar />
+      <AdminPageHeader title="合約範本" />
       <NoticeText notice={message} />
       {sealsOpen ? <ContractSealUploadCard onMessage={setMessage} /> : null}
       <div>
         <h2 className="text-lg font-medium">範本管理</h2>
-        <p className="text-sm text-[var(--muted)]">固定三種合約。新增版本會沿用原本類型；已發出的合約保留當時內容。</p>
       </div>
       {templates.isLoading ? <p>載入中…</p> : null}
       <div className="grid gap-4">
@@ -2183,13 +2241,14 @@ function ContractTemplateEditorModal({
   return (
     <Modal title="編輯範本" onClose={onClose} wide>
       <div className="max-h-[75vh] space-y-3 overflow-y-auto pr-1">
-        <p className="text-sm text-[var(--muted)]">可直接編排文字與表格。收款資料請插入 {"{{bankName}}"}、{"{{branchName}}"}、{"{{bankCode}}"}、{"{{accountNo}}"}、{"{{accountName}}"}。立約方為左右對列；在內文排版裡拖曳甲方大小章即可調整蓋章位置。另存新版會沿用此類型並設為使用中；已發出的合約不會跟著改。</p>
+        <p className="text-sm text-[var(--muted)]">收款資料請插入 {"{{bankName}}"}、{"{{branchName}}"}、{"{{bankCode}}"}、{"{{accountNo}}"}、{"{{accountName}}"}。</p>
         <Field label="標題"><TextInput value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
         <Field group label="內文排版">
           <ContractRichEditor
             contentKey={`${template.id}:${template.revision}:${template.version}`}
             value={body}
             onChange={setBody}
+            showSealPositioning
           />
         </Field>
         <div className="flex flex-wrap gap-3">
@@ -2245,7 +2304,7 @@ export function ReportsPage() {
   const [part, setPart] = useState("built");
   return (
     <div className="space-y-6">
-      <AdminPageHeader title="報表" description="自訂報表可以同時勾選案件、業者、訓練報名和合約，存下來之後在畫面上看表格、長條圖或圓餅圖。" />
+      <AdminPageHeader title="報表" />
       <SectionNav items={[{ id: "built", label: "既有報表" }, { id: "custom", label: "自訂報表" }]} value={part} onChange={setPart} />
       {part === "built" ? (
         <>
@@ -2610,7 +2669,6 @@ export function PermissionsPage() {
     <div className="space-y-6">
       <AdminPageHeader
         title="權限管理"
-        description="員工分「管理員」與「承辦人」。管理員可覆寫各模組、不進自動派案；承辦人依下方功能進出佇列與日常審查。業者請用前台註冊。"
       />
       {selectedId ? null : <NoticeText notice={message} />}
       {query.isLoading ? <p>載入中…</p> : null}
@@ -2665,7 +2723,7 @@ export function PermissionsPage() {
               />
               <span className="min-w-0">
                 <span className="block text-sm font-medium text-[var(--ink)]">管理員</span>
-                <span className="mt-0.5 block text-sm text-[var(--muted)]">可覆寫任何案件與設定；不進入送件自動派案。出問題時由管理員介入。</span>
+                <span className="mt-0.5 block text-sm text-[var(--muted)]">可覆寫任何案件與設定。出問題時由管理員介入。</span>
               </span>
             </label>
             {form.role === "ADMIN" ? (
@@ -2729,7 +2787,7 @@ export function PermissionsPage() {
             </div>
             <p className="text-sm text-[var(--muted)]">
               {selected.role === "ADMIN"
-                ? "管理員可覆寫任一案件；送件自動派案不會派給管理員。"
+                ? "管理員可覆寫任一案件；初審改由承辦自行承接。"
                 : "承辦人依下方功能進出未核佇列；有「審查申請」才會進入自動派案。"}
             </p>
             <StaffFeatureToggles

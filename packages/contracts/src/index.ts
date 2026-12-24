@@ -32,6 +32,7 @@ export * from "./domain/file-policy";
 export * from "./domain/category-definition";
 export * from "./domain/application-validation";
 export * from "./domain/field-reviews";
+export * from "./domain/signature-ink";
 export * from "./domain/site-review-schedule";
 export * from "./domain/training";
 export * from "./domain/basic-training";
@@ -41,11 +42,15 @@ export * from "./domain/hash";
 export * from "./domain/platform-defaults";
 export * from "./domain/verification-categories";
 export * from "./domain/plan-selection-wizard";
+export * from "./domain/exam-roster";
+export * from "./domain/hour-proof";
+export * from "./domain/quiz-proof";
 export * from "./domain/application-category-cards";
 export * from "./domain/renewal-journey";
 export * from "./domain/surveys";
 export * from "./domain/contract-fields";
 export * from "./domain/contract-seed";
+export * from "./domain/case-contract-fill";
 export * from "./domain/contract-applications";
 export * from "./domain/seal-layout";
 export * from "./domain/certificate-templates";
@@ -57,6 +62,17 @@ export * from "./domain/image-info";
 export * from "./domain/signed-pdf";
 export * from "./domain/audit";
 export * from "./domain/payments";
+export * from "./domain/second-review-checklists";
+export * from "./domain/site-review-collab";
+export * from "./domain/certificate-eligibility";
+export * from "./domain/portal-progress";
+export * from "./domain/learning-report-gaps";
+export * from "./domain/product-contract-names";
+export * from "./domain/product-pricing";
+export * from "./domain/meaningful-name";
+export * from "./domain/contract-content-issue";
+export * from "./domain/case-workflow";
+export * from "./domain/dual-line";
 export * from "./domain/ecpay";
 export * from "./schemas/common";
 export * from "./schemas/auth";
@@ -76,6 +92,7 @@ export * from "./fixtures/service-plans";
 export {
   DEMO_PASSWORD,
   DEMO_SOURCE_SYSTEM,
+  isDemoAcceptanceEmail,
   TINY_PNG_BASE64,
   demoUuid,
   buildDemoDataset,

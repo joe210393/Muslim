@@ -1,4 +1,4 @@
-import { homePathForRole, userRoleLabels, type PlatformFeatureKey, type UserRole } from "@mf/contracts";
+import { homePathForRole, isDemoAcceptanceEmail, userRoleLabels, type PlatformFeatureKey, type UserRole } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Link, NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
@@ -56,29 +56,25 @@ type NavSection = { title?: string; numbered?: boolean; items: NavItem[] };
 const portalSections: NavSection[] = [
   { items: [{ href: "/portal", label: "⌂ 工作總覽" }] },
   {
-    title: "１．申請驗證",
+    title: "１．驗證申請",
     items: [
+      { href: "/portal/payments", label: "選方案" },
       {
         href: "/portal/cases",
         label: "驗證歷程",
         anyOf: ["applications.create"],
         matchPrefixes: ["/portal/cases", "/portal/case-overview"],
-        manualExpand: true,
-        children: [
-          { href: "/portal/cases", label: "全部歷程" },
-          { href: "/portal/cases?focus=draft", label: "未申請", anyOf: ["applications.create"] },
-          { href: "/portal/cases?focus=supplement", label: "未補件", anyOf: ["applications.create"] },
-          { href: "/portal/cases?focus=second-review", label: "未複審", anyOf: ["applications.create"] },
-          { href: "/portal/cases?focus=review-result", label: "查核結果", anyOf: ["applications.create"] },
-          { href: "/portal/cases?focus=unsigned", label: "未簽約", anyOf: ["contracts.sign"] },
-          { href: "/portal/cases?focus=learning", label: "未學習" },
-          { href: "/portal/cases?focus=certified", label: "核發證書" },
-          { href: "/portal/renewals", label: "續約提醒", anyOf: ["contracts.sign"] },
-          { href: "/portal/cases?focus=void", label: "未成立" },
-        ],
       },
-      { href: "/portal/payments", label: "選方案" },
       { href: "/portal/payments/unpaid", label: "未付款" },
+      { href: "/portal/applications", label: "未申請", anyOf: ["applications.create"] },
+      { href: "/portal/contracts?tab=pending", label: "未簽約", anyOf: ["contracts.sign"] },
+      { href: "/portal/supplements", label: "未補件", anyOf: ["applications.create"] },
+      { href: "/portal/work/second-review", label: "未複審", anyOf: ["applications.create"] },
+      { href: "/portal/work/review-result", label: "查核結果", anyOf: ["applications.create"] },
+      { href: "/portal/work/learning", label: "未學習" },
+      { href: "/portal/work/certified", label: "核發證書", anyOf: ["applications.create"] },
+      { href: "/portal/renewals", label: "續約提醒", anyOf: ["contracts.sign"] },
+      { href: "/portal/work/void", label: "未成立" },
     ],
   },
   {
@@ -110,14 +106,14 @@ const portalSections: NavSection[] = [
       },
       {
         href: "/portal/training/quiz",
-        label: "線上測驗",
+        label: "邀請考試",
         matchPrefixes: ["/portal/training/quiz", "/portal/training/foundation-quiz", "/portal/training/advanced-quiz"],
         children: [
           { href: "/portal/training/foundation-quiz", label: "基礎測驗" },
           { href: "/portal/training/advanced-quiz", label: "進階測驗" },
         ],
       },
-      { href: "/portal/training/certificates", label: "測驗證書", matchPrefixes: ["/portal/training/certificates", "/portal/training/hours", "/portal/learning-records"] },
+      { href: "/portal/training/certificates", label: "時數證明", matchPrefixes: ["/portal/training/certificates", "/portal/training/hours", "/portal/learning-records"] },
       {
         href: "/portal/training/materials",
         label: "資源下載",
@@ -143,18 +139,17 @@ const portalSections: NavSection[] = [
 const adminSections: NavSection[] = [
   { items: [{ href: "/admin", label: "⌂ 工作總覽" }] },
   {
-    title: "１．申請驗證",
+    title: "１．驗證申請",
     items: [
       { href: "/admin/cases", label: "案件總覽", anyOf: ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"], matchPrefixes: ["/admin/cases"] },
-      { href: "/admin/cases?focus=quoted", label: "未核案件", anyOf: ["payments.quote"] },
-      { href: "/admin/cases?focus=payment-review", label: "未核付款", anyOf: ["payments.reconcile"] },
-      { href: "/admin/contracts/issue", label: "確認合約內容", anyOf: ["contracts.issue"], matchPrefixes: ["/admin/contracts/issue"] },
-      { href: "/admin/cases?focus=submitted", label: "未核申請", anyOf: ["applications.initial_review", "applications.review", "applications.decide"] },
-      { href: "/admin/cases?focus=supplement", label: "未核補件", anyOf: ["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"] },
-      { href: "/admin/cases?focus=second-review", label: "未核複審", anyOf: ["applications.site_review", "applications.review", "applications.decide"] },
-      { href: "/admin/cases?focus=unsigned", label: "未核合約", anyOf: ["contracts.issue"] },
-      { href: "/admin/cases?focus=certificate-review", label: "未核證書", anyOf: ["applications.decide"] },
-      { href: "/admin/cases?focus=renewal", label: "續約提醒", anyOf: ["contracts.issue"] },
+      { href: "/admin/payments/quoted", label: "未核案件", anyOf: ["payments.quote"] },
+      { href: "/admin/payments/accounting", label: "未核付款", anyOf: ["payments.reconcile"], matchPrefixes: ["/admin/payments/accounting"] },
+      { href: "/admin/applications", label: "未核申請", anyOf: ["applications.initial_review", "applications.review", "applications.decide"] },
+      { href: "/admin/contracts?tab=pending_seal", label: "未核合約", anyOf: ["contracts.issue"] },
+      { href: "/admin/applications/need-supplement", label: "未核補件", anyOf: ["applications.initial_review", "applications.review", "applications.decide"] },
+      { href: "/admin/applications/second-review", label: "未核複審", anyOf: ["applications.site_review", "applications.review", "applications.decide"] },
+      { href: "/admin/certificates", label: "未核證書", anyOf: ["applications.decide"] },
+      { href: "/admin/work/renewal", label: "續約提醒", anyOf: ["contracts.issue", "applications.decide"] },
       {
         href: "/admin/templates",
         label: "範本管理",
@@ -192,23 +187,27 @@ const adminSections: NavSection[] = [
       },
       {
         href: "/admin/courses",
-        label: "課程安排",
+        label: "基礎課程",
         anyOf: ["training.manage"],
         matchPrefixes: ["/admin/courses"],
       },
       {
-        href: "/admin/training/quiz-mail",
-        label: "測驗邀請",
+        href: "/admin/courses?track=ADVANCED",
+        label: "進階課程",
         anyOf: ["training.manage"],
-        matchPrefixes: ["/admin/training/quiz-mail"],
       },
       {
-        href: "/admin/training/company",
-        label: "專班申請",
+        href: "/admin/training/course-invites",
+        label: "測驗邀請",
         anyOf: ["training.manage"],
-        matchPrefixes: ["/admin/training/company", "/admin/training/company-requests", "/admin/training/plans", "/admin/training/payments"],
+        matchPrefixes: ["/admin/training/course-invites"],
+      },
+      {
+        href: "/admin/training/plans/catalog",
+        label: "課程報價",
+        anyOf: ["training.manage"],
+        matchPrefixes: ["/admin/training/plans", "/admin/training/payments", "/admin/training/company"],
         children: [
-          { href: "/admin/training/company-requests", label: "申請審核" },
           { href: "/admin/training/plans/catalog", label: "方案" },
           { href: "/admin/training/plans/reconcile", label: "核帳" },
         ],
@@ -225,12 +224,12 @@ const adminSections: NavSection[] = [
       },
       {
         href: "/admin/training/manage",
-        label: "管理",
+        label: "範本管理",
         anyOf: ["training.manage"],
-        matchPrefixes: ["/admin/training/manage", "/admin/training/students", "/admin/training/certificates", "/admin/training/question-bank"],
+        matchPrefixes: ["/admin/training/manage", "/admin/training/question-bank", "/admin/training/students", "/admin/training/certificates"],
         children: [
-          { href: "/admin/training/students", label: "學員管理" },
           { href: "/admin/training/question-bank", label: "題庫管理" },
+          { href: "/admin/training/students", label: "學員管理" },
         ],
       },
     ],
@@ -238,25 +237,6 @@ const adminSections: NavSection[] = [
   {
     title: "３．營運管理",
     items: [
-      { href: "/admin/reports", label: "營運報表", anyOf: ["reports.export"] },
-      { href: "/admin/tracking", label: "追蹤成效", anyOf: ["reports.export"], matchPrefixes: ["/admin/tracking"] },
-      {
-        href: "/admin/surveys",
-        label: "問卷調查",
-        anyOf: ["reports.export"],
-        matchPrefixes: ["/admin/surveys"],
-        children: [
-          { href: "/admin/surveys/questions", label: "問題管理" },
-          { href: "/admin/surveys", label: "問卷管理" },
-          { href: "/admin/surveys/data", label: "數據下載" },
-        ],
-      },
-      {
-        href: "/admin/organizations",
-        label: "會員管理",
-        anyOf: ["users.manage"],
-        matchPrefixes: ["/admin/organizations", "/admin/imports"],
-      },
       { href: "/admin/permissions", label: "權限管理", anyOf: ["users.manage"] },
       {
         href: "/admin/notifications",
@@ -269,9 +249,28 @@ const adminSections: NavSection[] = [
           { href: "/admin/notifications/templates", label: "自動通知" },
         ],
       },
-      { href: "/admin/studio", label: "一頁式主頁", anyOf: ["cms.edit"] },
-      { href: "/admin/audit-logs", label: "歷程記錄", anyOf: ["audit.view"] },
       { href: "/admin/settings", label: "全域設定", anyOf: ["users.manage", "payments.manage"] },
+      { href: "/admin/audit-logs", label: "歷程記錄", anyOf: ["audit.view"] },
+      {
+        href: "/admin/organizations",
+        label: "會員管理",
+        anyOf: ["users.manage"],
+        matchPrefixes: ["/admin/organizations", "/admin/imports"],
+      },
+      { href: "/admin/tracking", label: "成效追蹤", anyOf: ["reports.export"], matchPrefixes: ["/admin/tracking"] },
+      { href: "/admin/reports", label: "營運報表", anyOf: ["reports.export"] },
+      {
+        href: "/admin/surveys",
+        label: "問卷調查",
+        anyOf: ["reports.export"],
+        matchPrefixes: ["/admin/surveys"],
+        children: [
+          { href: "/admin/surveys/questions", label: "問題管理" },
+          { href: "/admin/surveys", label: "問卷管理" },
+          { href: "/admin/surveys/data", label: "數據下載" },
+        ],
+      },
+      { href: "/admin/studio", label: "一頁式主頁", anyOf: ["cms.edit"] },
     ],
   },
 ];
@@ -299,6 +298,8 @@ function leafSelected(pathname: string, search: string, item: { href: string; ma
   if (pathname !== path && !(item.matchPrefixes && pathMatches(pathname, search, item))) return false;
   // 無 query 的驗證歷程／案件總覽：僅在未帶 focus 時選取
   if ((path === "/portal/cases" || path === "/admin/cases") && new URLSearchParams(search).get("focus")) return false;
+  // 進階課程沿用既有課程列表，以 track=ADVANCED 區分選取；列表本身尚未依軌過濾。
+  if (path === "/admin/courses" && !query && new URLSearchParams(search).get("track") === "ADVANCED") return false;
   return pathname === path || Boolean(item.matchPrefixes && pathMatches(pathname, search, item));
 }
 
@@ -470,7 +471,7 @@ export function Shell({ area }: { area: "public" | "portal" | "admin" }) {
   const navigate = useNavigate();
   const location = useLocation();
   const organization = useQuery({
-    queryKey: ["organization"],
+    queryKey: ["organization", session.user?.id],
     queryFn: () => services.organization(),
     // 切帳當下可能仍停在 /portal，職員沒有業者資料會 404；只讓業者打。
     enabled: area === "portal" && session.user?.role === "APPLICANT",
@@ -709,8 +710,10 @@ const DEMO_ACCOUNTANT = "accountant@example.test";
 /** 僅 DEMO_MODE 顯示；測完把 Railway `DEMO_MODE=false` 即可隱藏，不必刪程式。 */
 function DemoSwitchBar() {
   const services = useServices();
+  const session = useSession();
   const config = useQuery({ queryKey: ["public-config", services.mode], queryFn: () => services.config() });
   if (!config.data?.demoMode || !services.switchDemoUser || !services.demoAccounts) return null;
+  if (!session.user || !isDemoAcceptanceEmail(session.user.email)) return null;
   return <DemoBar />;
 }
 
@@ -729,6 +732,7 @@ function DemoBar() {
       const user = await services.switchDemoUser!(email);
       // 先清掉上一身分的查詢，避免切帳瞬間用舊權限打 /organizations/me、/payments 等。
       await client.cancelQueries();
+      client.removeQueries();
       await session.setUser(user);
       navigate(homePathForRole(user.role as UserRole), { replace: true });
     } catch (error) {

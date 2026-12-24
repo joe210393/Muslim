@@ -196,6 +196,30 @@ export const contractFillSnapshotSchema = issueContractSchema.omit({ organizatio
   expiresOn: contractDateOnlySchema.default(""),
 });
 
+/** 03 個案合約草稿：只寫本約 bodySnapshot／fillSnapshot，不改全域範本。 */
+export const caseContractDraftWriteSchema = contractFillSnapshotSchema.partial().extend({
+  expectedVersion: z.number().int().positive().optional(),
+  templateId: z.string().uuid().optional(),
+  bodySnapshot: z.string().trim().min(20).max(100000).optional(),
+  siteName: z.string().trim().min(1).max(200).optional(),
+  feeAmount: z.string().trim().min(1).max(40).optional(),
+});
+
+/** 03 預覽：可帶未暫存全文；未帶則用本案已存草稿。 */
+export const caseContractPreviewSchema = z.object({
+  bodySnapshot: z.string().trim().min(20).max(100000).optional(),
+});
+
+/** 03 確認送出空白約給業者用印。與 07 核定蓋章上傳件不可互換。 */
+export const caseContractConfirmSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  bodySnapshot: z.string().trim().min(20).max(100000).optional(),
+});
+
+export type CaseContractDraftWrite = z.infer<typeof caseContractDraftWriteSchema>;
+export type CaseContractPreviewInput = z.infer<typeof caseContractPreviewSchema>;
+export type CaseContractConfirmInput = z.infer<typeof caseContractConfirmSchema>;
+
 export const contractRenewalSchema = z.object({
   decision: z.enum(["RENEWED", "NOT_RENEWED"]),
   expectedVersion: z.number().int().positive(),

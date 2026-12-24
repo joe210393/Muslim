@@ -26,7 +26,6 @@ import {
   CONTRACT_PAGE_WIDTH,
   defaultFeatureEnabled,
   isInTaipeiMonth,
-  isServiceUnlocked,
   OFFICIAL_SERVICE_PLANS_2026,
   productVerificationIssues,
   issueTrainingPaymentSchema,
@@ -40,6 +39,13 @@ import {
   isLaterPaymentDueOn,
   isPaymentOverdue,
   paymentAwaitsReceipt,
+  paymentAccountingReadyToNotify,
+  paymentPipelineUnlocked,
+  paymentPipelineUnlockInput,
+  paymentStaysInAccountingQueue,
+  paymentAccountingDraftSchema,
+  paymentAccountingConfirmContractSchema,
+  paymentAccountingNoticeSchema,
   receiptReturnDueAt,
   remittanceSlipNo,
   type PaymentItem,
@@ -50,6 +56,7 @@ import {
   normalizeCategoryStaffMap,
   defaultPlanWizardCategorySeeds,
   identitySkipsPayment,
+  initialWizardPaymentAmount,
   isPlanWizardPresetCardId,
   normalizePlanWizardConfig,
   normalizePlanWizardEditableFields,
@@ -62,6 +69,9 @@ import {
   selectPlanSchema,
   selectPlansSchema,
   selectPlanWizardSchema,
+  buildRequiredExamRoster,
+  planWizardCardNeedsKitchenStaff,
+  planWizardCardNeedsLodgingStaff,
   computeRenewalDiff,
   daysUntilDateOnly,
   verificationChecksFromWizard,
@@ -78,12 +88,18 @@ import {
   type ProductAnnexItem,
   detectFileSignature,
   formatContractNo,
+  formatApplicationNo,
+  contractTermFromConfirmDate,
+  taipeiConfirmDate,
+  contractOfficialBodyIssue,
   ensureContractHtml,
   ensureCertificateHtml,
   resolveContractExpiresOn,
   applyContractRemittanceToBody,
+  ensureIssuedContractRemittance,
   contractPrepareRemittanceIssue,
   applyContractTermDatesToBody,
+  prepareBlankIssuedContractBody,
   contractTermDateIssue,
   returnContractSealSchema,
   plannedExpiresOnFromFill,
@@ -97,6 +113,7 @@ import {
   operationSettingWriteSchema,
   systemConnectionWriteSchema,
   normalizeSealLayout,
+  stampOwnerSealsOnPdf,
   contractFillSnapshotSchema,
   renderContractBody,
   reviseContractSchema,
@@ -118,7 +135,7 @@ export type PlatformState = {
   sitePages?: import("./site-pages").MockSitePage[];
   template: { id: string; code: string; title: string; body: string; revision?: number; version: number; isActive?: boolean; updatedAt: string };
   templates?: Array<{ id: string; code: string; title: string; body: string; revision: number; version: number; isActive: boolean; updatedAt: string }>;
-  contracts: Array<Omit<ContractItem, "hasSignature" | "hasFace" | "hasPdf" | "expiresOn" | "certificateValidUntil"> & { body: string; templateId: string; applicationId?: string | null; paymentId?: string | null; fill?: ContractFillSnapshot | null; faceFileId: string | null; signatureFileId: string | null; pdfFileId: string | null }>;
+  contracts: Array<Omit<ContractItem, "hasSignature" | "hasFace" | "hasPdf" | "expiresOn" | "certificateValidUntil"> & { body: string; templateId: string; applicationId?: string | null; paymentId?: string | null; fill?: ContractFillSnapshot | null; faceFileId: string | null; signatureFileId: string | null; pdfFileId: string | null; officialPdfFileId?: string | null }>;
   features: Array<{ userId: string; featureKey: string; label: string; enabled: boolean }>;
   integrations: AccessSettings["integrations"];
   contractSequence: number;
@@ -146,7 +163,7 @@ export type PlatformState = {
     organizationId: string;
     fileId: string;
     label: string;
-    kind?: "BUSINESS_REGISTRATION" | "INDUSTRY_LICENSE" | "OTHER";
+    kind?: "BUSINESS_REGISTRATION" | "INDUSTRY_LICENSE" | "OTHER" | "PROMO_PHOTO";
     createdAt: string;
   }>;
   payments: Array<{
@@ -173,6 +190,10 @@ export type PlatformState = {
     applicantSnapshot?: import("@mf/contracts").PaymentApplicantSnapshot | null;
     remittanceSnapshot?: import("@mf/contracts").RemittanceSnapshot | null;
     assignedOfficerId?: string | null;
+    caseNo?: string | null;
+    noticeStatus?: "PENDING" | "SENT" | "FAILED" | "MOCKED" | null;
+    noticeRequired?: boolean;
+    noticeBody?: string | null;
   }>;
   renewalCases?: import("./renewals").MockRenewalCase[];
   sealReturns?: Array<{
@@ -511,7 +532,7 @@ function canvasPngBytes(canvas: HTMLCanvasElement) {
   return Uint8Array.from(atob(url.split(",")[1] ?? ""), (char) => char.charCodeAt(0));
 }
 
-export async function renderCertificateBrowserPdf(input: { title: string; certificateNo: string; body: string; logoUrl?: string | null; signatureUrl?: string | null; annex?: { organizationName: string; items: ProductAnnexItem[] } | null }) {
+export async function renderCertificateBrowserPdf(input: { title: string; certificateNo: string; body: string; logoUrl?: string | null; signatureUrl?: string | null; annex?: { organizationName: string; items: ProductAnnexItem[] } | null; wrapAnnex?: boolean }) {
   if (input.signatureUrl) input = { ...input, body: applyCertificateSignature(input.body, input.signatureUrl) };
   else if (!/data-certificate-signature/i.test(input.body)) input = { ...input, body: applyCertificateSignature(input.body) };
   const embeddedLogo = input.body.match(/<img[^>]+class="[^"]*certificate-logo[^"]*"[^>]+src="([^"]+)"/i)?.[1]
@@ -642,6 +663,7 @@ export async function renderCertificateBrowserPdf(input: { title: string; certif
         },
       },
       { certificateNo: input.certificateNo, organizationName: input.annex.organizationName, items: input.annex.items },
+      { wrapCells: input.wrapAnnex !== false },
     );
     pages.push(canvasPngBytes(annexCanvas));
     textPages.push(annexRuns);
@@ -650,12 +672,17 @@ export async function renderCertificateBrowserPdf(input: { title: string; certif
   return pngPagesToPdf(pages, { textPages, fontBytes: await browserPdfFontBytes() });
 }
 
+export function mockOrganizationPipelineUnlocked(platform: PlatformState, organizationId: string) {
+  return platform.payments
+    .filter((item) => item.organizationId === organizationId && (item.kind ?? "VERIFICATION") === "VERIFICATION")
+    .some((item) => presentPayment(item, platform).pipelineUnlocked === true);
+}
+
 export function assertMockServiceUnlocked(platform: PlatformState, actor: Actor, message = "請先完成方案付款與核帳後，才能使用此功能") {
   if (actor.role !== UserRole.APPLICANT || !actor.organizationId) return;
-  const statuses = platform.payments
-    .filter((item) => item.organizationId === actor.organizationId && (item.kind ?? "VERIFICATION") === "VERIFICATION")
-    .map((item) => item.status ?? "PENDING");
-  if (!isServiceUnlocked(statuses)) throw new ClientError(message, { status: 403, code: "FORBIDDEN" });
+  if (!mockOrganizationPipelineUnlocked(platform, actor.organizationId)) {
+    throw new ClientError(message, { status: 403, code: "FORBIDDEN" });
+  }
 }
 
 export function hasFeature(platform: PlatformState, userId: string, featureKey: string) {
@@ -798,7 +825,7 @@ export function ensureOperationSetting(platform: PlatformState) {
   };
   platform.operationSetting.attachmentMaxBytes ??= 10 * 1024 * 1024;
   platform.operationSetting.renewalDiscountPercent ??= 0;
-  platform.operationSetting.paymentDueDays ??= 14;
+  platform.operationSetting.paymentDueDays ??= 60;
   platform.operationSetting.remitBankName ??= "";
   platform.operationSetting.remitBranchName ??= "";
   platform.operationSetting.remitBankCode ??= "";
@@ -816,7 +843,7 @@ export function readOperationSetting(platform: PlatformState) {
     certificateTermMonths: row.certificateTermMonths,
     attachmentMaxBytes,
     attachmentMaxMb: Math.round(attachmentMaxBytes / (1024 * 1024)),
-    paymentDueDays: row.paymentDueDays ?? 14,
+    paymentDueDays: row.paymentDueDays ?? 60,
     remitBankName: row.remitBankName ?? "",
     remitBranchName: row.remitBranchName ?? "",
     remitBankCode: row.remitBankCode ?? "",
@@ -1147,20 +1174,42 @@ export function myContracts(platform: PlatformState, actor: Actor, data?: DemoDa
       item.organizationId === actor.organizationId
       && item.status !== ContractStatus.VOID
       && item.status !== ContractStatus.PREPARED
+      && mockApplicantMayAccessContract(platform, item, data)
     )
     .map((item) => strip(item, data));
 }
 
-export function contractOf(platform: PlatformState, actor: Actor, id: string) {
+function mockApplicantMayAccessContract(
+  platform: PlatformState,
+  row: { status: string; paymentId?: string | null },
+  data?: DemoDataset,
+) {
+  if (row.status !== ContractStatus.ISSUED || !row.paymentId) return true;
+  const payment = platform.payments.find((item) => item.id === row.paymentId);
+  if (!payment) return true;
+  return presentPayment(payment, platform, data).pipelineUnlocked === true;
+}
+
+export function contractOf(platform: PlatformState, actor: Actor, id: string, data?: DemoDataset) {
   const row = platform.contracts.find((item) => item.id === id);
   if (!row) throw new ClientError("找不到合約", { status: 404, code: "NOT_FOUND" });
   if (actor.role === UserRole.APPLICANT) {
-    if (row.organizationId !== actor.organizationId || row.status === ContractStatus.VOID) {
+    if (row.organizationId !== actor.organizationId || row.status === ContractStatus.VOID || row.status === ContractStatus.PREPARED) {
       throw new ClientError(row.status === ContractStatus.VOID ? "這份合約已收回" : "找不到合約", { status: 404, code: "NOT_FOUND" });
+    }
+    if (!mockApplicantMayAccessContract(platform, row, data)) {
+      throw new ClientError("找不到合約", { status: 404, code: "NOT_FOUND" });
     }
     assertFeature(platform, actor, "contracts.sign");
   } else {
-    assertFeature(platform, actor, "contracts.issue");
+    const canIssue = hasFeature(platform, actor.id, "contracts.issue");
+    const canReconcile = hasFeature(platform, actor.id, "payments.reconcile");
+    const caseDraftReadable = canReconcile
+      && Boolean(row.paymentId)
+      && (row.status === ContractStatus.PREPARED || row.status === ContractStatus.ISSUED);
+    if (!canIssue && !caseDraftReadable) {
+      throw new ClientError("這個帳號目前沒有此功能", { status: 403, code: "FORBIDDEN" });
+    }
   }
   return row;
 }
@@ -1184,9 +1233,13 @@ function rememberTemplate(platform: PlatformState, row: TemplateRow) {
 }
 
 export function listTemplates(platform: PlatformState, actor: Actor) {
-  assertFeature(platform, actor, "contracts.issue");
+  assertAnyFeature(platform, actor, ["contracts.issue", "payments.reconcile"]);
   return [...templateRows(platform)]
-    .map((item) => ({ ...item, isActive: item.isActive !== false }))
+    .map((item) => ({
+      ...item,
+      body: applyContractTermDatesToBody(item.body, { issuedOn: "", startsOn: "", expiresOn: "" }),
+      isActive: item.isActive !== false,
+    }))
     .sort((a, b) => a.title.localeCompare(b.title, "zh-Hant") || b.revision - a.revision);
 }
 
@@ -1328,8 +1381,8 @@ export function issueContract(
   if (!paidPayment || paidPayment.organizationId !== organization.id) {
     throw new ClientError("找不到對應的已核帳付款", { status: 400, code: "VALIDATION_ERROR" });
   }
-  if (paidPayment.status !== "PAID") {
-    throw new ClientError("請先完成會計核帳，再確認合約內容", { status: 409, code: "INVALID_TRANSITION" });
+  if (paidPayment.status !== "PAID" && paidPayment.status !== "PAID_PENDING") {
+    throw new ClientError("請先完成繳費單據上傳，再確認合約內容", { status: 409, code: "INVALID_TRANSITION" });
   }
   if (!isOfficialContractTemplateCode(template.code)) {
     throw new ClientError("只能使用場域、產品或旅行社合約範本", { status: 400, code: "VALIDATION_ERROR" });
@@ -1389,7 +1442,7 @@ export function issueContract(
     organizationId: organization.id,
     organizationName: organization.organizationName,
     title: template.title,
-    status: ContractStatus.PREPARED,
+    status: paidPayment.status === "PAID" ? ContractStatus.ISSUED : ContractStatus.PREPARED,
     signerName: null,
     signerTitle: null,
     signedAt: null,
@@ -1444,7 +1497,7 @@ export function reviseContract(platform: PlatformState, actor: Actor, data: Demo
     startsOn: parsed.startsOn !== undefined ? parsed.startsOn : (previous.success ? previous.data.startsOn : ""),
     expiresOn: parsed.expiresOn !== undefined ? parsed.expiresOn : (previous.success ? previous.data.expiresOn : ""),
   };
-  const dateIssue = contractTermDateIssue({ ...dates, required: row.status === ContractStatus.ISSUED });
+  const dateIssue = contractTermDateIssue({ ...dates, required: false });
   if (dateIssue) throw new ClientError(dateIssue, { status: 400, code: "VALIDATION_ERROR" });
   const fill = contractFillSnapshotSchema.parse({
     ...parsed,
@@ -1491,7 +1544,7 @@ export function listIssuableOrganizations(platform: PlatformState, actor: Actor,
   assertFeature(platform, actor, "contracts.issue");
   // 已核帳且尚未有有效合約（含 PREPARED）的付款 → 待確認合約內容。
   const needsPrepare = platform.payments.filter((item) => {
-    if (item.status !== "PAID" || (item.kind ?? "VERIFICATION") !== "VERIFICATION") return false;
+    if ((item.status !== "PAID" && item.status !== "PAID_PENDING") || (item.kind ?? "VERIFICATION") !== "VERIFICATION") return false;
     return !platform.contracts.some((con) => con.paymentId === item.id && con.status !== ContractStatus.VOID);
   });
   const paidIds = new Set(needsPrepare.map((item) => item.organizationId));
@@ -1573,15 +1626,49 @@ export async function uploadSignedContractPdf(
   return detail(row, undefined, platform);
 }
 
-export function confirmContractSeal(platform: PlatformState, actor: Actor, id: string, expectedVersion: number) {
+function mockFileBytes(data: DemoDataset, fileId: string | null | undefined) {
+  const file = fileId ? data.files.find((item) => item.id === fileId) : undefined;
+  if (!file) return null;
+  return Uint8Array.from(atob(file.contentBase64), (char) => char.charCodeAt(0));
+}
+
+export async function confirmContractSeal(platform: PlatformState, actor: Actor, data: DemoDataset, id: string, expectedVersion: number) {
   assertFeature(platform, actor, "contracts.issue");
   const row = contractOf(platform, actor, id);
   if (row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約目前不是未核簽約", { status: 409, code: "INVALID_TRANSITION" });
   if (!row.pdfFileId) throw new ClientError("這份合約還沒有業者上傳的 PDF", { status: 409, code: "INVALID_TRANSITION" });
   if (row.version !== expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  const uploaded = mockFileBytes(data, row.pdfFileId);
+  if (!uploaded) throw new ClientError("找不到業者上傳的合約 PDF", { status: 409, code: "INVALID_TRANSITION" });
+  const company = mockFileBytes(data, platform.seals.companySealFileId);
+  const person = mockFileBytes(data, platform.seals.personSealFileId);
+  if (!company?.byteLength || !person?.byteLength) {
+    throw new ClientError("尚未設定業主大小章，不能確認用印", { status: 409, code: "INVALID_TRANSITION" });
+  }
+  let officialBytes: Uint8Array;
+  try {
+    officialBytes = await stampOwnerSealsOnPdf(uploaded, {
+      company,
+      person,
+      layout: normalizeSealLayout(platform.seals),
+    }, {
+      title: row.title,
+      contractNo: row.contractNo,
+      body: row.body,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "套印失敗";
+    throw new ClientError(`${message}。合約仍維持未核簽約`, { status: 409, code: "INVALID_TRANSITION" });
+  }
+  const term = contractTermFromConfirmDate(taipeiConfirmDate());
+  if (!term) throw new ClientError("無法計算合約效期，合約仍維持未核簽約", { status: 409, code: "INVALID_TRANSITION" });
+  if (!row.fill) throw new ClientError("這份合約缺少填寫內容，不能確認用印", { status: 400, code: "VALIDATION_ERROR" });
+  const officialFile = await rememberFile(data, actor.id, `${row.contractNo}-official.pdf`, "application/pdf", officialBytes);
+  row.officialPdfFileId = officialFile.id;
+  row.fill = { ...row.fill, issuedOn: term.issuedOn, startsOn: term.startsOn, expiresOn: term.expiresOn };
   row.status = ContractStatus.SIGNED;
   row.version += 1;
-  return detail(row, undefined, platform);
+  return detail(row, data, platform);
 }
 
 export function returnContractSeal(platform: PlatformState, actor: Actor, id: string, input: { expectedVersion: number; reasonCode: string; reasonNote?: string }) {
@@ -1625,16 +1712,27 @@ export async function contractSealReturnDocument(platform: PlatformState, actor:
 
 export async function contractDocument(platform: PlatformState, actor: Actor, data: DemoDataset, id: string) {
   const row = contractOf(platform, actor, id);
+  const signedLike = row.status === ContractStatus.SIGNED || row.status === ContractStatus.RENEWED || row.status === ContractStatus.NOT_RENEWED;
+  const officialId = (row as { officialPdfFileId?: string | null }).officialPdfFileId ?? null;
+  if (signedLike && officialId) {
+    const file = data.files.find((item) => item.id === officialId);
+    if (!file) throw new ClientError("找不到正式合約 PDF", { status: 404 });
+    const binary = Uint8Array.from(atob(file.contentBase64), (char) => char.charCodeAt(0));
+    return { blob: new Blob([binary], { type: file.mimeType }), name: file.originalName };
+  }
   if (row.pdfFileId) return contractFile(platform, actor, data, id, "pdf");
-  if (row.status !== ContractStatus.ISSUED && row.status !== ContractStatus.PENDING_SEAL) throw new ClientError("這份合約還沒有 PDF", { status: 404 });
+  if (row.status !== ContractStatus.ISSUED && row.status !== ContractStatus.PENDING_SEAL && !signedLike) throw new ClientError("這份合約還沒有 PDF", { status: 404 });
   const body = presentMockContractBody(platform, row);
   const pdf = await renderIssuedBrowserPdf(
     { title: row.title, contractNo: row.contractNo, body },
-    {
-      company: sealImageUrl(platform, data, "company"),
-      person: sealImageUrl(platform, data, "person"),
-      layout: normalizeSealLayout(platform.seals),
-    },
+    signedLike
+      ? {
+          company: sealImageUrl(platform, data, "company"),
+          person: sealImageUrl(platform, data, "person"),
+          layout: normalizeSealLayout(platform.seals),
+        }
+      : { company: null, person: null, layout: normalizeSealLayout(platform.seals) },
+    { ownerSeals: signedLike },
   );
   if (actor.role === UserRole.APPLICANT && row.status === ContractStatus.ISSUED) {
     row.downloadedContentRevision = row.contentRevision ?? 1;
@@ -1717,8 +1815,8 @@ function certificateUntilForApplication(data: DemoDataset | undefined, applicati
   return data.certifications.find((item) => item.applicationId === applicationId)?.validUntilDate ?? null;
 }
 
-function strip(row: PlatformState["contracts"][number], data?: DemoDataset): ContractItem {
-  const certificateValidUntil = certificateUntilForApplication(data, row.applicationId);
+function strip(row: PlatformState["contracts"][number], data?: DemoDataset, hideCertificate = false): ContractItem {
+  const certificateValidUntil = hideCertificate ? null : certificateUntilForApplication(data, row.applicationId);
   return {
     id: row.id,
     contractNo: row.contractNo,
@@ -1739,7 +1837,7 @@ function strip(row: PlatformState["contracts"][number], data?: DemoDataset): Con
     }),
     hasSignature: Boolean(row.signatureFileId),
     hasFace: Boolean(row.faceFileId),
-    hasPdf: Boolean(row.pdfFileId),
+    hasPdf: Boolean(row.pdfFileId || row.officialPdfFileId),
     version: row.version,
     contentRevision: row.contentRevision ?? 1,
     downloadedContentRevision: row.downloadedContentRevision ?? 0,
@@ -1752,8 +1850,9 @@ function presentMockContractBody(platform: PlatformState, row: PlatformState["co
   if (row.status === ContractStatus.SIGNED || row.status === ContractStatus.RENEWED || row.status === ContractStatus.NOT_RENEWED || row.status === ContractStatus.PENDING_SEAL) {
     return body;
   }
-  if (row.fill) body = applyContractTermDatesToBody(body, row.fill);
-  return applyContractRemittanceToBody(body, remittanceForMockContract(platform, row.paymentId));
+  body = prepareBlankIssuedContractBody(body, row.contractNo, row.fill?.feeAmount);
+  body = ensureIssuedContractRemittance(body, remittanceForMockContract(platform, row.paymentId));
+  return prepareBlankIssuedContractBody(body, row.contractNo, row.fill?.feeAmount);
 }
 
 function detail(row: PlatformState["contracts"][number], data?: DemoDataset, platform?: PlatformState) {
@@ -1861,11 +1960,15 @@ async function loadBrowserImage(url: string | null): Promise<HTMLImageElement | 
 async function renderIssuedBrowserPdf(
   input: { title: string; contractNo: string; body: string },
   sealUrls: { company: string | null; person: string | null; layout?: ReturnType<typeof normalizeSealLayout> },
+  options?: { ownerSeals?: boolean },
 ) {
+  const ownerSeals = options?.ownerSeals !== false;
   const font = new FontFace("NotoSansTC", "url(/fonts/NotoSansTC-Subset.otf)");
   await font.load();
   document.fonts.add(font);
-  const [companySeal, personSeal] = await Promise.all([loadBrowserImage(sealUrls.company), loadBrowserImage(sealUrls.person)]);
+  const [companySeal, personSeal] = ownerSeals
+    ? await Promise.all([loadBrowserImage(sealUrls.company), loadBrowserImage(sealUrls.person)])
+    : [null, null];
   const pages: Uint8Array[] = [];
   const textPages: PdfTextRun[][] = [];
   let runs: PdfTextRun[] = [];
@@ -1949,20 +2052,23 @@ async function renderIssuedBrowserPdf(
         clear();
       },
     },
-    { ...input, mode: "unsigned", sealLayout: sealUrls.layout },
+    { ...input, mode: "unsigned", sealLayout: sealUrls.layout, ownerSeals },
   );
   pages.push(canvasPngBytes(canvas));
   textPages.push(runs);
   return pngPagesToPdf(pages, { textPages, fontBytes: await browserPdfFontBytes() });
 }
 
-function presentPayment(row: PlatformState["payments"][number], platform?: PlatformState): PaymentItem {
+export function presentPayment(row: PlatformState["payments"][number], platform?: PlatformState, data?: DemoDataset): PaymentItem {
   const linked = platform?.contracts.find(
     (item) => item.paymentId === row.id && item.status !== ContractStatus.VOID,
   );
+  const linkedApplication = data?.applications.find((item) => item.id === linked?.applicationId)
+    ?? data?.applications.find((item) => item.applicationNo === row.caseNo)
+    ?? null;
   const contractPrepared = Boolean(
     platform?.contracts.some(
-      (item) => item.paymentId === row.id && item.status === ContractStatus.PREPARED,
+      (item) => item.paymentId === row.id && item.status !== ContractStatus.VOID,
     ),
   );
   return {
@@ -1996,7 +2102,28 @@ function presentPayment(row: PlatformState["payments"][number], platform?: Platf
     })(),
     contractPrepared,
     linkedApplicationId: linked?.applicationId ?? null,
+    caseNo: row.caseNo ?? null,
+    contractStatus: linked?.status ?? null,
+    pipelineUnlocked: paymentPipelineUnlocked(paymentPipelineUnlockInput({
+      status: row.status ?? "PENDING",
+      contractStatus: linked?.status ?? null,
+      noticeStatus: row.noticeStatus ?? null,
+      noticeRequired: row.noticeRequired === true,
+    }, linked?.status ?? null, linkedApplication?.status ?? null)),
+    noticeStatus: row.noticeStatus ?? null,
+    noticeRequired: row.noticeRequired === true,
+    noticeBody: row.noticeBody ?? null,
   };
+}
+
+function nextMockCaseNo(platform: PlatformState) {
+  const used = platform.payments
+    .map((item) => item.caseNo)
+    .filter((value): value is string => Boolean(value))
+    .map((value) => Number(value.slice(-5)))
+    .filter((value) => Number.isFinite(value));
+  const next = (used.length ? Math.max(...used) : 0) + 1;
+  return formatApplicationNo(taipeiYear(), next);
 }
 
 function pickMockCaseOfficer(platform: PlatformState, data: DemoDataset): { id: string; displayName: string } {
@@ -2240,7 +2367,7 @@ export function paymentDesk(platform: PlatformState, actor: Actor, data: DemoDat
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const payments = [...(platform.payments ?? [])]
     .filter((item) => (item.kind ?? "VERIFICATION") === "VERIFICATION")
-    .map((item) => presentPayment(item, platform))
+    .map((item) => presentPayment(item, platform, data))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   const month = payments.filter((row) => row.status === "PAID" && row.paidAt && isInTaipeiMonth(row.paidAt));
   return {
@@ -2251,7 +2378,12 @@ export function paymentDesk(platform: PlatformState, actor: Actor, data: DemoDat
     payments: payments.filter((row) => row.status === "PAID"),
     awaitingQuote: payments.filter((row) => row.status === "QUOTED"),
     awaitingPayment: payments.filter((row) => paymentAwaitsReceipt(row.status ?? "PENDING")),
-    awaitingReconciliation: payments.filter((row) => row.status === "PAID_PENDING"),
+    awaitingReconciliation: payments.filter((row) => paymentStaysInAccountingQueue({
+      paymentStatus: row.status,
+      contractStatus: row.contractStatus ?? null,
+      noticeStatus: row.noticeStatus ?? null,
+      noticeRequired: row.noticeRequired === true,
+    })),
     recentVoid: payments.filter((row) => row.status === "VOID"),
     plans,
     wizardCategories: ensureWizardCategories(platform),
@@ -2443,6 +2575,10 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
   if (!plan || !plan.categoryCode) throw new ClientError("找不到對應方案，請聯繫管理員在方案管理開通此類別", { status: 400, code: "VALIDATION_ERROR" });
   if (!planIsVisibleToUser(plan.visibleUserIds ?? [], actor.id)) throw new ClientError(`「${plan.name}」未開放給你的帳號`, { status: 403, code: "FORBIDDEN" });
   // 續約必須能再選同一方案；非續約才擋進行中／已付款的重複申請。
+  if (parsed.clientRequestId) {
+    const replay = platform.payments.find((item) => item.organizationId === actor.organizationId && item.applicantSnapshot?.clientRequestId === parsed.clientRequestId);
+    if (replay) return presentPayment(replay);
+  }
   if (parsed.identity.kind !== "renew") {
     const alreadySelected = platform.payments.find((item) => {
       if (item.organizationId !== actor.organizationId || item.planId !== plan.id) return false;
@@ -2455,8 +2591,9 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
   const verificationChecks = verificationChecksFromWizard(parsed.cardId, parsed.details);
   const planConfig = normalizePlanWizardConfig(plan.wizardConfig);
   const staffIssues = validateCategoryStaffForCode(plan.categoryCode, parsed.staff, {
-    requireKitchen: planConfig?.staffExtras.includes("kitchen") || undefined,
-    requireLodging: planConfig?.staffExtras.includes("lodging") || undefined,
+    requireKitchen: planConfig?.staffExtras.includes("kitchen") || planWizardCardNeedsKitchenStaff(parsed.cardId) || undefined,
+    requireLodging: planConfig?.staffExtras.includes("lodging") || planWizardCardNeedsLodgingStaff(parsed.cardId) || undefined,
+    kitchen: parsed.cardId === "kitchen",
   }).map((issue) => ({
     path: issue.path,
     message: issue.message,
@@ -2519,6 +2656,14 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
     if (!renewalRow.priorPaymentId) {
       throw new ClientError("找不到這張證書對應的上期付款方案，請先由承辦確認", { status: 400, code: "VALIDATION_ERROR" });
     }
+    const originalContract = renewalRow.contractId
+      ? platform.contracts.find((item) => item.id === renewalRow.contractId)
+      : null;
+    const originalExpiresOn = plannedExpiresOnFromFill(originalContract?.fill);
+    if (!originalExpiresOn) {
+      throw new ClientError("找不到原合約到期日", { status: 400, code: "VALIDATION_ERROR" });
+    }
+    identityExtras.priorCertificateExpiresOn = originalExpiresOn;
     const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? 60;
     if (daysUntilDateOnly(renewalRow.certificateValidUntil) > windowDays) {
       throw new ClientError("證書效期已調整，請等待承辦確認後再建立續約付款單", { status: 400, code: "VALIDATION_ERROR" });
@@ -2562,6 +2707,12 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
     wizardCardId: parsed.cardId,
     planSummaryLabel: summary,
     venueName: parsed.details.venue || undefined,
+    examRoster: buildRequiredExamRoster(parsed.staff, parsed.cardId, () => crypto.randomUUID(), {
+      kitchen: Boolean(planConfig?.staffExtras.includes("kitchen") || planWizardCardNeedsKitchenStaff(parsed.cardId)),
+      lodging: Boolean(planConfig?.staffExtras.includes("lodging") || planWizardCardNeedsLodgingStaff(parsed.cardId)),
+    }),
+    examRosterSource: "staff-roles" as const,
+    clientRequestId: parsed.clientRequestId,
     meals: parsed.details.meals,
     sizeLabel: parsed.details.size || parsed.details.bf || parsed.details.food || undefined,
     size: parsed.details.size || undefined,
@@ -2593,6 +2744,7 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
       dueAt: null,
       slipNo: undefined,
       applicantSnapshot,
+      caseNo: nextMockCaseNo(platform),
     }
     : {
       id: crypto.randomUUID(),
@@ -2600,7 +2752,12 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
       organizationName: orgPatch.organizationName,
       planId: plan.id,
       planName: plan.name,
-      amount: plan.amount,
+      amount: initialWizardPaymentAmount({
+        categoryCode: plan.categoryCode,
+        planAmount: plan.amount,
+        verificationChecks,
+        productItems: parsed.details.products,
+      }),
       kind: "VERIFICATION",
       paidAt: null,
       quoteConfirmedAt: null,
@@ -2612,6 +2769,7 @@ export function selectPlanWizard(platform: PlatformState, actor: Actor, data: De
       dueAt: null,
       slipNo: undefined,
       applicantSnapshot,
+      caseNo: nextMockCaseNo(platform),
     };
   platform.payments.unshift(saved);
   if (renewalMeta.renewalCaseId) {
@@ -2726,6 +2884,7 @@ export function selectPlans(platform: PlatformState, actor: Actor, data: DemoDat
         status: "PAID",
         paymentMethod: "FREE",
         applicantSnapshot,
+        caseNo: nextMockCaseNo(platform),
       }
       : {
         id: crypto.randomUUID(),
@@ -2733,7 +2892,11 @@ export function selectPlans(platform: PlatformState, actor: Actor, data: DemoDat
         organizationName: organization.organizationName,
         planId: plan.id,
         planName: plan.name,
-        amount: plan.amount,
+        amount: initialWizardPaymentAmount({
+          categoryCode,
+          planAmount: plan.amount,
+          verificationChecks,
+        }),
         kind: "VERIFICATION",
         paidAt: null,
         quoteConfirmedAt: null,
@@ -2745,6 +2908,7 @@ export function selectPlans(platform: PlatformState, actor: Actor, data: DemoDat
         dueAt: null,
         slipNo: undefined,
         applicantSnapshot,
+        caseNo: nextMockCaseNo(platform),
       };
     platform.payments.unshift(saved);
     data.auditLogs.unshift({
@@ -2778,7 +2942,7 @@ export function extendPaymentDue(platform: PlatformState, actor: Actor, data: De
   if (!row) throw new ClientError("找不到付款紀錄", { status: 404, code: "NOT_FOUND" });
   if ((row.kind ?? "VERIFICATION") === "TRAINING") throw new ClientError("教育訓練繳費請到教育訓練核帳", { status: 400, code: "VALIDATION_ERROR" });
   if (!paymentAwaitsReceipt(row.status ?? "PENDING") || parsed.expectedStatus !== (row.status ?? "PENDING")) {
-    throw new ClientError("只有未付款或待補繳費證明的匯款單可以展延期限", { status: 400, code: "INVALID_TRANSITION" });
+    throw new ClientError("只有未付款的匯款單可以展延期限", { status: 400, code: "INVALID_TRANSITION" });
   }
   if (!isLaterPaymentDueOn(parsed.dueOn, row.dueAt, today)) {
     throw new ClientError("展延日必須晚於目前繳費期限", { status: 400, code: "VALIDATION_ERROR" });
@@ -2920,6 +3084,15 @@ export function confirmReconciliation(platform: PlatformState, actor: Actor, dat
   const row = platform.payments.find((item) => item.id === parsed.paymentId);
   if (!row) throw new ClientError("找不到付款紀錄", { status: 404, code: "NOT_FOUND" });
   if ((row.kind ?? "VERIFICATION") === "TRAINING") throw new ClientError("教育訓練繳費請到教育訓練核帳", { status: 400, code: "VALIDATION_ERROR" });
+  if (row.status === "RECEIPT_RETURNED") throw new ClientError("付款證明已退回，不能核帳或繼續發約", { status: 409, code: "INVALID_TRANSITION" });
+  if (row.status === "PAID") {
+    try {
+      prepareCaseContractDraft(platform, actor, data, row.id);
+    } catch {
+      // 產約失敗不回滾已核帳。
+    }
+    return presentPayment(row, platform);
+  }
   if (row.status !== "PAID_PENDING") throw new ClientError("這筆不是待核帳", { status: 400, code: "VALIDATION_ERROR" });
   const now = new Date().toISOString();
   const note = parsed.note?.trim();
@@ -2939,11 +3112,146 @@ export function confirmReconciliation(platform: PlatformState, actor: Actor, dat
     safeChanges: { planName: row.planName, amount: row.amount, note: note || undefined, assignedOfficerId: officer.id },
     createdAt: now,
   });
+  try {
+    prepareCaseContractDraft(platform, actor, data, row.id);
+  } catch {
+    // 產約失敗不回滾已核帳。
+  }
   return {
-    ...presentPayment(row),
+    ...presentPayment(row, platform),
     assignedOfficerId: officer.id,
     assignedOfficerName: officer.displayName,
   };
+}
+
+function requirePaidAccountingPayment(platform: PlatformState, paymentId: string) {
+  const row = platform.payments.find((item) => item.id === paymentId);
+  if (!row) throw new ClientError("找不到付款紀錄", { status: 404, code: "NOT_FOUND" });
+  if ((row.kind ?? "VERIFICATION") === "TRAINING") throw new ClientError("教育訓練繳費請到教育訓練核帳", { status: 400, code: "VALIDATION_ERROR" });
+  if (row.status === "RECEIPT_RETURNED") throw new ClientError("付款證明已退回，不能繼續發約", { status: 409, code: "INVALID_TRANSITION" });
+  if (row.status !== "PAID") throw new ClientError("請先完成核帳，再確認合約內容", { status: 409, code: "INVALID_TRANSITION" });
+  return row;
+}
+
+export function prepareCaseContractDraft(platform: PlatformState, actor: Actor, data: DemoDataset, paymentId: string) {
+  assertFeature(platform, actor, "payments.reconcile");
+  const payment = requirePaidAccountingPayment(platform, paymentId);
+  const existing = platform.contracts.find((item) => item.paymentId === payment.id && item.status !== ContractStatus.VOID);
+  if (existing) return existing;
+  const organization = data.organizations.find((item) => item.id === payment.organizationId);
+  if (!organization) throw new ClientError("找不到業者", { status: 404, code: "NOT_FOUND" });
+  const categoryCode = resolveContractCategoryCode({
+    snapshotCategoryCode: payment.applicantSnapshot?.categoryCode,
+    planCategoryCode: platform.plans.find((item) => item.id === payment.planId)?.categoryCode,
+  });
+  const templateCode = contractTemplateCodeForCategory(categoryCode);
+  const template = templateRows(platform).find((item) => item.code === templateCode && item.isActive !== false)
+    ?? templateRows(platform).find((item) => item.code === templateCode);
+  if (!template) throw new ClientError("找不到對應的合約範本", { status: 404, code: "NOT_FOUND" });
+  const contractNo = formatContractNo(taipeiYear(), platform.contractSequence);
+  platform.contractSequence += 1;
+  const fill = contractFillSnapshotSchema.parse({
+    siteName: payment.applicantSnapshot?.venueName || organization.organizationName,
+    feeAmount: String(payment.amount ?? ""),
+    partyBName: payment.applicantSnapshot?.organizationName || organization.organizationName,
+    partyBAddress: payment.applicantSnapshot?.address || organization.address || "",
+    partyBOwner: payment.applicantSnapshot?.contactName || organization.contactName || "",
+    partyBTaxId: payment.applicantSnapshot?.taxId || organization.taxId || "",
+    issuedOn: "",
+    startsOn: "",
+    expiresOn: "",
+    ...(payment.applicantSnapshot?.verificationChecks ?? {}),
+  });
+  const drafted = renderContractBody(template.body, {
+    organizationName: organization.organizationName,
+    taxId: organization.taxId,
+    contractNo,
+    ...fill,
+  });
+  const remittance = remittanceForMockContract(platform, payment.id);
+  const body = applyContractRemittanceToBody(applyContractTermDatesToBody(drafted, fill), remittance);
+  const created: PlatformState["contracts"][number] = {
+    id: crypto.randomUUID(),
+    contractNo,
+    organizationId: organization.id,
+    organizationName: organization.organizationName,
+    title: template.title,
+    status: ContractStatus.PREPARED,
+    signerName: null,
+    signerTitle: null,
+    signedAt: null,
+    version: 1,
+    contentRevision: 1,
+    downloadedContentRevision: 0,
+    createdAt: new Date().toISOString(),
+    body,
+    fill,
+    templateId: template.id,
+    applicationId: null,
+    paymentId: payment.id,
+    faceFileId: null,
+    signatureFileId: null,
+    pdfFileId: null,
+  };
+  platform.contracts.unshift(created);
+  return created;
+}
+
+export function saveAccountingContractDraft(platform: PlatformState, actor: Actor, data: DemoDataset, paymentId: string, input: unknown) {
+  assertFeature(platform, actor, "payments.reconcile");
+  const parsed = paymentAccountingDraftSchema.parse(input);
+  const payment = requirePaidAccountingPayment(platform, paymentId);
+  const contract = prepareCaseContractDraft(platform, actor, data, payment.id);
+  if (contract.status !== ContractStatus.PREPARED) {
+    throw new ClientError("合約已確認發出，不能再以本案草稿修改", { status: 409, code: "INVALID_TRANSITION" });
+  }
+  if (parsed.expectedVersion && parsed.expectedVersion !== contract.version) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  contract.body = ensureContractHtml(parsed.bodySnapshot);
+  const bodyIssue = contractOfficialBodyIssue(contract.body);
+  if (bodyIssue) throw new ClientError(bodyIssue, { status: 400, code: "VALIDATION_ERROR" });
+  contract.contentRevision = (contract.contentRevision ?? 1) + 1;
+  contract.version += 1;
+  return { ...strip(contract, data), body: contract.body, templateId: contract.templateId, fill: contract.fill };
+}
+
+export function confirmAccountingContract(platform: PlatformState, actor: Actor, data: DemoDataset, paymentId: string, input: unknown) {
+  assertFeature(platform, actor, "payments.reconcile");
+  const parsed = paymentAccountingConfirmContractSchema.parse(input ?? {});
+  const payment = requirePaidAccountingPayment(platform, paymentId);
+  const contract = prepareCaseContractDraft(platform, actor, data, payment.id);
+  if (contract.status !== ContractStatus.PREPARED) return presentPayment(payment, platform);
+  if (parsed.expectedVersion && parsed.expectedVersion !== contract.version) {
+    throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  }
+  if (parsed.bodySnapshot?.trim()) {
+    contract.body = ensureContractHtml(parsed.bodySnapshot);
+    contract.contentRevision = (contract.contentRevision ?? 1) + 1;
+  }
+  const bodyIssue = contractOfficialBodyIssue(contract.body);
+  if (bodyIssue) throw new ClientError(bodyIssue, { status: 400, code: "VALIDATION_ERROR" });
+  contract.status = ContractStatus.ISSUED;
+  contract.version += 1;
+  payment.noticeRequired = true;
+  return presentPayment(payment, platform);
+}
+
+export function sendAccountingNotice(platform: PlatformState, actor: Actor, paymentId: string, input: unknown) {
+  assertFeature(platform, actor, "payments.reconcile");
+  const parsed = paymentAccountingNoticeSchema.parse(input);
+  const payment = requirePaidAccountingPayment(platform, paymentId);
+  const contract = platform.contracts.find((item) => item.paymentId === payment.id && item.status !== ContractStatus.VOID);
+  if (!paymentAccountingReadyToNotify({ paymentStatus: payment.status, contractStatus: contract?.status ?? null })) {
+    throw new ClientError("請先確認本案合約，再發送通知", { status: 409, code: "INVALID_TRANSITION" });
+  }
+  const bodyIssue = contractOfficialBodyIssue(contract?.body ?? "");
+  if (bodyIssue) throw new ClientError(bodyIssue, { status: 400, code: "VALIDATION_ERROR" });
+  if (payment.noticeStatus === "SENT" || payment.noticeStatus === "MOCKED") {
+    return presentPayment(payment, platform);
+  }
+  payment.noticeStatus = "MOCKED";
+  payment.noticeRequired = true;
+  payment.noticeBody = parsed.body;
+  return presentPayment(payment, platform);
 }
 
 export function recordPayment(platform: PlatformState, actor: Actor, data: DemoDataset, input: unknown) {
@@ -2979,6 +3287,7 @@ export function recordPayment(platform: PlatformState, actor: Actor, data: DemoD
     note: parsed.note || "人工登錄待核帳",
     status: "PAID_PENDING" as const,
     paymentMethod: "",
+    caseNo: plan.kind === "TRAINING" ? null : nextMockCaseNo(platform),
   };
   platform.payments.unshift(saved);
   data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "PAYMENT_RECORD", entityType: "PaymentRecord", entityId: saved.id, requestId: crypto.randomUUID(), safeChanges: { organizationId: organization.id, planName: plan.name, amount: plan.amount }, createdAt: now });
@@ -2991,7 +3300,7 @@ export function myPayments(platform: PlatformState, actor: Actor, data: DemoData
   for (const plan of platform.plans) plan.visibleUserIds ??= [];
   const payments = platform.payments
     .filter((item) => item.organizationId === actor.organizationId)
-    .map((item) => presentPayment(item, platform))
+    .map((item) => presentPayment(item, platform, data))
     .map((item) => (item.status === "QUOTED" ? { ...item, amount: 0 } : item))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   return {
@@ -3004,7 +3313,7 @@ export function myPayments(platform: PlatformState, actor: Actor, data: DemoData
       })
       .sort((left, right) => left.name.localeCompare(right.name, "zh-Hant")),
     wizardCategories: ensureWizardCategories(platform).filter((item) => item.isActive),
-    serviceUnlocked: isServiceUnlocked(payments.filter((item) => item.kind === "VERIFICATION").map((item) => item.status)),
+    serviceUnlocked: payments.some((item) => item.kind === "VERIFICATION" && item.pipelineUnlocked === true),
     activeOrder: payments.find((item) => paymentAwaitsReceipt(item.status ?? "") || item.status === "PAID_PENDING" || item.status === "QUOTED") ?? null,
     remittance: remittanceInfo(platform),
   };

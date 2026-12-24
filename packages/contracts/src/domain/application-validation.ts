@@ -167,6 +167,202 @@ function checkFieldValue(field: CategoryField, raw: unknown, issues: FieldIssue[
   if (field.inputType === "select" && !field.options?.some((option) => option.value === value)) {
     issues.push({ path, message: `${field.label}不是有效選項` });
   }
+  if (fieldLooksLikePhone(field) && !PHONE_DEMO.test(value)) {
+    issues.push({ path, message: `${field.label}格式不正確` });
+  }
+  if (fieldLooksLikeEmail(field) && !EMAIL_DEMO.test(value)) {
+    issues.push({ path, message: `${field.label}格式不正確` });
+  }
+  if (field.key !== "itineraryDetail" && fieldLooksLikeEnglish(field) && !/[A-Za-z]/.test(value)) {
+    issues.push({ path, message: `${field.label}須填寫英文` });
+  }
+}
+
+const CJK_TEXT = /[\u3400-\u9FFF]/;
+const LATIN_TEXT = /[A-Za-z]/;
+
+export function storeProductLines(value: unknown): string[] {
+  return String(value ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function lineHasChinese(line: string) {
+  return CJK_TEXT.test(line);
+}
+
+function lineHasEnglish(line: string) {
+  return LATIN_TEXT.test(line);
+}
+
+function lineIsBilingualRoute(line: string) {
+  return lineHasChinese(line) && lineHasEnglish(line);
+}
+
+function lineIsChineseOnly(line: string) {
+  return lineHasChinese(line) && !lineHasEnglish(line);
+}
+
+function lineIsEnglishOnly(line: string) {
+  return lineHasEnglish(line) && !lineHasChinese(line);
+}
+
+/**
+ * 旅行社行程：可辨識「一列一條且中英都寫」，或「同一路線中文列＋英文列」。
+ * 不把換行數直接當成路線數。
+ */
+export function travelItineraryIssues(value: unknown): FieldIssue[] {
+  const path = "formData.itineraryDetail";
+  const lines = String(value ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  const routes: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const next = lines[index + 1];
+    if (lineIsBilingualRoute(line)) {
+      routes.push(line);
+      continue;
+    }
+    if (next && ((lineIsChineseOnly(line) && lineIsEnglishOnly(next)) || (lineIsEnglishOnly(line) && lineIsChineseOnly(next)))) {
+      routes.push(`${line} ${next}`);
+      index += 1;
+      continue;
+    }
+    if (lineIsChineseOnly(line) || lineIsEnglishOnly(line)) {
+      return [{ path, message: "中英文旅遊行程路線兩條：每一條都要有中文和英文" }];
+    }
+    return [{ path, message: "中英文旅遊行程路線兩條：目前格式無法辨識為兩條各有中英文的路線" }];
+  }
+  if (routes.length < 2) {
+    return [{ path, message: "中英文旅遊行程路線兩條：請提供兩條各有中英文的路線" }];
+  }
+  return [];
+}
+
+export function storeProductIssues(value: unknown): FieldIssue[] {
+  const lines = storeProductLines(value);
+  if (lines.length === 0 || lines.length >= 5) return [];
+  return [{ path: "formData.productDetail", message: "商店販售之 Halal 商品一覽表：至少填寫 5 項商品，空行不計" }];
+}
+
+export function categorySubmitContentIssues(formData: Record<string, unknown>, definition: CategoryDefinition): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (definition.fields.some((field) => field.key === "productDetail") && definition.fields.some((field) => field.key === "productDetail" && field.label.includes("商店"))) {
+    issues.push(...storeProductIssues(formData.productDetail));
+  }
+  if (definition.fields.some((field) => field.key === "itineraryDetail")) {
+    issues.push(...travelItineraryIssues(formData.itineraryDetail));
+  }
+  return issues;
+}
+
+function fieldLooksLikePhone(field: CategoryField) {
+  return /phone$/i.test(field.key) || field.label.includes("電話");
+}
+
+function fieldLooksLikeEmail(field: CategoryField) {
+  return /email$/i.test(field.key) || field.label.includes("信箱") || /e-?mail/i.test(field.label);
+}
+
+function fieldLooksLikeEnglish(field: CategoryField) {
+  return /En$/.test(field.key) || field.label.includes("英文");
+}
+
+export function normalizeApplicationFormData(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (item === undefined) continue;
+    if (item === null || typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+      result[key] = item;
+      continue;
+    }
+    if (Array.isArray(item)) {
+      const rows: Array<Record<string, string>> = [];
+      for (const row of item) {
+        if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+        const next: Record<string, string> = {};
+        for (const cellKey of Object.keys(row as Record<string, unknown>).sort()) {
+          const cellValue = (row as Record<string, unknown>)[cellKey];
+          next[cellKey] = cellValue == null ? "" : String(cellValue).trim();
+        }
+        rows.push(next);
+      }
+      result[key] = rows;
+    }
+  }
+  return result;
+}
+
+function canonicalFormValue(value: unknown): unknown {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) {
+    return value.map((row) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+      const next: Record<string, string> = {};
+      for (const cellKey of Object.keys(row as Record<string, unknown>).sort()) {
+        const cellValue = (row as Record<string, unknown>)[cellKey];
+        next[cellKey] = cellValue == null ? "" : String(cellValue).trim();
+      }
+      return next;
+    });
+  }
+  return value;
+}
+
+export function canonicalApplicationContent(input: {
+  organizationName?: string | null;
+  taxId?: string | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  organizationAddress?: string | null;
+  businessRegistrationName?: string | null;
+  businessRegistrationAddress?: string | null;
+  siteName?: string | null;
+  siteAddress?: string | null;
+  applicationDescription?: string | null;
+  formData?: Record<string, unknown>;
+}) {
+  const formData = normalizeApplicationFormData(input.formData ?? {});
+  const keys = Object.keys(formData).sort();
+  const canonicalForm: Record<string, unknown> = {};
+  for (const key of keys) {
+    canonicalForm[key] = canonicalFormValue(formData[key]);
+  }
+  const text = (value?: string | null) => (value ?? "").trim();
+  return JSON.stringify({
+    organizationName: text(input.organizationName),
+    taxId: text(input.taxId),
+    contactName: text(input.contactName),
+    contactPhone: text(input.contactPhone),
+    contactEmail: text(input.contactEmail),
+    organizationAddress: text(input.organizationAddress),
+    businessRegistrationName: text(input.businessRegistrationName),
+    businessRegistrationAddress: text(input.businessRegistrationAddress),
+    siteName: text(input.siteName),
+    siteAddress: text(input.siteAddress),
+    applicationDescription: text(input.applicationDescription),
+    formData: canonicalForm,
+  });
+}
+
+export function certificatePrintFieldIssues(formData: Record<string, unknown>): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  const nameEn = String(formData.certificateNameEn ?? "").trim();
+  const addressEn = String(formData.certificateAddressEn ?? "").trim();
+  const phone = String(formData.certificatePhone ?? "").trim();
+  if (!nameEn) issues.push({ path: "formData.certificateNameEn", message: "請填寫單位名稱（英文）" });
+  else if (!/[A-Za-z]/.test(nameEn)) issues.push({ path: "formData.certificateNameEn", message: "單位名稱（英文）須填寫英文" });
+  if (!addressEn) issues.push({ path: "formData.certificateAddressEn", message: "請填寫單位地址（英文）" });
+  else if (!/[A-Za-z]/.test(addressEn)) issues.push({ path: "formData.certificateAddressEn", message: "單位地址（英文）須填寫英文" });
+  if (!phone) issues.push({ path: "formData.certificatePhone", message: "請填寫單位電話" });
+  else if (!PHONE_DEMO.test(phone)) issues.push({ path: "formData.certificatePhone", message: "單位電話格式不正確" });
+  return issues;
 }
 
 export function validateDraft(input: CommonApplicationInput, definition: CategoryDefinition): FieldIssue[] {
@@ -209,7 +405,7 @@ export function validateSubmit(
   requiredText(input.businessRegistrationAddress, "businessRegistrationAddress", "營業登記地址", issues, 300);
   requiredText(input.siteName, "siteName", "單位名稱（中文）", issues);
   requiredText(input.siteAddress, "siteAddress", "單位地址（中文）", issues, 300);
-  requiredText(input.applicationDescription, "applicationDescription", "申請說明", issues, 4000);
+  draftText(input.applicationDescription, "applicationDescription", "申請說明", issues, 4000);
   if (!input.declarationAccepted) {
     issues.push({ path: "declarationAccepted", message: "請勾選資料聲明" });
   }
@@ -246,6 +442,7 @@ export function validateSubmit(
       issues.push({ path: `attachments.${requirement.key}`, message: `請上傳${requirement.label}` });
     }
   }
+  issues.push(...categorySubmitContentIssues(input.formData, definition));
   return issues;
 }
 

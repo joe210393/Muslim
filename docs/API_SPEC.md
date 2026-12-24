@@ -32,7 +32,7 @@
 | `GET /applications/:id` | 依角色 | 無權限回 404 |
 | `PATCH /applications/:id` | 業者 | 草稿或補件；版本不符 409 |
 | `POST /applications/:id/submit` | 業者 | 驗證完整後送件 |
-| `POST /applications/:id/resubmit` | 業者 | 回到補件前階段 |
+| `POST /applications/:id/resubmit` | 業者 | 進入未核補件（`SUPPLEMENT_REVIEW`），不回到未核申請 |
 | `GET /applications/:id/events` | 依角色 | 業者看不到內部註記 |
 | `GET /applications/:id/submissions` | 依角色 | 送件快照 |
 | `POST /applications/:id/attachments` | 業者 | multipart `file` 與 `requirementKey` |
@@ -49,7 +49,8 @@
 | `POST /enrollments/:id/cancel` | 業者 | 取消自己的報名 |
 | `GET /enrollments/mine` | 業者 | 報名與學習紀錄 |
 | `GET /learning-records/mine` | 業者 | 同上 |
-| `GET /certifications/mine` | 業者 | 同組織驗證紀錄；是否有效依台北日期計算 |
+| `GET /certifications/mine` | 業者 | 同組織已正式核發的驗證紀錄；含起迄與有效狀態。未核發不列。下載另走證書 PDF |
+| `GET /applications/:id/certification/document` | 已登入 | 驗證證書 PDF。業者僅自己組織且已正式核發；未核發、他案回 404。承辦與管理員維持既有下載。不混用測驗證明或時數證明 |
 | `GET /portal/summary` | 業者 | 首頁摘要 |
 
 ## 管理

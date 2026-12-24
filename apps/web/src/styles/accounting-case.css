@@ -1,0 +1,346 @@
+.accounting-case {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: calc(100vh - 7rem);
+}
+
+.accounting-case-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.accounting-case-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.accounting-case-status {
+  border: 1px solid #fcd34d;
+  background: #fef3c7;
+  color: #d97706;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.accounting-case-status.is-progress {
+  border-color: #a7f3d0;
+  background: #eef5f2;
+  color: #2c6e58;
+}
+
+.accounting-case-no {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.accounting-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 16px;
+}
+
+.accounting-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.accounting-step-circle {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+  background: #cbd5e1;
+  color: #fff;
+}
+
+.accounting-step.is-active .accounting-step-circle,
+.accounting-step.is-done .accounting-step-circle {
+  background: var(--accent);
+}
+
+.accounting-step.is-active .accounting-step-circle {
+  box-shadow: 0 0 0 3px #eef5f2;
+}
+
+.accounting-step-title {
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.accounting-step.is-active .accounting-step-title,
+.accounting-step.is-done .accounting-step-title {
+  color: var(--accent);
+}
+
+.accounting-step-status {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.accounting-step-divider {
+  height: 2px;
+  background: var(--line);
+  flex: 1;
+  margin: 0 10px;
+}
+
+.accounting-step-divider.is-done {
+  background: var(--accent);
+}
+
+.accounting-case-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.52fr) minmax(310px, 1fr);
+  gap: 16px;
+  align-items: stretch;
+  flex: 1;
+}
+
+.accounting-right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.accounting-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.accounting-panel.is-focus {
+  border: 2px solid var(--accent);
+  box-shadow: 0 4px 14px rgba(14, 107, 58, 0.14);
+}
+
+.accounting-panel.is-locked {
+  opacity: 0.88;
+}
+
+.accounting-panel-header {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.accounting-panel.is-focus .accounting-panel-header {
+  background: #eef5f2;
+}
+
+.accounting-panel-title {
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.accounting-focus-tag {
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.accounting-badge {
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.accounting-badge.is-wait {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.accounting-badge.is-done {
+  background: var(--accent);
+  color: #fff;
+}
+
+.accounting-badge.is-lock {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.accounting-panel-body {
+  padding: 14px 16px;
+}
+
+.accounting-info-grid {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 68px minmax(0, 1fr);
+  row-gap: 8px;
+  column-gap: 6px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.accounting-info-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.accounting-info-value {
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.accounting-info-value.is-amount {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.accounting-full-row {
+  grid-column: 2 / 5;
+}
+
+.accounting-contract-tools {
+  padding: 8px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.accounting-auto-tag {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.accounting-document {
+  background: #eef2f6;
+  padding: 16px;
+  flex: 1;
+  max-height: calc(100vh - 280px);
+  min-height: 380px;
+  overflow-y: auto;
+}
+
+.accounting-document .contract-body-view {
+  background: #fff;
+  max-width: 780px;
+  margin: 0 auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  border-radius: 4px;
+  border-top: 0;
+}
+
+.accounting-document .contract-rich-editor-shell,
+.accounting-document .contract-rich-editor {
+  background: #fff;
+}
+
+.accounting-panel-footer {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.accounting-footer-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.accounting-footer-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.accounting-recipient {
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-bottom: 10px;
+  color: var(--muted);
+}
+
+.accounting-hint {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+@media (max-width: 960px) {
+  .accounting-case-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .accounting-right-column {
+    order: -1;
+  }
+
+  .accounting-document {
+    max-height: 480px;
+  }
+
+  .accounting-stepper {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .accounting-step-divider {
+    display: none;
+  }
+
+  .accounting-info-grid {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+
+  .accounting-full-row {
+    grid-column: 2 / 3;
+  }
+}

@@ -1,7 +1,9 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { useServices } from "../../app/session";
 import { Button, Card, ErrorText, Field, TextInput } from "../../components/ui";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 
 type Step = "load" | "email" | "profile" | "quiz" | "done";
@@ -9,6 +11,7 @@ type Step = "load" | "email" | "profile" | "quiz" | "done";
 export function QuizMailPage() {
   const { token = "" } = useParams();
   const services = useServices();
+  const client = useQueryClient();
   const [step, setStep] = useState<Step>("load");
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
@@ -155,6 +158,7 @@ export function QuizMailPage() {
               setResult(submitted);
               setError(null);
               setStep("done");
+              await invalidateWorkspaceDesk(client);
             } catch (reason) {
               setError(reason instanceof ClientError ? reason.message : "交卷失敗");
             }

@@ -14,6 +14,7 @@ import {
   CONTRACT_TEMPLATE_CODE_TRAVEL,
   paymentApplicantSnapshotSchema,
   productCountFromChecks,
+  productStandardQuoteAmount,
 } from "@mf/contracts";
 import { ApplicationStatus, PlanKind, UserRole } from "@mf/db/enums";
 import { prisma } from "@mf/db/server";
@@ -23,7 +24,6 @@ const STATUS_PATH = path.resolve(repoRoot(), "tmp/e2e-team200-status.json");
 const REPORT_PATH = path.resolve(repoRoot(), "tmp/e2e-review-200-report.md");
 const FINDINGS_PATH = path.resolve(repoRoot(), "tmp/e2e-review-200-findings.json");
 const TEAM_RE = /^team200-(\d{3})@example\.test$/i;
-const PRODUCT_UNIT = 15_000;
 const TARGET = Number(process.env.REVIEW_E2E_TARGET_VENDORS ?? 200);
 
 type Severity = "high" | "medium" | "low";
@@ -171,13 +171,14 @@ async function auditOnce(seen: Set<string>, opts?: { finalPass?: boolean }): Pro
       if (payment.status === "PAID" && categoryCode === "CAT_02") {
         const checks = snap.success ? (snap.data.verificationChecks ?? {}) : {};
         const count = productCountFromChecks(checks as Record<string, boolean>);
-        if (count >= 1 && payment.amount !== count * PRODUCT_UNIT) {
+        const expected = productStandardQuoteAmount(count);
+        if (count >= 1 && expected != null && payment.amount !== expected) {
           push({
             severity: "medium",
             area: "付款",
             email,
             title: "CAT_02 核帳金額與項數不符",
-            detail: `amount=${payment.amount}，項數=${count}，預期 ${count * PRODUCT_UNIT}`,
+            detail: `amount=${payment.amount}，項數=${count}，預期 ${expected}`,
             rule: "cat02-amount-by-count",
           });
         }
@@ -544,6 +545,7 @@ async function appsOpen() {
     ApplicationStatus.SUBMITTED,
     ApplicationStatus.INITIAL_REVIEW,
     ApplicationStatus.NEED_SUPPLEMENT,
+    ApplicationStatus.SUPPLEMENT_REVIEW,
     ApplicationStatus.SECOND_REVIEW,
     ApplicationStatus.FINAL_REVIEW,
   ]);

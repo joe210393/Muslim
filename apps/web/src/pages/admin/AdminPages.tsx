@@ -1,4 +1,5 @@
-import { AUDIT_CATEGORIES, TRAINING_CATEGORY_OPTIONS, applicationStatusLabels, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, buildQuizInviteEmailCsv, certificateDefaultUntil, contractTermInclusiveDays, courseDeliveryLabels, courseDisplayStatus, courseOccupancyLabel, courseSessionModeLabel, courseStatusLabels, defaultContractDateFields, formatSiteReviewSchedule, layoutCertificateRowsHtml, matchCertificateTemplates, parseQuizInviteEmailCsv, planWizardCardById, taipeiDateString, trainingTrackLabels, type ApplicationDetail, type ApplicationListItem, type CourseStatus, type TrainingTrack } from "@mf/contracts";
+import { AUDIT_CATEGORIES, TRAINING_CATEGORY_OPTIONS, adminApplicationStatusLabel, adminContractStatusLabel, auditActionLabel, auditCategoryDetail, auditCategoryOf, auditEntityLabel, buildQuizInviteEmailCsv, certificateDefaultUntil, contractTermInclusiveDays, courseDeliveryLabels, courseDisplayStatus, courseOccupancyLabel, courseSessionModeLabel, courseStatusLabels, formatSiteReviewSchedule, isValidDateOnly, layoutCertificateRowsHtml, matchCertificateTemplates, parseQuizInviteEmailCsv, planWizardCardById, taipeiDateString, trainingTrackLabels, type ApplicationDetail, type ApplicationListItem, type CourseStatus, type TrainingTrack } from "@mf/contracts";
+import { officerReviewActionLabel } from "../../lib/desk-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
@@ -11,6 +12,8 @@ import { PermissionsPage, SiteReviewBody } from "./InfoAdminPages";
 import { formatTaipei } from "../../lib/format";
 import { invalidateWorkspaceDesk, useWorkspaceBadges } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
+import { safeReturnTo, withReturnTo } from "../../lib/return-to";
+import { browserIsOffline, readSiteReviewOffline } from "../../lib/site-review-offline";
 import type { NavFromState } from "../../components/shell/Shell";
 
 async function loadAllApplications(
@@ -69,28 +72,29 @@ export function AdminHome() {
   const canManagePay = features.has("payments.manage");
   const canContract = features.has("contracts.issue");
   const canTraining = features.has("training.manage");
+  const canSupplement = canInitial;
+  const canRenewal = canContract || canDecide;
   const canUsers = features.has("users.manage");
   const canCms = features.has("cms.edit");
   const canReports = features.has("reports.export");
   const canAudit = features.has("audit.view");
   const scheduledReviews = useQuery({
-    queryKey: ["workspace-apps", "admin", "site-review-calendar"],
+    queryKey: ["workspace-apps", "admin", "site-review-calendar", session.user?.id],
     queryFn: () => loadAllApplications((page, pageSize) => services.applications({ status: "SECOND_REVIEW", page, pageSize })),
     enabled: canReview,
+    refetchOnMount: "always",
   });
   const badge = (to: string) => badges[to];
   const cases = [
     canReview || canDecide ? { label: "案件總覽", to: "/admin/cases", count: badge("/admin/cases")?.count, tone: badge("/admin/cases")?.tone ?? ("g" as const) } : null,
-    canQuote ? { label: "未核案件", to: "/admin/cases?focus=quoted", count: badge("/admin/cases?focus=quoted")?.count } : null,
-    canReconcile ? { label: "未核付款", to: "/admin/cases?focus=payment-review", count: badge("/admin/cases?focus=payment-review")?.count, tone: "a" as const } : null,
-    canContract ? { label: "待確認合約", to: "/admin/contracts/issue", count: badge("/admin/contracts/issue")?.count, tone: "a" as const } : null,
-    canContract ? { label: "待確認合約效期", to: "/admin/contracts?tab=prepared", count: badge("/admin/contracts?tab=prepared")?.count, tone: "a" as const } : null,
-    canInitial ? { label: "未核申請", to: "/admin/cases?focus=submitted", count: badge("/admin/cases?focus=submitted")?.count, tone: "a" as const } : null,
-    canReview ? { label: "未核補件", to: "/admin/cases?focus=supplement", count: badge("/admin/cases?focus=supplement")?.count } : null,
-    canSite ? { label: "未核複審", to: "/admin/cases?focus=second-review", count: badge("/admin/cases?focus=second-review")?.count, tone: "a" as const } : null,
-    canContract ? { label: "未核合約", to: "/admin/cases?focus=unsigned", count: badge("/admin/cases?focus=unsigned")?.count, tone: "a" as const } : null,
-    canDecide ? { label: "未核證書", to: "/admin/cases?focus=certificate-review", count: badge("/admin/cases?focus=certificate-review")?.count, tone: "g" as const } : null,
-    canContract ? { label: "續約提醒", to: "/admin/cases?focus=renewal", count: badge("/admin/cases?focus=renewal")?.count, tone: "r" as const } : null,
+    canQuote ? { label: "未核案件", to: "/admin/payments/quoted", count: badge("/admin/payments/quoted")?.count } : null,
+    canReconcile ? { label: "未核付款", to: "/admin/payments/accounting", count: badge("/admin/payments/accounting")?.count, tone: "a" as const } : null,
+    canInitial ? { label: "未核申請", to: "/admin/applications", count: badge("/admin/applications")?.count, tone: "a" as const } : null,
+    canContract ? { label: "未核合約", to: "/admin/contracts?tab=pending_seal", count: badge("/admin/contracts?tab=pending_seal")?.count, tone: "a" as const } : null,
+    canSupplement ? { label: "未核補件", to: "/admin/applications/need-supplement", count: badge("/admin/applications/need-supplement")?.count, tone: "a" as const } : null,
+    canSite ? { label: "未核複審", to: "/admin/applications/second-review", count: badge("/admin/applications/second-review")?.count, tone: "a" as const } : null,
+    canDecide ? { label: "未核證書", to: "/admin/certificates", count: badge("/admin/certificates")?.count, tone: "g" as const } : null,
+    canRenewal ? { label: "續約提醒", to: "/admin/work/renewal", count: badge("/admin/work/renewal")?.count, tone: "a" as const } : null,
     canContract || canDecide || canManagePay
       ? {
           label: "範本管理",
@@ -101,29 +105,26 @@ export function AdminHome() {
               : "/admin/payments/plans",
         }
       : null,
-    canDecide ? { label: "申請單管理", to: "/admin/application-forms" } : null,
-    canContract ? { label: "合約範本", to: "/admin/contracts/templates" } : null,
-    canContract ? { label: "大小章", to: "/admin/contracts/seals" } : null,
-    canManagePay ? { label: "方案管理", to: "/admin/payments/plans" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   const learning = canTraining ? [
     { label: "驗證須知", to: "/admin/training/basic" },
-    { label: "課程安排", to: "/admin/courses" },
-    { label: "測驗邀請", to: "/admin/training/quiz-mail" },
-    { label: "專班申請", to: "/admin/training/company", count: badge("/admin/training/company-requests")?.count },
+    { label: "基礎課程", to: "/admin/courses" },
+    { label: "進階課程", to: "/admin/courses?track=ADVANCED" },
+    { label: "測驗邀請", to: "/admin/training/course-invites" },
+    { label: "課程報價", to: "/admin/training/plans/catalog" },
     { label: "資源下載", to: "/admin/training/resources/courses" },
-    { label: "管理", to: "/admin/training/manage" },
+    { label: "範本管理", to: "/admin/training/question-bank" },
   ] : [];
   const manage = [
-    canReports ? { label: "營運報表", to: "/admin/reports" } : null,
-    canReports ? { label: "問卷調查", to: "/admin/surveys" } : null,
-    canReports ? { label: "追蹤成效", to: "/admin/tracking" } : null,
-    canUsers ? { label: "會員管理", to: "/admin/organizations" } : null,
     canUsers ? { label: "權限管理", to: "/admin/permissions" } : null,
     canUsers ? { label: "訊息通知", to: "/admin/notifications" } : null,
-    canCms ? { label: "一頁式主頁", to: "/admin/studio" } : null,
-    canAudit ? { label: "歷程記錄", to: "/admin/audit-logs" } : null,
     canUsers || canManagePay ? { label: "全域設定", to: "/admin/settings" } : null,
+    canAudit ? { label: "歷程記錄", to: "/admin/audit-logs" } : null,
+    canUsers ? { label: "會員管理", to: "/admin/organizations" } : null,
+    canReports ? { label: "成效追蹤", to: "/admin/tracking" } : null,
+    canReports ? { label: "營運報表", to: "/admin/reports" } : null,
+    canReports ? { label: "問卷調查", to: "/admin/surveys/questions" } : null,
+    canCms ? { label: "一頁式主頁", to: "/admin/studio" } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
   return (
     <div className="space-y-4">
@@ -131,7 +132,7 @@ export function AdminHome() {
         <Empty title="這個帳號沒有工作總覽項目" body="請管理員在權限裡勾選要使用的功能。" />
       ) : (
         <div className="mod-grid">
-          <ModCard title="１．申請驗證" items={cases} />
+          <ModCard title="１．驗證申請" items={cases} />
           <ModCard title="２．教育訓練" items={learning} />
           <ModCard title="３．營運管理" items={manage} />
         </div>
@@ -146,14 +147,33 @@ export function AdminHome() {
 }
 
 const caseReviewStatuses = [
-  ["SUBMITTED", "已送件", "業者剛送出，還沒開始審文件。", "/admin/applications"],
-  ["INITIAL_REVIEW", "初審中", "承辦正在看文件。還沒到核定。", "/admin/applications/initial-review"],
-  ["NEED_SUPPLEMENT", "待補件", "退回業者改指定欄位。改完送回當初要求補件的階段。", "/admin/applications/need-supplement"],
-  ["SECOND_REVIEW", "複審中", "初審通過後，指定的複審人員在這裡做現場複審。通過後仍留在案件審查，進入待核定。", "/admin/applications/second-review"],
-  ["FINAL_REVIEW", "待核定", "初審和現場複審都過了，由有「核定與發證」的承辦核定或退件；管理員可支援覆寫。", "/admin/applications/final-review"],
-  ["APPROVED", "已核定", "管理員已核定。請先確認合約效期並完成簽約，再核發證書。", "/admin/applications/approved"],
-  ["REJECTED", "已退件", "管理員已退件，案件結束。", "/admin/applications/rejected"],
+  ["SUBMITTED", "已送件", "", "/admin/applications"],
+  ["INITIAL_REVIEW", "初審中", "", "/admin/applications/initial-review"],
+  ["NEED_SUPPLEMENT", "未核補件", "", "/admin/applications/need-supplement"],
+  ["SECOND_REVIEW", "複審中", "", "/admin/applications/second-review"],
+  ["FINAL_REVIEW", "待核定", "", "/admin/applications/final-review"],
+  ["APPROVED", "已核定", "", "/admin/applications/approved"],
+  ["REJECTED", "已退件", "", "/admin/applications/rejected"],
 ] as const;
+
+function reviewActionLabel(status: string, item?: ApplicationListItem, viewer?: { role?: string | null; id?: string | null }) {
+  const fallback = status === "SUPPLEMENT_REVIEW"
+    ? "審核補件"
+    : status === "NEED_SUPPLEMENT"
+      ? "查看案件"
+    : status === "SECOND_REVIEW" || status === "FINAL_REVIEW"
+      ? "審核查核結果"
+      : status === "APPROVED"
+        ? "查看申請"
+        : "審查申請";
+  if (!item) return fallback;
+  return officerReviewActionLabel({
+    role: viewer?.role,
+    userId: viewer?.id,
+    assignedToId: item.assignedToId,
+    defaultLabel: fallback,
+  });
+}
 
 const caseReviewStatusByPath: Record<string, (typeof caseReviewStatuses)[number][0]> = {
   "/admin/applications": "SUBMITTED",
@@ -167,6 +187,7 @@ const caseReviewStatusByPath: Record<string, (typeof caseReviewStatuses)[number]
 
 export function AdminApplicationList() {
   const services = useServices();
+  const session = useSession();
   const location = useLocation();
   const [params] = useSearchParams();
   const fromPath = caseReviewStatusByPath[location.pathname];
@@ -178,36 +199,34 @@ export function AdminApplicationList() {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [status]);
-  const query = useQuery({ queryKey: ["admin-applications", q, status, page], queryFn: () => services.applications({ q, status, page }) });
+  const query = useQuery({ queryKey: ["admin-applications", q, status, page, session.user?.id], queryFn: () => services.applications({ q, status, page }), refetchOnMount: "always" });
   const items = query.data?.items ?? [];
   const meta = query.data?.meta;
   return (
     <div className="space-y-4">
       <AdminPageHeader
-        title="案件審查"
-        description="業者送出的驗證申請依審查階段分開處理。點案件編號進入送件表審查。"
+        title={location.pathname === "/admin/applications" ? "未核申請" : location.pathname === "/admin/applications/need-supplement" ? "未核補件" : location.pathname === "/admin/applications/second-review" ? "未核複審" : (stage?.[1] ? `${stage[1]}案件` : "未核申請")}
         actions={<Button variant="secondary" onClick={async () => downloadText("applications.csv", await services.exportApplications())}>匯出 CSV</Button>}
       />
       <SectionHeader
-        title={`${stage?.[1] ?? "已送件"}案件`}
-        hint={stage?.[2]}
+        title={location.pathname === "/admin/applications/second-review" ? "未核複審案件" : `${stage?.[1] ?? "已送件"}案件`}
         actions={<TextInput className="w-56" placeholder="搜尋編號或業者" value={q} onChange={(event) => { setQ(event.target.value); setPage(1); }} aria-label="搜尋案件" />}
       />
       {query.isLoading ? <p>載入中…</p> : null}
-      {!query.isLoading && items.length === 0 ? <Empty title="沒有符合的案件" body="這裡只看已送出的案件。草稿留在業者會員區。" /> : null}
+      {!query.isLoading && items.length === 0 ? <Empty title="沒有符合的案件" /> : null}
       {items.length > 0 ? (
-        <DataTable columns={["編號", "業者", "類別", "承辦", ...(status === "SECOND_REVIEW" ? ["複審人員", "複審時間"] : []), "送件時間", "狀態", "操作"]}>
+        <DataTable columns={["編號", "業者", "類別", "承辦", ...(location.pathname === "/admin/applications/second-review" ? ["複審人員", "複審時間"] : []), "送件時間", "狀態", "操作"]}>
           {items.map((item) => (
             <tr key={item.id} className={tableRowClass}>
-              <td className="p-3 font-medium">{item.applicationNo}</td>
+              <td className="p-3 font-medium"><Link className="text-[var(--link)] underline" to={withReturnTo(`/admin/cases/${item.id}`, location.pathname)}>{item.applicationNo}</Link></td>
               <td className="p-3"><OrgLink name={item.organizationName} organizationId={item.organizationId} /></td>
               <td className="p-3">{item.categoryName}</td>
               <td className="p-3">{item.assignedToName ?? "未派案"}</td>
-              {status === "SECOND_REVIEW" ? <td className="p-3">{item.siteReviewerName ?? "未指定"}</td> : null}
-              {status === "SECOND_REVIEW" ? <td className="p-3 whitespace-nowrap">{formatSiteReviewSchedule(item.siteReviewScheduledAt)}</td> : null}
+              {location.pathname === "/admin/applications/second-review" ? <td className="p-3">{item.siteReviewerName ?? "未指定"}</td> : null}
+              {location.pathname === "/admin/applications/second-review" ? <td className="p-3 whitespace-nowrap">{formatSiteReviewSchedule(item.siteReviewScheduledAt)}</td> : null}
               <td className="p-3 whitespace-nowrap">{formatTaipei(item.submittedAt)}</td>
-              <td className="p-3"><Badge tone={applicationStatusLabels[item.status].tone}>{applicationStatusLabels[item.status].label}</Badge></td>
-              <td className="p-3"><Link className="text-[var(--link)] underline" to={`/admin/applications/${item.id}`} state={{ navFrom: location.pathname } satisfies NavFromState}>審查</Link></td>
+              <td className="p-3"><Badge tone={adminApplicationStatusLabel(item.status).tone}>{adminApplicationStatusLabel(item.status).label}</Badge></td>
+              <td className="p-3"><Link className="text-[var(--link)] underline" to={withReturnTo(`/admin/applications/${item.id}`, location.pathname)}>{reviewActionLabel(item.status, item, { role: session.user?.role, id: session.user?.id })}</Link></td>
             </tr>
           ))}
         </DataTable>
@@ -219,40 +238,20 @@ export function AdminApplicationList() {
 
 export function AdminCertificatesPage() {
   const services = useServices();
+  const session = useSession();
   const location = useLocation();
   const part: "pending" | "issued" = location.pathname.endsWith("/issued") ? "issued" : "pending";
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [part]);
-  const query = useQuery({ queryKey: ["admin-applications", q, "APPROVED", part, page], queryFn: () => services.applications({ q, status: "APPROVED", certification: part, page }) });
-  const mismatches = useQuery({ queryKey: ["contract-term-mismatches"], queryFn: () => services.contractTermMismatches(), enabled: part === "issued" });
-  const items = query.data?.items ?? [];
+  const query = useQuery({ queryKey: ["admin-applications", q, "APPROVED", part, page, session.user?.id], queryFn: () => services.applications({ q, status: "APPROVED", certification: part, page }), refetchOnMount: "always" });
+  const items = (query.data?.items ?? []).filter((item) => part !== "pending" || (Boolean(item.learningReportedAt) && item.learningComplete === true));
   const meta = query.data?.meta;
   return (
     <div className="space-y-4">
       <AdminPageHeader
-        title="電子證書"
-        description="合約確認簽約後的案件在這裡發證。證書效期依已簽署合約自動帶入，儲存後移到「已發證」，業者即可下載 PDF。"
+        title="未核證書"
       />
-      {part === "issued" && (mismatches.data?.length ?? 0) > 0 ? (
-        <Card className="space-y-2 border-amber-300 bg-amber-50">
-          <h2 className="font-semibold text-amber-950">歷史合約與證書效期不一致</h2>
-          <p className="text-sm text-amber-950">以下資料只提示、不自動覆寫已簽署合約或已核發證書。請人工確認後再處理。</p>
-          <DataTable columns={["業者", "案件", "合約", "合約效期", "證書", "證書效期", "到期差異"]}>
-            {mismatches.data?.map((row) => (
-              <tr key={`${row.contractId}-${row.certificateNo}`} className={tableRowClass}>
-                <td className="p-3">{row.organizationName}</td>
-                <td className="p-3"><Link className="text-[var(--link)] underline" to={`/admin/applications/${row.applicationId}`}>{row.applicationNo}</Link></td>
-                <td className="p-3">{row.contractNo}</td>
-                <td className="p-3 whitespace-nowrap">{row.contractStartsOn ?? "—"}～{row.contractExpiresOn ?? "—"}</td>
-                <td className="p-3">{row.certificateNo}</td>
-                <td className="p-3 whitespace-nowrap">{row.certificateStartsOn ?? "—"}～{row.certificateExpiresOn}</td>
-                <td className="p-3">{row.endDiffDays == null ? "—" : `${row.endDiffDays} 天`}</td>
-              </tr>
-            ))}
-          </DataTable>
-        </Card>
-      ) : null}
       <SectionHeader
         title={part === "pending" ? "待發證案件" : "已發證案件"}
         hint={meta ? `共 ${meta.total} 件` : undefined}
@@ -262,14 +261,14 @@ export function AdminCertificatesPage() {
       {!query.isLoading && items.length === 0 ? (
         <Empty
           title={part === "pending" ? "沒有待發證案件" : "還沒有已發證案件"}
-          body={part === "pending" ? "已確認簽約、尚未發證的案件會出現在這裡。" : "在待發證案件裡發證並儲存後會移到這裡。"}
+          body=""
         />
       ) : null}
       {items.length > 0 ? (
         <DataTable columns={["編號", "業者", "類別", "承辦", ...(part === "issued" ? ["證書編號", "核發日", "到期日"] : []), "案件最後更新", "操作"]}>
           {items.map((item) => (
             <tr key={item.id} className={tableRowClass}>
-              <td className="p-3 font-medium whitespace-nowrap">{item.applicationNo}</td>
+              <td className="p-3 font-medium whitespace-nowrap"><Link className="text-[var(--link)] underline" to={`/admin/cases/${item.id}`}>{item.applicationNo}</Link></td>
               <td className="p-3"><OrgLink name={item.organizationName} organizationId={item.organizationId} /></td>
               <td className="p-3">{item.categoryName}</td>
               <td className="p-3">{item.assignedToName ?? "—"}</td>
@@ -277,7 +276,7 @@ export function AdminCertificatesPage() {
               {part === "issued" ? <td className="p-3 whitespace-nowrap">{item.issuedOnDate || "—"}</td> : null}
               {part === "issued" ? <td className="p-3 whitespace-nowrap">{item.validUntilDate || "—"}</td> : null}
               <td className="p-3 whitespace-nowrap">{formatTaipei(item.updatedAt)}</td>
-              <td className="p-3 whitespace-nowrap"><Link className="text-[var(--link)] underline" to={`/admin/applications/${item.id}`} state={{ navFrom: location.pathname } satisfies NavFromState}>{part === "pending" ? "發證" : "查看／下載"}</Link></td>
+              <td className="p-3 whitespace-nowrap"><Link className="text-[var(--link)] underline" to={`/admin/certificates/${item.id}`} state={{ navFrom: location.pathname } satisfies NavFromState}>{part === "pending" ? "發證" : "查看／下載"}</Link></td>
             </tr>
           ))}
         </DataTable>
@@ -290,14 +289,31 @@ export function AdminCertificatesPage() {
 export function AdminApplicationDetail() {
   const { applicationId = "" } = useParams();
   const services = useServices();
+  const session = useSession();
   const client = useQueryClient();
   const navFrom = (useLocation().state as NavFromState | null)?.navFrom;
+  const [detailParams] = useSearchParams();
+  const detailReturnTo = safeReturnTo(detailParams.get("returnTo"), "");
   const [flash, setFlash] = useState<Notice>(null);
   const application = useQuery({
-    queryKey: ["application", applicationId],
-    queryFn: () => services.application(applicationId),
+    queryKey: ["application", applicationId, session.user?.id],
+    queryFn: async () => {
+      try {
+        return await services.application(applicationId);
+      } catch (error) {
+        const userId = session.user?.id;
+        if (userId && (browserIsOffline() || !(error instanceof ClientError))) {
+          const cached = await readSiteReviewOffline(userId, applicationId);
+          if (cached?.assetsReady && cached.detail) return cached.detail as ApplicationDetail;
+          throw new ClientError("尚未準備離線作業，不能把未預載案件當成可離線使用", { status: 503 });
+        }
+        throw error;
+      }
+    },
+    enabled: Boolean(applicationId) && !session.loading,
+    refetchOnMount: "always",
   });
-  if (!application.data) return application.isLoading || application.isFetching ? <p>載入中…</p> : <ErrorText message="找不到案件" />;
+  if (!application.data) return application.isLoading || application.isFetching || session.loading ? <p>載入中…</p> : <ErrorText message={application.error instanceof Error ? application.error.message : "找不到案件"} />;
   const item = application.data;
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["application", applicationId] });
@@ -310,24 +326,25 @@ export function AdminApplicationDetail() {
     ? (
       <>
         <Card id="case-contract"><CaseContractStage application={item} onChanged={refresh} /></Card>
-        {signed && !item.certificateNo ? <Card id="case-certificate"><CertificationForm application={item} /></Card> : null}
-        {item.certificateNo ? (
-          <Card id="case-certificate-view" className="space-y-2">
-            <h2 className="text-lg font-semibold">電子證書</h2>
-            <p className="text-sm">已核發 <strong>{item.certificateNo}</strong>。生效 {item.startsOnDate ?? item.issuedOnDate ?? "—"}，到期 {item.validUntilDate ?? "—"}。</p>
-            {item.termMismatch ? <p className="text-sm text-amber-800">歷史資料的合約與證書效期不一致。系統不會自動覆寫已簽署合約或已核發證書，請人工確認。</p> : null}
-            {signed && !item.contractExpiresOn ? <p className="text-sm text-amber-800">這份已簽署合約缺少到期日，暫依歷史證書效期相容顯示。系統不會自動覆寫已簽署合約或已核發證書。</p> : null}
-            <Link className="text-sm text-[var(--link)] underline" to="/admin/certificates/issued">查看已發證列表</Link>
+        <Card id="case-certificate-entry" className="space-y-2">
+            <h2 className="text-lg font-semibold">未核證書</h2>
+            <p className="text-sm">請到未核證書頁設定起迄日並核發。須業者已回報學習完成，且合約已核定用印。</p>
+            {!signed ? <p className="text-sm text-[var(--danger)]">本案合約尚未核定用印，不能發證。</p> : null}
+            {item.certificateNo || (item.learningReportedAt && item.learningComplete === true) ? (
+              <Link className="text-sm text-[var(--link)] underline" to={`/admin/certificates/${item.id}`}>
+                {item.certificateNo ? "查看證書" : "前往核發證書"}
+              </Link>
+            ) : (
+              <p className="text-sm text-[var(--danger)]">尚未完成未學習條件或尚未回報，不能發證。{(item.learningBlockers ?? []).join("；")}</p>
+            )}
           </Card>
-        ) : null}
       </>
     )
     : null;
   const leadJumps = item.status === "APPROVED"
     ? [
       { id: "case-contract", label: "合約" },
-      ...(signed && !item.certificateNo ? [{ id: "case-certificate", label: "核發證書" }] : []),
-      ...(item.certificateNo ? [{ id: "case-certificate-view", label: "電子證書" }] : []),
+      { id: "case-certificate-entry", label: "未核證書" },
     ]
     : [];
   const extraMain = <ApplicationHistory applicationId={applicationId} />;
@@ -339,13 +356,13 @@ export function AdminApplicationDetail() {
         description={<><OrgLink name={item.organizationName} organizationId={item.organizationId} /> · {item.categoryName}</>}
         actions={
           <>
-            <Badge tone={applicationStatusLabels[item.status].tone}>{applicationStatusLabels[item.status].label}</Badge>
-            <Link className="text-sm text-[var(--link)] underline" to={navFrom ?? (item.status === "APPROVED" ? (item.certificateNo ? "/admin/certificates/issued" : "/admin/certificates") : caseReviewStatuses.find(([id]) => id === item.status)?.[3] ?? "/admin/applications")}>回到列表</Link>
+            <Badge tone={adminApplicationStatusLabel(item.status).tone}>{adminApplicationStatusLabel(item.status).label}</Badge>
+            <Link className="text-sm text-[var(--link)] underline" to={detailReturnTo || navFrom || (item.status === "APPROVED" ? (item.certificateNo ? "/admin/certificates/issued" : "/admin/certificates") : caseReviewStatuses.find(([id]) => id === item.status)?.[3] ?? "/admin/applications")}>取消</Link>
           </>
         }
       />
       <NoticeText notice={flash} />
-      {item.status === "SECOND_REVIEW" ? (
+      {item.status === "SECOND_REVIEW" || item.status === "FINAL_REVIEW" ? (
         <SiteReviewBody item={item} embedded onChanged={refresh} onFlash={setFlash} extraMain={extraMain} extraJumps={extraJumps} />
       ) : (
         <ApplicationReview item={item} onChanged={refresh} onFlash={setFlash} leadMain={leadMain} leadJumps={leadJumps} extraMain={extraMain} extraJumps={extraJumps} />
@@ -356,17 +373,18 @@ export function AdminApplicationDetail() {
 
 function ApplicationHistory({ applicationId }: { applicationId: string }) {
   const services = useServices();
-  const events = useQuery({ queryKey: ["events", applicationId], queryFn: () => services.events(applicationId) });
+  const session = useSession();
+  const events = useQuery({ queryKey: ["events", applicationId, session.user?.id], queryFn: () => services.events(applicationId), refetchOnMount: "always" });
   return (
       <section id="case-history" className="scroll-mt-4 space-y-3">
         <SectionHeader title="歷程" />
-        {(events.data?.length ?? 0) === 0 ? <Empty title="還沒有歷程" body="送件、派案與審查動作會記在這裡。" /> : (
+        {(events.data?.length ?? 0) === 0 ? <Empty title="還沒有歷程" /> : (
           <DataTable columns={["時間", "人員", "動作", "意見"]}>
             {events.data?.map((event) => (
               <tr key={event.id} className={tableRowClass}>
                 <td className="p-3 whitespace-nowrap">{formatTaipei(event.createdAt)}</td>
                 <td className="p-3">{event.actorName}</td>
-                <td className="p-3">{event.action}</td>
+                <td className="p-3">{auditActionLabel(event.action)}</td>
                 <td className="p-3">{event.publicComment ?? ""}{event.internalNote ? <span className="text-[var(--muted)]">（內部：{event.internalNote}）</span> : null}</td>
               </tr>
             ))}
@@ -376,100 +394,63 @@ function ApplicationHistory({ applicationId }: { applicationId: string }) {
   );
 }
 
-function CaseContractStage({ application, onChanged }: { application: ApplicationDetail; onChanged: () => Promise<void> }) {
+function CaseContractStage({ application }: { application: ApplicationDetail; onChanged: () => Promise<void> }) {
   const services = useServices();
-  const client = useQueryClient();
-  const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const contract = useQuery({
     queryKey: ["admin-contract", application.contractId],
     queryFn: () => services.contract(application.contractId!),
     enabled: Boolean(application.contractId),
   });
-  const months = setting.data?.certificateTermMonths ?? 12;
-  const defaults = defaultContractDateFields({
-    issuedOn: application.contractIssuedOn || taipeiDateString(),
-    startsOn: application.contractStartsOn,
-    expiresOn: application.contractExpiresOn,
-  }, months);
-  const [issuedOn, setIssuedOn] = useState(defaults.issuedOn);
-  const [startsOn, setStartsOn] = useState(defaults.startsOn);
-  const [expiresOn, setExpiresOn] = useState(defaults.expiresOn);
-  const [expiresTouched, setExpiresTouched] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<Notice>(null);
-  useEffect(() => {
-    const next = defaultContractDateFields({
-      issuedOn: application.contractIssuedOn || taipeiDateString(),
-      startsOn: application.contractStartsOn,
-      expiresOn: application.contractExpiresOn,
-    }, months);
-    setIssuedOn(next.issuedOn);
-    setStartsOn(next.startsOn);
-    setExpiresOn(next.expiresOn);
-    setExpiresTouched(false);
-  }, [application.contractIssuedOn, application.contractStartsOn, application.contractExpiresOn, months]);
-  const days = contractTermInclusiveDays(startsOn, expiresOn);
   const status = application.contractStatus;
   const contractHref = application.contractId ? `/admin/contracts/issued/${application.contractId}` : "/admin/contracts";
   if (application.contractId && contract.isLoading) return <p>載入合約中…</p>;
   return (
     <div className="space-y-3">
       <h2 className="text-lg font-semibold">合約</h2>
-      {!application.contractId ? <p className="text-sm">這件已核定，但還沒有對應合約。請先到確認合約內容完成內部確認。</p> : null}
+      {!application.contractId ? <p className="text-sm">這件還沒有對應合約。核帳完成後應自動產生空白約；若產檔失敗，請到合約管理補產。</p> : null}
       {application.contractNo ? <p className="text-sm">合約編號 <strong>{application.contractNo}</strong>{application.contractContentRevision ? ` · 第 ${application.contractContentRevision} 版` : ""}</p> : null}
-      {status === "PREPARED" ? (
-        <>
-          <p className="text-sm text-[var(--muted)]">申請已核定。請確認合約有效期間後再發出；發出前業者不能下載。</p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="合約發出日期"><TextInput type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} /></Field>
-            <Field label="合約生效日期">
-              <TextInput type="date" value={startsOn} onChange={(event) => {
-                const next = event.target.value;
-                setStartsOn(next);
-                if (!expiresTouched && next) setExpiresOn(certificateDefaultUntil(next, months));
-              }} />
-            </Field>
-            <Field label="合約到期日期">
-              <TextInput type="date" value={expiresOn} onChange={(event) => { setExpiresTouched(true); setExpiresOn(event.target.value); }} />
-            </Field>
-          </div>
-          <p className="text-sm">有效期間 {startsOn || "—"}～{expiresOn || "—"}{days ? ` · 共 ${days} 天` : ""} · 預設 {months} 個月</p>
-          <div className="flex flex-wrap gap-2">
-            <Link className="text-sm text-[var(--link)] underline" to={contractHref}>預覽完整合約</Link>
-            <Button
-              type="button"
-              disabled={busy || !contract.data}
-              onClick={async () => {
-                if (!contract.data) return;
-                setBusy(true);
-                setMessage(null);
-                try {
-                  await services.issuePreparedContract(contract.data.id, {
-                    expectedVersion: contract.data.version,
-                    issuedOn,
-                    startsOn,
-                    expiresOn,
-                  });
-                  await client.invalidateQueries({ queryKey: ["admin-contract", contract.data.id] });
-                  await onChanged();
-                  setMessage("已確認效期並發出合約。業者現在可以下載。");
-                } catch (error) {
-                  setMessage(failNotice(error instanceof ClientError ? error.message : "發出失敗"));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              確認並發出合約
-            </Button>
-          </div>
-        </>
-      ) : null}
-      {status === "ISSUED" ? <p className="text-sm">合約已發出，等待業者下載、用印並回傳。尚未簽約前可修改未簽約合約。</p> : null}
-      {status === "PENDING_SEAL" ? <p className="text-sm">業者已上傳蓋章合約。請審核用印，確認簽約或退回重傳。若要改日期，請先退回或收回。</p> : null}
+      {status === "PREPARED" ? <p className="text-sm text-[var(--muted)]">本案合約仍在未核付款確認，業者尚不可見。確認發出後開放空白約。</p> : null}
+      {status === "ISSUED" ? <p className="text-sm">空白約已開放下載，等待業者用印回傳。正式效期於確認用印後起算。</p> : null}
+      {status === "PENDING_SEAL" ? <p className="text-sm">業者已上傳蓋章合約。請審核用印，確認簽約或退回重傳。</p> : null}
       {status === "SIGNED" || status === "RENEWED" ? <p className="text-sm">已確認簽約，合約效期已鎖定。生效 {application.contractStartsOn ?? "—"}，到期 {application.contractExpiresOn ?? "—"}。</p> : null}
-      {application.contractId && status !== "PREPARED" ? <Link className="text-sm text-[var(--link)] underline" to={contractHref}>{status === "PENDING_SEAL" ? "審核合約" : "查看合約"}</Link> : null}
-      <NoticeText notice={message} />
+      {application.contractId ? <Link className="text-sm text-[var(--link)] underline" to={contractHref}>{status === "PENDING_SEAL" ? "審核合約" : "查看合約"}</Link> : null}
+    </div>
+  );
+}
+
+export function AdminCertificateIssuePage() {
+  const { applicationId = "" } = useParams();
+  const services = useServices();
+  const session = useSession();
+  const location = useLocation();
+  const [certParams] = useSearchParams();
+  const navFrom = (location.state as NavFromState | null)?.navFrom;
+  const application = useQuery({
+    queryKey: ["application", applicationId, session.user?.id],
+    queryFn: () => services.application(applicationId),
+    refetchOnMount: "always",
+  });
+  if (!application.data) return application.isLoading || application.isFetching ? <p>載入中…</p> : <ErrorText message="找不到案件" />;
+  const item = application.data;
+  const signed = item.contractStatus === "SIGNED" || item.contractStatus === "RENEWED";
+  const backTo = safeReturnTo(certParams.get("returnTo"), navFrom ?? (item.certificateNo ? "/admin/certificates/issued" : "/admin/certificates"));
+  return (
+    <div className="space-y-4">
+      <AdminPageHeader
+        title={item.certificateNo ? "已發證" : "未核證書"}
+        description={`${item.applicationNo} · ${item.organizationName} · ${item.categoryName}`}
+        actions={<Link className="text-sm text-[var(--link)] underline" to={backTo}>{certParams.get("returnTo") ? "取消" : "回到列表"}</Link>}
+      />
+      <Card className="space-y-2">
+        <p className="text-sm">案件編號 <strong>{item.applicationNo}</strong></p>
+        <p className="text-sm">合約 {item.contractNo ?? "—"} · 狀態 {item.contractStatus ? adminContractStatusLabel(item.contractStatus) : "—"}</p>
+        <p className="text-sm text-[var(--muted)]">合約生效 {item.contractStartsOn ?? "—"} · 合約到期 {item.contractExpiresOn ?? "—"}</p>
+      </Card>
+      {!signed ? <p className="text-sm">請先完成確認用印後再核發證書。</p> : null}
+      {!signed && !item.certificateNo && (item.learningComplete !== true || !item.learningReportedAt) ? (
+        <p className="text-sm text-[var(--danger)]">尚未完成未學習條件，不能發證。{(item.learningBlockers ?? []).join("；")}</p>
+      ) : null}
+      {signed ? <Card><CertificationForm application={item} /></Card> : null}
     </div>
   );
 }
@@ -486,24 +467,66 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
     mealDrink: Boolean(application.formData.mealDrink),
     mealSnack: Boolean(application.formData.mealSnack),
   });
-  const startsOnDate = application.contractStartsOn ?? application.startsOnDate ?? "";
-  const validUntilDate = application.contractExpiresOn ?? application.validUntilDate ?? "";
+  const issued = Boolean(application.certificateNo);
+  const storedStartsOn = application.startsOnDate || application.issuedOnDate || "";
+  const storedUntil = application.validUntilDate || "";
   const [form, setForm] = useState({
     certificateNo: application.certificateNo ?? "",
     issuedOnDate: application.issuedOnDate || taipeiDateString(),
+    startsOnDate: storedStartsOn || taipeiDateString(),
+    validUntilDate: storedUntil || certificateDefaultUntil(taipeiDateString(), 12),
     templateKey: application.templateKey ?? matched[0]?.key ?? "",
   });
   const [message, setMessage] = useState<Notice>(null);
+  const [localChecked, setLocalChecked] = useState(false);
   const consecutive = application.consecutiveValidity;
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const startsOnDate = issued ? storedStartsOn : form.startsOnDate;
+  const validUntilDate = issued ? storedUntil : form.validUntilDate;
   const days = contractTermInclusiveDays(startsOnDate, validUntilDate);
+  const localIssueError = (() => {
+    if (!form.templateKey.trim()) return "請選擇證書範本";
+    if (!form.certificateNo.trim()) return "請填證書編號";
+    if (consecutive && form.issuedOnDate <= consecutive.previousEndsOn) {
+      return `續約證書核發日須在前案效期 ${consecutive.previousEndsOn} 之後`;
+    }
+    if (!isValidDateOnly(form.issuedOnDate)) return "請選擇有效的證書核發日";
+    if (!isValidDateOnly(startsOnDate) || !isValidDateOnly(validUntilDate)) return "請選擇有效的證書生效日與到期日";
+    if (startsOnDate > validUntilDate) return "證書到期日不可早於生效日";
+    return null;
+  })();
+  useEffect(() => {
+    if (!localChecked) return;
+    setMessage((current) => {
+      if (localIssueError) return failNotice(localIssueError);
+      const currentText = current && typeof current !== "string" ? current.text : null;
+      if (
+        currentText === "請選擇證書範本"
+        || currentText === "請填證書編號"
+        || currentText === "請選擇有效的證書核發日"
+        || currentText === "請選擇有效的證書生效日與到期日"
+        || currentText === "證書到期日不可早於生效日"
+        || (currentText?.startsWith("續約證書核發日須在前案效期 ") ?? false)
+      ) {
+        return null;
+      }
+      return current;
+    });
+  }, [localChecked, localIssueError]);
   return (
     <div className="space-y-2">
-      <h2 className="text-lg font-semibold">核發證書</h2>
-      <p className="text-sm text-[var(--muted)]">依申請類別／項目對應範本；儲存後業者可在電子證書預覽與下載 PDF。核發前須合約已確認簽約。產品證書下載會附上發證當時的產品清單。</p>
+      <h2 className="text-lg font-semibold">{issued ? "已發證" : "未核證書"}</h2>
+      {!application.certificateNo && (application.learningComplete !== true || !application.learningReportedAt) ? (
+        <p className="text-sm text-[var(--danger)]">尚未完成未學習條件，不能發證。{(application.learningBlockers ?? []).join("；")}</p>
+      ) : null}
+      {!application.certificateNo && application.contractStatus !== "SIGNED" && application.contractStatus !== "RENEWED" ? (
+        <p className="text-sm text-[var(--danger)]">本案合約尚未核定用印，不能發證。請先完成未簽約或未核合約。</p>
+      ) : null}
+      {application.examRequired ? <p className="text-sm">本案考試 {application.examPassed ?? 0}／{application.examRequired}{(application.examPassedNames ?? []).length ? `：${application.examPassedNames?.join("、")}` : ""}</p> : null}
       <p className="text-sm">對應合約 {application.contractNo ?? "—"} · 已簽署版次 {application.contractContentRevision ?? "—"}</p>
-      <p className="text-sm">合約生效 {startsOnDate || "—"} · 合約到期 {validUntilDate || "—"}</p>
+      <p className="text-sm">合約生效 {application.contractStartsOn ?? "待確認"} · 合約到期 {application.contractExpiresOn ?? "待確認"}（僅供對照）</p>
+      <p className="text-sm">證書將使用：英文名稱 {String(application.formData.certificateNameEn ?? "—")} · 英文地址 {String(application.formData.certificateAddressEn ?? "—")} · 電話 {String(application.formData.certificatePhone ?? "—")}</p>
       {consecutive && !application.certificateNo ? (
         <p className="text-sm text-[var(--muted)]">
           續約案效期：前案 {application.priorApplicationNo ?? "前案"} 到期 {consecutive.previousEndsOn} 的隔日起算。核發日須在前案效期之後；未到起算日會顯示「尚未生效」。
@@ -518,38 +541,39 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
           ))}
         </SelectInput>
       </Field>
-      <Field label="證書編號" required hint="必填。選好日期後仍須填編號才能發證。">
-        <TextInput value={form.certificateNo} onChange={(event) => setForm({ ...form, certificateNo: event.target.value })} placeholder="例如 ICD2026MFTA001" autoComplete="off" />
+      <Field label="證書編號" required={!application.certificateNo} hint={application.certificateNo ? undefined : "必填。選好日期後仍須填編號才能發證。"}>
+        <TextInput
+          value={form.certificateNo}
+          onChange={(event) => {
+            const next = event.target.value;
+            setForm({ ...form, certificateNo: next });
+            setMessage((current) => {
+              const text = current && typeof current !== "string" ? current.text : null;
+              return text === "此證書編號已使用，請更換編號。" ? null : current;
+            });
+          }}
+          placeholder="例如 ICD2026MFTA001"
+          autoComplete="off"
+        />
       </Field>
       <Field label="證書核發日期" required>
         <TextInput type="date" value={form.issuedOnDate} onChange={(event) => setForm({ ...form, issuedOnDate: event.target.value })} />
       </Field>
-      <Field label="證書生效日期" hint="證書有效期間依已簽署合約自動帶入。如需調整，請先處理合約效期變更。">
-        <TextInput type="date" value={startsOnDate} readOnly />
+      <Field label="證書生效日期" required>
+        <TextInput type="date" value={startsOnDate} readOnly={issued} onChange={(event) => { if (!issued) setForm({ ...form, startsOnDate: event.target.value }); }} />
       </Field>
-      <Field label="證書到期日期" hint="證書有效期間依已簽署合約自動帶入。如需調整，請先處理合約效期變更。">
-        <TextInput type="date" value={validUntilDate} readOnly />
+      <Field label="證書到期日期" required>
+        <TextInput type="date" value={validUntilDate} readOnly={issued} onChange={(event) => { if (!issued) setForm({ ...form, validUntilDate: event.target.value }); }} />
       </Field>
       <p className="text-sm">證書有效期間 {startsOnDate || "—"}～{validUntilDate || "—"}{days ? ` · 共 ${days} 天` : ""}</p>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
-          disabled={busy || !form.templateKey}
+          disabled={busy || !form.templateKey || (!application.certificateNo && (application.learningComplete !== true || !application.learningReportedAt || (application.contractStatus !== "SIGNED" && application.contractStatus !== "RENEWED")))}
           onClick={async () => {
-            if (!form.templateKey.trim()) {
-              setMessage(failNotice("請選擇證書範本"));
-              return;
-            }
-            if (!form.certificateNo.trim()) {
-              setMessage(failNotice("請填證書編號"));
-              return;
-            }
-            if (consecutive && form.issuedOnDate <= consecutive.previousEndsOn) {
-              setMessage(failNotice(`續約證書核發日須在前案效期 ${consecutive.previousEndsOn} 之後`));
-              return;
-            }
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(form.issuedOnDate)) {
-              setMessage(failNotice("請選擇核發日"));
+            setLocalChecked(true);
+            if (localIssueError) {
+              setMessage(failNotice(localIssueError));
               return;
             }
             setBusy(true);
@@ -567,7 +591,7 @@ function CertificationForm({ application }: { application: ApplicationDetail }) 
               await client.invalidateQueries({ queryKey: ["renewals"] });
               await client.invalidateQueries({ queryKey: ["contracts"] });
               await invalidateWorkspaceDesk(client);
-              setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。證書效期已繼承已簽署合約。`);
+              setMessage(`已發證 ${saved.certificateNo}（${saved.templateTitle ?? "證書"}），已移到「已發證」。`);
               setPreviewHtml(saved.bodyHtml ?? null);
             } catch (error) {
               setMessage(failNotice(error instanceof ClientError ? error.message : "登錄失敗"));
@@ -1013,14 +1037,14 @@ export function CourseFormPage() {
           <Field label="報名開始" required><TextInput type="datetime-local" value={form.registrationOpensAt} onChange={(event) => patchForm({ registrationOpensAt: event.target.value })} /></Field>
           <Field label="報名截止" required><TextInput type="datetime-local" value={form.registrationClosesAt} onChange={(event) => patchForm({ registrationClosesAt: event.target.value })} /></Field>
           {form.delivery === "ONLINE" ? (
-            <Field label="報名名額" hint="線上預設可不限人數；勾選後才限制報名人數。">
+            <Field label="報名名額（廠商家數）" hint="線上以業者報名家數計算上限，不是學員人數。預設可不限；勾選後才限制。">
               <label className="mb-2 flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
                   checked={form.limitCapacity}
                   onChange={(event) => patchForm({ limitCapacity: event.target.checked })}
                 />
-                限制報名人數
+                限制報名家數
               </label>
               {form.limitCapacity ? (
                 <TextInput type="number" min={1} value={form.capacity} onChange={(event) => patchForm({ capacity: Number(event.target.value) })} />
@@ -1108,7 +1132,6 @@ export function EnrollmentAdminPage() {
   const services = useServices();
   const client = useQueryClient();
   const course = useQuery({ queryKey: ["course", courseId, "roster-page"], queryFn: () => services.course(courseId, "manage"), enabled: Boolean(courseId) });
-  const policy = useQuery({ queryKey: ["training-policy"], queryFn: () => services.trainingPolicy() });
   const enrollments = useQuery({ queryKey: ["course-enrollments", courseId], queryFn: () => services.courseEnrollments(courseId), enabled: Boolean(courseId) });
   const roster = useQuery({ queryKey: ["course-roster", courseId], queryFn: () => services.courseRosterStats(courseId), enabled: Boolean(courseId) });
   const enrollmentRows = enrollments.data ?? [];
@@ -1126,6 +1149,9 @@ export function EnrollmentAdminPage() {
   const [uploadNotice, setUploadNotice] = useState<Notice>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
+  const [invitePreview, setInvitePreview] = useState<Awaited<ReturnType<ReturnType<typeof useServices>["previewCourseRosterQuizInvites"]>> | null>(null);
+  const [inviteEmails, setInviteEmails] = useState<string[]>([]);
+  const [resendInvites, setResendInvites] = useState(false);
   const track = course.data?.track ?? "BASIC";
   const wizardCardId = course.data?.wizardCardId ?? "general";
   const categoryName = planWizardCardById(wizardCardId)?.name ?? wizardCardId;
@@ -1157,7 +1183,6 @@ export function EnrollmentAdminPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="報名名單"
-        description="上方是已按報名的業者（含尚未送學員者）；下方是已送出的學員與公開連結報名。線下可勾選出席。可下載資料或測驗邀請用 Email CSV。"
         actions={<>
           <Link className="text-sm text-[var(--link)] underline" to="/admin/courses">回到列表</Link>
           <Button
@@ -1195,17 +1220,10 @@ export function EnrollmentAdminPage() {
                     setUploadError(parsed.error);
                     return;
                   }
-                  const drawCount = policy.data?.courseQuizDrawCount ?? 10;
-                  const passCount = policy.data?.courseQuizPassCount ?? Math.max(1, Math.ceil(drawCount * 0.8));
-                  const result = await services.sendQuizMailInvites({
-                    emails: parsed.emails,
-                    drawCount,
-                    passCount,
-                    track,
-                    wizardCardId,
-                  });
-                  setUploadNotice(`已寄出測驗邀請 ${result.sent} 封（${categoryName}／${trainingTrackLabels[track].label}）`);
-                  await client.invalidateQueries({ queryKey: ["course-roster", courseId] });
+                  const preview = await services.previewCourseRosterQuizInvites(courseId, { emails: parsed.emails, resend: false });
+                  setInviteEmails(parsed.emails);
+                  setResendInvites(false);
+                  setInvitePreview(preview);
                 } catch (reason) {
                   setUploadError(reason instanceof ClientError ? reason.message : "上傳發信失敗");
                 } finally {
@@ -1221,12 +1239,12 @@ export function EnrollmentAdminPage() {
 
       <SectionHeader
         title="報名業者"
-        hint={`已確認報名 ${confirmedEnrollments.length} 家${pendingRosterCount > 0 ? `，其中 ${pendingRosterCount} 家尚未送學員名單` : ""}${cancelledEnrollments.length > 0 ? `；已取消 ${cancelledEnrollments.length} 家` : ""}。業者按「報名」後就會出現在這裡；學員資料要等對方送出名單才會進下方表格。`}
+        hint={`已確認報名 ${confirmedEnrollments.length} 家${pendingRosterCount > 0 ? `，其中 ${pendingRosterCount} 家尚未送學員名單` : ""}${cancelledEnrollments.length > 0 ? `；已取消 ${cancelledEnrollments.length} 家` : ""}。`}
       />
       {enrollments.isLoading ? <p className="text-sm text-[var(--muted)]">載入報名…</p> : null}
       {enrollments.isError ? <ErrorText message="報名名單讀取失敗，請重新整理" /> : null}
       {!enrollments.isLoading && !enrollments.isError && enrollmentRows.length === 0 ? (
-        <Empty title="還沒有業者報名" body="業者在會員區按「報名此課」後會列在這裡。" />
+        <Empty title="還沒有業者報名" />
       ) : null}
       {enrollmentPageRows.length > 0 ? (
         <DataTable columns={["業者", "帳號", "報名時間", "狀態", "學員名單"]}>
@@ -1259,7 +1277,7 @@ export function EnrollmentAdminPage() {
       <SectionHeader
         title="學員資料表"
         hint={rosterRows[0]?.delivery === "OFFLINE"
-          ? `共 ${rosterRows.length} 人（業者學員 ${rosterRows.length - publicCount}、公開報名 ${publicCount}）、${vendorCount} 家廠商。線下勾選出席後會寫入認可時數；業者學員會寄完課證明／考題（依課程類別 ${categoryName}）。`
+          ? `共 ${rosterRows.length} 人（業者學員 ${rosterRows.length - publicCount}、公開報名 ${publicCount}）、${vendorCount} 家廠商。開課後可登錄出席；課程結束且達完課門檻後才認列時數並寄完課證明／考題（依課程類別 ${categoryName}）。`
           : `共 ${rosterRows.length} 人（業者學員 ${rosterRows.length - publicCount}、公開報名 ${publicCount}）、${vendorCount} 家廠商。線上完課證明不附考題；測驗請下載邀請 CSV 後上傳發送。`}
       />
       {roster.isLoading ? <p>載入學員…</p> : null}
@@ -1268,18 +1286,54 @@ export function EnrollmentAdminPage() {
           title="還沒有學員資料"
           body={pendingRosterCount > 0
             ? `已有 ${pendingRosterCount} 家業者報名，但尚未送出學員名單。也可分享課程連結讓訪客直接報名。`
-            : "業者送出學員名單，或訪客透過分享連結報名後，會出現在這裡。"}
+            : undefined}
         />
       ) : null}
       {rosterRows.length > 0 ? (
         <OfflineRosterTable
           courseId={courseId}
+          startsAt={course.data?.startsAt}
+          endsAt={course.data?.endsAt}
           rows={rosterRows}
           onChanged={() => {
             void client.invalidateQueries({ queryKey: ["course-roster", courseId] });
             void client.invalidateQueries({ queryKey: ["course-enrollments", courseId] });
           }}
         />
+      ) : null}
+      {invitePreview ? (
+        <Modal title="課程測驗邀請預覽" onClose={() => setInvitePreview(null)}>
+          <div className="space-y-3 text-sm">
+            <p>待寄 {invitePreview.pending.length} 人、已寄 {invitePreview.alreadySent.length} 人、資格不足 {invitePreview.ineligible.length} 人。一般課程獨立邀請請到教育訓練／測驗邀請。</p>
+            {invitePreview.pending.length ? <p>待寄：{invitePreview.pending.map((row) => `${row.nameZh || row.email}`).join("、")}</p> : null}
+            {invitePreview.alreadySent.length ? <p>已寄：{invitePreview.alreadySent.map((row) => `${row.nameZh || row.email}（${row.reason}）`).join("、")}</p> : null}
+            {invitePreview.ineligible.length ? <p>資格不足：{invitePreview.ineligible.map((row) => `${row.nameZh || row.email}（${row.reason}）`).join("、")}</p> : null}
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={resendInvites} onChange={async (event) => {
+                const next = event.target.checked;
+                setResendInvites(next);
+                setInvitePreview(await services.previewCourseRosterQuizInvites(courseId, { emails: inviteEmails, resend: next }));
+              }} />
+              明確重寄已有有效邀請的學員（保留歷史紀錄）
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={uploadBusy || invitePreview.pending.length === 0} onClick={async () => {
+                setUploadBusy(true);
+                try {
+                  const result = await services.sendCourseRosterQuizInvites(courseId, { emails: inviteEmails, resend: resendInvites });
+                  setUploadNotice(`已寄出 ${result.sent} 封；已寄略過 ${result.alreadySent.length} 人；資格不足 ${result.ineligible.length} 人${result.failed ? `；失敗 ${result.failed} 封可再預覽重試` : ""}`);
+                  setInvitePreview(null);
+                  await client.invalidateQueries({ queryKey: ["course-roster", courseId] });
+                } catch (reason) {
+                  setUploadError(reason instanceof ClientError ? reason.message : "寄送失敗");
+                } finally {
+                  setUploadBusy(false);
+                }
+              }}>確認寄送待寄名單</Button>
+              <Button variant="ghost" onClick={() => setInvitePreview(null)}>取消</Button>
+            </div>
+          </div>
+        </Modal>
       ) : null}
       {exportOpen ? (
         <Modal title="下載 CSV" onClose={() => setExportOpen(false)}>
@@ -1298,17 +1352,24 @@ export function EnrollmentAdminPage() {
 
 function OfflineRosterTable({
   courseId,
+  startsAt,
+  endsAt,
   rows,
   onChanged,
 }: {
   courseId: string;
+  startsAt?: string;
+  endsAt?: string;
   rows: import("@mf/contracts").CourseRosterStatsRow[];
   onChanged: () => void;
 }) {
   const services = useServices();
-  const offline = rows[0]?.delivery === "OFFLINE";
+  const offline = true;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<Notice>(null);
+  const now = Date.now();
+  const notStarted = Boolean(startsAt && now < Date.parse(startsAt));
+  const ended = Boolean(endsAt && now >= Date.parse(endsAt));
   const columns = offline
     ? ["編號", "來源", "報名廠商", "姓名", "單位", "職稱", "課程型式", "勾選出席", "認可時數", "分數", "電話", "E-MAIL"]
     : ["編號", "來源", "報名廠商", "姓名", "單位", "職稱", "課程型式", "分數", "電話", "E-MAIL"];
@@ -1340,16 +1401,18 @@ function OfflineRosterTable({
                     <input
                       type="checkbox"
                       checked={row.attended}
-                      disabled={row.attended || busyId === row.id}
+                      disabled={row.attended || busyId === row.id || notStarted}
                       onChange={async () => {
                         if (row.attended) return;
                         setBusyId(row.id);
                         try {
                           await services.markCourseNomineeAttended(courseId, row.id);
                           setMessage(
-                            row.source === "PUBLIC"
-                              ? `已勾選 ${row.nameZh} 出席（公開報名，已寫入認可時數）`
-                              : `已勾選 ${row.nameZh} 出席，認可時數已寫入並寄信至 ${row.email}`,
+                            !ended
+                              ? `已登錄 ${row.nameZh} 出席。課程結束前不認列時數、不寄證明。`
+                              : row.source === "PUBLIC"
+                                ? `已勾選 ${row.nameZh} 出席（公開報名，已寫入認可時數）`
+                                : `已勾選 ${row.nameZh} 出席，認可時數已寫入並寄信至 ${row.email}`,
                           );
                           onChanged();
                         } catch (reason) {
@@ -1359,10 +1422,40 @@ function OfflineRosterTable({
                         }
                       }}
                     />
-                    {row.attended ? "已出席" : "出席"}
+                    {row.attended ? "已出席" : notStarted ? "尚未開課" : "出席"}
+                    {row.attended && ended && row.recognizedMinutes <= 0 ? (
+                      <button type="button" className="ml-2 text-sm text-[var(--link)] underline" disabled={busyId === row.id} onClick={async () => {
+                        setBusyId(row.id);
+                        try {
+                          await services.markCourseNomineeAttended(courseId, row.id);
+                          setMessage(`已認列 ${row.nameZh} 完課時數`);
+                          onChanged();
+                        } catch (reason) {
+                          setMessage(failNotice(reason instanceof ClientError ? reason.message : "認列失敗"));
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}>認列完課</button>
+                    ) : null}
+                    {row.attended ? (
+                      <button type="button" className="ml-2 text-sm text-[var(--link)] underline" disabled={busyId === row.id} onClick={async () => {
+                        const reason = window.prompt("請填寫誤勾更正原因");
+                        if (!reason?.trim()) return;
+                        setBusyId(row.id);
+                        try {
+                          await services.correctCourseNomineeAttendance(courseId, row.id, { reason: reason.trim() });
+                          setMessage(`已更正 ${row.nameZh} 的出席紀錄`);
+                          onChanged();
+                        } catch (err) {
+                          setMessage(failNotice(err instanceof ClientError ? err.message : "更正失敗"));
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}>更正誤勾</button>
+                    ) : null}
                   </label>
                 </td>
-                <td className="p-3 whitespace-nowrap">{row.attended ? `${row.recognizedMinutes} 分鐘` : "—"}</td>
+                <td className="p-3 whitespace-nowrap">{row.attended ? (row.recognizedMinutes > 0 ? `${row.recognizedMinutes} 分鐘` : "待課程結束後認列") : "—"}</td>
               </>
             ) : null}
             <td className="p-3">{formatRosterScore(row)}</td>
@@ -1387,7 +1480,6 @@ export function OrganizationsPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="會員管理"
-        description="前台註冊的業者資料。點查看信件，可以看到寄給這一家的手動信和系統信。"
         actions={<Link to="/admin/imports" className="btn rounded-md px-3 py-2 text-sm no-underline">資料匯入</Link>}
       />
       <SectionHeader
@@ -1478,7 +1570,7 @@ export function AuditPage() {
   const meta = rows.data?.meta;
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="操作紀錄" description="只保留最近 30 天。一頁最多 100 筆。" />
+      <AdminPageHeader title="歷程記錄" description="只保留最近 30 天。一頁最多 100 筆。" />
       <SectionHeader
         title="紀錄列表"
         hint={auditCategoryDetail(category)}
@@ -1489,7 +1581,7 @@ export function AuditPage() {
           </SelectInput>
         }
       />
-      {items.length === 0 ? <Empty title="尚無紀錄" body="這個分類在最近 30 天沒有操作。" /> : (
+      {rows.isLoading ? <p>載入中…</p> : items.length === 0 ? <Empty title="尚無紀錄" body="這個分類在最近 30 天沒有操作。" /> : (
         <DataTable columns={["時間", "人員", "分類", "動作", "對象"]}>
           {items.map((row) => <tr key={row.id} className={tableRowClass}><td className="p-3 whitespace-nowrap">{formatTaipei(row.createdAt)}</td><td className="p-3">{row.actorName ?? "系統"}</td><td className="p-3">{AUDIT_CATEGORIES.find((item) => item.key === auditCategoryOf(row.action))?.label}</td><td className="p-3">{auditActionLabel(row.action)}</td><td className="p-3">{auditEntityLabel(row.entityType)}</td></tr>)}
         </DataTable>

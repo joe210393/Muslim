@@ -7,8 +7,10 @@ import {
 } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router";
-import { useServices } from "../../app/session";
+import { Link, useSearchParams } from "react-router";
+import { safeReturnTo } from "../../lib/return-to";
+import { PortalCaseDesk } from "../shared/CaseDesk";
+import { useServices, useSession } from "../../app/session";
 import { ReceiptPreview } from "../../components/ReceiptPreview";
 import { Badge, Card, Empty, PageHeader } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
@@ -22,16 +24,36 @@ function StatusBadge({ row }: { row: PaymentItem }) {
   return <Badge tone={label.tone}>{label.label}</Badge>;
 }
 
+export function PortalUnpaidRoute() {
+  const [params] = useSearchParams();
+  if (params.get("paymentId")) return <PortalUnpaidPaymentsPage />;
+  return <PortalCaseDesk lockedFocus="unpaid" />;
+}
+
 export function PortalUnpaidPaymentsPage() {
   const services = useServices();
+  const session = useSession();
   const client = useQueryClient();
   const [message, setMessage] = useState("");
-  const query = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
-  const renewals = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
+  const [params] = useSearchParams();
+  const focusPaymentId = params.get("paymentId");
+  const backTo = safeReturnTo(params.get("returnTo"), "/portal/payments/unpaid");
+  const query = useQuery({ queryKey: ["my-payments", session.user?.id], queryFn: () => services.myPayments(), refetchOnMount: "always" });
+  const renewals = useQuery({ queryKey: ["renewals", "mine", session.user?.id], queryFn: () => services.myRenewals(), refetchOnMount: "always" });
   if (query.isLoading) return <p>載入中…</p>;
   if (query.isError) return <p>無法載入付款資料</p>;
   if (!query.data) return <p>無法載入付款資料</p>;
-  const unpaidRows = query.data.payments.filter((row) => paymentAwaitsReceipt(row.status) || row.status === "PAID_PENDING");
+  const unpaidRows = query.data.payments
+    .filter((row) => paymentAwaitsReceipt(row.status) || (Boolean(focusPaymentId) && row.status === "PAID_PENDING"))
+    .filter((row) => !focusPaymentId || row.id === focusPaymentId);
+  if (focusPaymentId && unpaidRows.length === 0) {
+    return (
+      <div className="space-y-3">
+        <PageHeader title="找不到這筆未付款案件" />
+        <Link className="text-[var(--link)] underline" to={backTo}>返回未付款清單</Link>
+      </div>
+    );
+  }
   const remittance = query.data.remittance;
   const staffConfirmPaymentIds = new Set(
     (renewals.data ?? [])
@@ -45,14 +67,15 @@ export function PortalUnpaidPaymentsPage() {
   return (
     <div className="space-y-6">
       <PageHeader eyebrow="業者會員區" title="未付款" />
-      <p className="text-sm text-[var(--muted)]">下載匯款單、上傳繳費單據。選方案請到「選方案」頁。</p>
+      {focusPaymentId ? (
+        <p className="text-sm">
+          <Link className="text-[var(--link)] underline" to={backTo}>{params.get("returnTo") ? "取消" : "查看全部未付款"}</Link>
+        </p>
+      ) : null}
       {query.isFetching ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
       {message ? <p className="text-sm" role="status">{message}</p> : null}
       {unpaidRows.length === 0 ? (
-        <Empty
-          title="目前沒有待付款項目"
-          body="管理員核定報價並發出匯款單後，會出現在這裡。"
-        />
+        <Empty title="目前沒有待付款項目" />
       ) : (
         <div className="space-y-3">
           {unpaidRows.map((row) => (
@@ -80,10 +103,9 @@ export function PortalUnpaidPaymentsPage() {
 export function PortalPaymentsPage() {
   return (
     <div className="space-y-4">
-      <PageHeader eyebrow="業者會員區" title="選方案" />
-      <p className="text-sm text-[var(--muted)]">
-        一次申請一個驗證類別；送出後等待專員報價。匯款與上傳單據請到「未付款」。
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <PageHeader eyebrow="業者會員區" title="選方案" />
+      </div>
       <PlanSelectionWizard />
     </div>
   );
@@ -185,9 +207,6 @@ function PaymentCard({ row, remittance, staffConfirm, onDone }: { row: PaymentIt
               }}
             />
           </label>
-          <button type="button" className="btn btn-secondary inline-flex items-center justify-center rounded-md px-3.5 py-2 text-sm font-medium">
-            線上付款
-          </button>
           <span className="text-sm text-[var(--muted)]">PDF、JPEG 或 PNG</span>
         </div>
       ) : null}

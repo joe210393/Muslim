@@ -1,9 +1,11 @@
 import { SITE_BUILTIN_PAGES } from "@mf/contracts";
 import { createBrowserRouter, Navigate, useParams } from "react-router";
+import { useSession } from "../app/session";
 import { FeatureGuard, Guard, Shell } from "../components/shell/Shell";
-import { AdminApplicationDetail, AdminApplicationList, AdminCertificatesPage, AdminHome, AuditPage, CourseFormPage, EnrollmentAdminPage, ImportsPage, OrganizationsPage, UsersPage } from "../pages/admin/AdminPages";
+import { AdminApplicationDetail, AdminApplicationList, AdminCertificateIssuePage, AdminCertificatesPage, AdminHome, AuditPage, CourseFormPage, EnrollmentAdminPage, ImportsPage, OrganizationsPage, UsersPage } from "../pages/admin/AdminPages";
 import { CertificateTemplatesPage } from "../pages/admin/CertificateTemplatesPage";
 import { CategoryFormsPage } from "../pages/admin/CategoryFormsPage";
+import { firstTemplateHref } from "../pages/admin/TemplateShortcutBar";
 import { SystemSettingsPage } from "../pages/admin/SystemSettingsPage";
 import {
   BasicCoursesAdminPage,
@@ -13,6 +15,7 @@ import {
   CompanyTrainingHubPage,
   CourseTrainingPage,
   QuestionBankAdminPage,
+  CourseQuizInviteAdminPage,
   QuizMailAdminPage,
   TrainingAuthorizedResourcesAdminPage,
   TrainingCertificatesAdminPage,
@@ -26,15 +29,17 @@ import {
   TrainingPolicyAdminPage,
 } from "../pages/admin/TrainingAdminPages";
 import { QuizMailPage } from "../pages/public/QuizMailPage";
-import { AccountPage, ApplicationDetailPage, ApplicationEditPage, ApplicationListPage, CertificationPage, ChangePasswordPage, FileWindowPage, LearningPage, NewApplicationPage, PortalHome, ProfilePage } from "../pages/portal/PortalPages";
+import { AccountPage, ApplicationDetailPage, ApplicationEditPage, ApplicationListPage, ChangePasswordPage, FileWindowPage, LearningPage, NewApplicationPage, PortalHome, ProfilePage } from "../pages/portal/PortalPages";
 import { PortalNoticesPage, AdminNoticesPage, OrganizationMailPage } from "../pages/NoticesPage";
 import { TrainingSectionPage } from "../pages/portal/TrainingSections";
 import { ContractSealsPage, ContractTemplatesPage, IssueContractPage, IssuedContractDetailPage, IssuedContractsPage, PermissionsPage, ReportsPage } from "../pages/admin/InfoAdminPages";
 import { SurveyDataPage, SurveyDefinitionPage, SurveyQuestionsPage, SurveyTrackingPage } from "../pages/admin/SurveysAdminPages";
 import { PaymentsPage } from "../pages/admin/PaymentsPage";
-import { PortalPaymentsPage, PortalUnpaidPaymentsPage, RenewalPage, SupplementPage } from "../pages/portal/MemberPages";
-import { ContractPage, ContractSignPage } from "../pages/portal/ContractFlow";
+import { PortalPaymentsPage, PortalUnpaidRoute, RenewalPage, SupplementPage } from "../pages/portal/MemberPages";
+import { ContractSignPage, PortalContractsRoute } from "../pages/portal/ContractFlow";
 import { AdminCaseDesk, PortalCaseDesk } from "../pages/shared/CaseDesk";
+import { PortalVoidCasePage } from "../pages/portal/PortalVoidCasePage";
+import { AdminCaseTablePage } from "../pages/admin/AdminCaseTablePage";
 import { CategoryPage } from "../pages/public/CategoryPage";
 import { CourseDetailPage, ForgotPage, LoginPage, RegisterPage, ResetPage } from "../pages/public/PublicPages";
 import { LivePublicLayout, PageFrame, PublishedPage, SitePageView } from "../pages/public/preview/PreviewSite";
@@ -66,14 +71,21 @@ export const router = createBrowserRouter([
       { path: "/portal/account", element: <AccountPage /> },
       { path: "/portal/password", element: <ChangePasswordPage /> },
       { path: "/portal/cases", element: <PortalCaseDesk /> },
+      { path: "/portal/work/second-review", element: <PortalCaseDesk lockedFocus="second-review" /> },
+      { path: "/portal/work/review-result", element: <PortalCaseDesk lockedFocus="review-result" /> },
+      { path: "/portal/work/learning", element: <PortalCaseDesk lockedFocus="learning" /> },
+      { path: "/portal/work/certified", element: <PortalCaseDesk lockedFocus="certified" /> },
+      { path: "/portal/work/void", element: <PortalCaseDesk lockedFocus="void" /> },
+      { path: "/portal/void/:paymentId", element: <PortalVoidCasePage /> },
       { path: "/portal/case-overview", element: <Navigate to="/portal/cases" replace /> },
-      { path: "/portal/applications", element: <ApplicationListPage /> },
+      { path: "/portal/applications", element: <PortalCaseDesk lockedFocus="draft" /> },
+      { path: "/portal/work/unapplied", element: <PortalCaseDesk lockedFocus="draft" /> },
       { path: "/portal/supplements", element: <SupplementPage /> },
-      { path: "/portal/contracts", element: <ContractPage /> },
+      { path: "/portal/contracts", element: <PortalContractsRoute /> },
       { path: "/portal/contracts/:contractId", element: <ContractSignPage /> },
       { path: "/portal/renewals", element: <RenewalPage /> },
       { path: "/portal/payments", element: <PortalPaymentsPage /> },
-      { path: "/portal/payments/unpaid", element: <PortalUnpaidPaymentsPage /> },
+      { path: "/portal/payments/unpaid", element: <PortalUnpaidRoute /> },
       { path: "/portal/resources", element: <Navigate to="/portal/training/authorized-resources" replace /> },
       { path: "/portal/applications/new", element: <NewApplicationPage /> },
       { path: "/portal/applications/:applicationId/edit", element: <ApplicationEditPage /> },
@@ -81,13 +93,14 @@ export const router = createBrowserRouter([
       { path: "/portal/enrollments", element: <Navigate to="/portal/training/online" replace /> },
       { path: "/portal/training/:section", element: <TrainingSectionPage /> },
       { path: "/portal/learning-records", element: <LearningPage /> },
-      { path: "/portal/certifications", element: <CertificationPage /> },
+      { path: "/portal/certifications", element: <Navigate to="/portal/work/certified" replace /> },
       { path: "/portal/notices", element: <PortalNoticesPage /> },
     ] },
   ] },
   { element: <Shell area="admin" />, children: [
     { element: <Guard allow={["ADMIN", "CASE_OFFICER"]} />, children: [
       { path: "/admin", element: <AdminHome /> },
+      { path: "/admin/templates", element: <TemplatesLanding /> },
       { path: "/admin/applications/certificate-templates", element: <Navigate to="/admin/certificates/templates" replace /> },
       { path: "/admin/site-reviews", element: <Navigate to="/admin/applications/second-review" replace /> },
       { path: "/admin/site-reviews/:applicationId", element: <SiteReviewRedirect /> },
@@ -100,6 +113,13 @@ export const router = createBrowserRouter([
       ] },
       { element: <FeatureGuard anyOf={["applications.initial_review", "applications.site_review", "applications.review", "applications.decide", "payments.quote", "payments.reconcile", "payments.manage", "contracts.issue"]} />, children: [
         { path: "/admin/cases", element: <AdminCaseDesk /> },
+        { path: "/admin/cases/:caseId", element: <AdminCaseTablePage /> },
+        { path: "/admin/work/unapplied", element: <AdminCaseDesk lockedFocus="draft" /> },
+        { path: "/admin/work/supplement", element: <AdminCaseDesk lockedFocus="supplement" /> },
+        { path: "/admin/work/unsigned", element: <AdminCaseDesk lockedFocus="unsigned" /> },
+        { path: "/admin/work/second-review", element: <AdminCaseDesk lockedFocus="second-review" /> },
+        { path: "/admin/work/learning", element: <AdminCaseDesk lockedFocus="learning" /> },
+        { path: "/admin/work/renewal", element: <AdminCaseDesk lockedFocus="renewal" /> },
       ] },
       { element: <FeatureGuard anyOf={["applications.initial_review", "applications.site_review", "applications.review", "applications.decide"]} />, children: [
         { path: "/admin/applications", element: <AdminApplicationList /> },
@@ -116,6 +136,7 @@ export const router = createBrowserRouter([
         { path: "/admin/certificates", element: <AdminCertificatesPage /> },
         { path: "/admin/certificates/issued", element: <AdminCertificatesPage /> },
         { path: "/admin/certificates/templates", element: <CertificateTemplatesPage /> },
+        { path: "/admin/certificates/:applicationId", element: <AdminCertificateIssuePage /> },
       ] },
       { element: <FeatureGuard anyOf={["contracts.issue"]} />, children: [
         { path: "/admin/contracts", element: <IssuedContractsPage /> },
@@ -124,9 +145,11 @@ export const router = createBrowserRouter([
         { path: "/admin/contracts/templates", element: <ContractTemplatesPage /> },
         { path: "/admin/contracts/seals", element: <ContractSealsPage /> },
       ] },
-      { element: <FeatureGuard anyOf={["payments.quote", "payments.reconcile", "payments.manage"]} />, children: [
+      { element: <FeatureGuard anyOf={["payments.quote", "payments.reconcile", "payments.manage", "contracts.issue"]} />, children: [
         { path: "/admin/payments", element: <PaymentsPage /> },
         { path: "/admin/payments/reconciliation", element: <PaymentsPage /> },
+        { path: "/admin/payments/quoted", element: <PaymentsPage /> },
+        { path: "/admin/payments/unpaid", element: <PaymentsPage /> },
         { path: "/admin/payments/accounting", element: <PaymentsPage /> },
       ] },
       { element: <FeatureGuard anyOf={["payments.manage"]} />, children: [
@@ -144,6 +167,7 @@ export const router = createBrowserRouter([
         { path: "/admin/training/question-bank", element: <QuestionBankAdminPage /> },
         { path: "/admin/training/policy", element: <TrainingPolicyAdminPage /> },
         { path: "/admin/training/quiz-mail", element: <QuizMailAdminPage /> },
+        { path: "/admin/training/course-invites", element: <CourseQuizInviteAdminPage /> },
         { path: "/admin/training/company", element: <CompanyTrainingHubPage /> },
         { path: "/admin/training/plans", element: <TrainingPlansHubPage /> },
         { path: "/admin/training/plans/catalog", element: <TrainingPlanCatalogPage /> },
@@ -210,4 +234,9 @@ function CmsRedirect() {
 function SiteReviewRedirect() {
   const { applicationId = "" } = useParams();
   return <Navigate to={`/admin/applications/${applicationId}`} replace />;
+}
+
+function TemplatesLanding() {
+  const session = useSession();
+  return <Navigate to={firstTemplateHref(session.user?.featureKeys)} replace />;
 }

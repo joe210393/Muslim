@@ -1,9 +1,14 @@
 import {
-  PLAN_WIZARD_CATEGORY_CARDS,
   TRAINING_CATEGORY_OPTIONS,
-  TRAINING_MAX_ONLINE_COMPLETION_NOMINEES,
   TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY,
+  caseReadyForOfficialExam,
+  officialExamBlockReason,
   TRAINING_ROSTER_IMPORT_HINT_AT,
+  examRosterRoleLabel,
+  extraInviteQuota,
+  extraRosterMembers,
+  findInvitesForMember,
+  requiredRosterMembers,
   courseDeliveryLabels,
   courseDisplayStatus,
   courseOccupancyLabel,
@@ -12,37 +17,36 @@ import {
   maxCompletionNomineesForDelivery,
   parseCourseRosterCsv,
   planWizardCardById,
+  quizMailInviteStatusLabel,
   trainingCategoryLabel,
   trainingTrackLabels,
   type TrainingTrack,
 } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, useParams } from "react-router";
-import { useServices } from "../../app/session";
-import { Badge, Button, Card, DataTable, Empty, ErrorText, Field, PendingNote, SelectInput, TextArea, TextInput, tableRowClass, NoticeText, type Notice } from "../../components/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, Navigate, useParams, useSearchParams } from "react-router";
+import { useServices, useSession } from "../../app/session";
+import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
+import { Badge, Button, Card, DataTable, Empty, ErrorText, Field, PendingNote, SelectInput, TextInput, tableRowClass, NoticeText, type Notice } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { ClientError } from "../../services/types";
+import { safeReturnTo } from "../../lib/return-to";
+import { loadAllApplications } from "../../lib/load-applications";
 import { BasicTrainingVideosPage, CompanyTrainingPanel } from "./TrainingPanels";
 
 function QuizHubPage() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold">線上測驗</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">
-          可自行邀請考試（每一驗證類別最多 {TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人）。線上完課證明不綁考試；每個帳號每課最多 {TRAINING_MAX_ONLINE_COMPLETION_NOMINEES} 人，可分次加人，滿額不可再增。
-        </p>
+        <h1 className="text-2xl font-semibold">邀請考試</h1>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Card className="space-y-2 p-4">
           <h2 className="font-medium">基礎測驗</h2>
-          <p className="text-sm text-[var(--muted)]">邀請基礎測驗並查看結果。</p>
           <Link className="text-sm text-[var(--link)] underline" to="/portal/training/foundation-quiz">進入基礎測驗</Link>
         </Card>
         <Card className="space-y-2 p-4">
           <h2 className="font-medium">進階測驗</h2>
-          <p className="text-sm text-[var(--muted)]">邀請進階測驗並查看結果。</p>
           <Link className="text-sm text-[var(--link)] underline" to="/portal/training/advanced-quiz">進入進階測驗</Link>
         </Card>
       </div>
@@ -68,7 +72,7 @@ export function TrainingSectionPage() {
   if (section === "online") return <Navigate to="/portal/training/foundation-online" replace />;
   if (section === "offline") return <Navigate to="/portal/training/foundation-offline" replace />;
   if (section === "quiz") return <QuizHubPage />;
-  if (section === "certificates" || section === "hours") return <QuizCertificatesPage />;
+  if (section === "certificates" || section === "hours") return <HourProofsPage showCourse />;
   if (section === "materials") return <MaterialsHubPage />;
   if (section === "course-materials") return <CourseMaterialsPage />;
   if (section === "authorized-resources") return <AuthorizedResourcesPage />;
@@ -77,6 +81,7 @@ export function TrainingSectionPage() {
 }
 
 type RosterDraft = {
+  id?: string;
   nameZh: string;
   organizationUnit: string;
   jobTitle: string;
@@ -99,6 +104,7 @@ function draftFilledCount(rows: RosterDraft[]) {
 function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONLINE" | "OFFLINE" }) {
   const services = useServices();
   const client = useQueryClient();
+  const [params] = useSearchParams();
   const courses = useQuery({ queryKey: ["courses", "public"], queryFn: () => services.courses("public") });
   const learning = useQuery({ queryKey: ["learning"], queryFn: () => services.learning() });
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -126,6 +132,7 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
       const existing = await services.listCourseCompletionNominees(enrollmentId);
       if (existing.length) {
         setRosterRows(existing.map((item) => ({
+          id: item.id,
           nameZh: item.nameZh,
           organizationUnit: item.organizationUnit,
           jobTitle: item.jobTitle,
@@ -133,6 +140,14 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
           email: item.email,
           certificateIssuedAt: item.certificateIssuedAt,
         })));
+      } else {
+        const enrollment = (learning.data ?? []).find((row) => row.id === enrollmentId);
+        if (enrollment) {
+          const prefill = await services.completionRosterPrefill(enrollment.courseId, params.get("applicationId") ?? undefined);
+          if (prefill.members.length) {
+            setRosterRows(prefill.members.map((item) => ({ ...item, certificateIssuedAt: null })));
+          }
+        }
       }
     } catch {
       // 新建名單即可
@@ -167,11 +182,6 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
             <span>已報名 <strong className="text-[var(--ink)]">{enrolledCount}</strong> 門</span>
             <span>目前列出 <strong className="text-[var(--ink)]">{visible.length}</strong> 門</span>
           </div>
-          {delivery === "ONLINE" ? null : (
-            <p className="text-sm">
-              找不到合適梯次？<Link className="underline" to="/portal/training/company">申請單獨開班</Link>
-            </p>
-          )}
         </div>
       </header>
 
@@ -184,12 +194,11 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
             ))}
           </SelectInput>
         </Field>
-        <p className="text-sm text-[var(--muted)]">顯示廠商報名數與已送學員數；實體課名額以學員人數佔位</p>
       </div>
 
       {courses.isLoading ? <p className="text-sm text-[var(--muted)]">載入課程…</p> : null}
       {!courses.isLoading && visible.length === 0 ? (
-        <Empty title={delivery === "ONLINE" ? "目前沒有線上課程" : "目前沒有實體課程"} body="管理員公開對應課程後會出現在這裡。" />
+        <Empty title={delivery === "ONLINE" ? "目前沒有線上課程" : "目前沒有實體課程"} />
       ) : null}
       {error ? <ErrorText message={error} /> : null}
 
@@ -319,7 +328,7 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
                           <p className="font-medium">{delivery === "ONLINE" ? "領證明名單" : "學員名單"}</p>
                           <p className="mt-0.5 text-sm text-[var(--muted)]">
                             {delivery === "ONLINE"
-                              ? `每個帳號最多 ${maxNominees} 人，可分次新增；已發證者保留，只寄新學員。考試請另到「線上測驗」邀請`
+                              ? `每個帳號最多 ${maxNominees} 人，可分次新增；已發證者保留。完課後由管理端依個人認列才寄證明。考試請另到「邀請考試」邀請`
                               : `實體最多 ${maxNominees} 人，可匯入 CSV`}
                             {" · "}已填 {editingFilled} 人
                             {delivery === "ONLINE" && editing
@@ -349,19 +358,19 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
                         </p>
                       ) : delivery === "ONLINE" && rosterCount < 1 ? (
                         <p className="text-sm text-[var(--muted)]">
-                          可先觀看課程。領證明可分次加人（本帳號最多 {maxNominees} 人）；考試請到「線上測驗」邀請。
+                          可先觀看課程。領證明可分次加人（本帳號最多 {maxNominees} 人）；考試請到「邀請考試」邀請。
                         </p>
                       ) : (
                         <p className="text-sm text-[var(--muted)]">
                           {courseEnded
                             ? delivery === "ONLINE"
                               ? course.selfPaced
-                                ? "隨到隨學：送出時只寄「新學員」證明；已發證者不動。滿五人後不可再新增。"
-                                : "課程時段已結束：送出時只寄新學員證明。滿五人後不可再新增。"
-                              : "課程已結束：再送出將寄完課證明，並附該科考題連結。"
+                                ? "隨到隨學：送出只保存名單。完課後由管理端依個人認列才寄證明。滿五人後不可再新增。"
+                                : "課程時段已結束：送出只保存名單。完課後由管理端依個人認列才寄證明。滿五人後不可再新增。"
+                              : "課程已結束：送出名單後，須由管理端登錄出席。達完課門檻後才認列時數並寄證明與考題。"
                             : delivery === "ONLINE"
-                              ? "上課結束前可先存名單；結束後送出才寄證明。可分次加人至五人。"
-                              : "已送出名單後，課程結束前仍可修改再送；結束後送出才會寄證明與考題。"}
+                              ? "上課結束前可先存名單。完課後由管理端依個人認列才寄證明。可分次加人至五人。"
+                              : "已送出名單後，開課後由管理端登錄出席；課程結束且達完課門檻後才寄證明與考題。"}
                         </p>
                       )}
                       {editing ? (
@@ -450,16 +459,10 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
                                   setError("請至少完整填寫一位學員");
                                   return;
                                 }
-                                const beforeIssued = rosterRows.filter((person) => person.certificateIssuedAt).length;
-                                await services.submitCourseCompletionNominees(row.id, { nominees: filled });
-                                const newCount = Math.max(0, filled.length - beforeIssued);
+                                await services.submitCourseCompletionNominees(row.id, { nominees: filled.map((person) => ({ id: person.id, nameZh: person.nameZh, organizationUnit: person.organizationUnit, jobTitle: person.jobTitle, phone: person.phone, email: person.email })) });
                                 setRosterNotice({
                                   enrollmentId: row.id,
-                                  notice: courseEnded
-                                    ? (delivery === "ONLINE"
-                                      ? (newCount > 0 ? `已為 ${newCount} 位新學員寄出完課證明` : "名單已更新（沒有新學員需寄證明）")
-                                      : "已寄出完課證明與考題")
-                                    : "已送出學員名單",
+                                  notice: "已送出學員名單",
                                 });
                                 setRosterEnrollmentId(null);
                                 setError(null);
@@ -468,13 +471,13 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
                               } catch (reason) {
                                 setError(reason instanceof ClientError ? reason.message : "提交失敗");
                               }
-                            }}>{courseEnded ? (delivery === "ONLINE" ? "送出並寄證明（僅新學員）" : "送出並寄證明／考題") : "送出學員名單"}</Button>
+                            }}>送出學員名單</Button>
                             <Button variant="ghost" onClick={() => setRosterEnrollmentId(null)}>收合</Button>
                           </div>
                           {allowCsvImport ? (
                             <p className="text-xs text-[var(--muted)]">CSV 欄位：姓名,單位,職稱,電話,Email（超過 {TRAINING_ROSTER_IMPORT_HINT_AT} 人建議匯入）</p>
                           ) : (
-                            <p className="text-xs text-[var(--muted)]">每個帳號最多 {maxNominees} 人，可分次加人；已發證不可刪除。考試請到「線上測驗」自行邀請（每類最多 {TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人）。</p>
+                            <p className="text-xs text-[var(--muted)]">每個帳號最多 {maxNominees} 人，可分次加人；已發證不可刪除。正式驗證考試請到基礎測驗，依本案名單發送邀請。</p>
                           )}
                         </div>
                       ) : null}
@@ -491,81 +494,305 @@ function CourseSplit({ track, delivery }: { track: TrainingTrack; delivery: "ONL
   );
 }
 
-function CourseQuizPage({ track }: { track: TrainingTrack }) {
+function paidExamCases(
+  payments: Array<{ id: string; status?: string; kind?: string; planId: string; caseNo?: string | null; linkedApplicationId?: string | null; applicantSnapshot?: { wizardCardId?: string } | null }>,
+  plans: Array<{ id: string; wizardCardId?: string | null }>,
+) {
+  const cases: Array<{ paymentId: string; applicationId: string | null; wizardCardId: string; caseNo: string | null }> = [];
+  for (const payment of payments) {
+    if ((payment.kind ?? "VERIFICATION") !== "VERIFICATION" || payment.status !== "PAID") continue;
+    const plan = plans.find((item) => item.id === payment.planId);
+    const card = payment.applicantSnapshot?.wizardCardId?.trim() || plan?.wizardCardId?.trim() || "";
+    if (!card || card === "general") continue;
+    cases.push({
+      paymentId: payment.id,
+      applicationId: payment.linkedApplicationId ?? null,
+      wizardCardId: card,
+      caseNo: payment.caseNo ?? null,
+    });
+  }
+  return cases;
+}
+
+export function CourseQuizPage({
+  track,
+  embedded = false,
+  lockedPaymentId = "",
+  lockedApplicationId = "",
+  returnTo = "",
+}: {
+  track: TrainingTrack;
+  embedded?: boolean;
+  lockedPaymentId?: string;
+  lockedApplicationId?: string;
+  returnTo?: string;
+}) {
   const services = useServices();
+  const session = useSession();
   const client = useQueryClient();
+  const [params, setSearchParams] = useSearchParams();
+  const requestedPaymentId = lockedPaymentId || params.get("paymentId") || "";
+  const requestedApplicationId = lockedApplicationId || params.get("applicationId") || "";
+  const initializedFromQuery = useRef(false);
   const trackLabel = trainingTrackLabels[track].label;
   const proofLabel = track === "ADVANCED" ? "證書" : "證明";
-  const queryKey = ["portal-quiz-mail", track] as const;
-  const rows = useQuery({ queryKey, queryFn: () => services.listQuizMailInvites(track) });
+  const queryKey = ["portal-quiz-mail", track, session.user?.id, requestedPaymentId, requestedApplicationId] as const;
+  const rows = useQuery({ queryKey, queryFn: () => services.listQuizMailInvites(track), refetchOnMount: "always" });
   const policy = useQuery({ queryKey: ["training-policy"], queryFn: () => services.trainingPolicy() });
-  const [wizardCardId, setWizardCardId] = useState<string>(PLAN_WIZARD_CATEGORY_CARDS[0]?.id ?? "kitchen");
-  const [emails, setEmails] = useState("");
-  const [drawCount, setDrawCount] = useState<number | null>(null);
-  const [passCount, setPassCount] = useState<number | null>(null);
+  const payments = useQuery({ queryKey: ["my-payments", session.user?.id], queryFn: () => services.myPayments(), refetchOnMount: "always" });
+  const applications = useQuery({
+    queryKey: ["workspace-apps", "portal", "quiz", session.user?.id],
+    queryFn: () => loadAllApplications((page, pageSize) => services.applications({ page, pageSize })),
+    refetchOnMount: "always",
+  });
+  const examCaseRows = useMemo(
+    () => paidExamCases(payments.data?.payments ?? [], payments.data?.plans ?? []).map((item) => {
+      const application = (applications.data ?? []).find((row) => row.id === item.applicationId || row.applicationNo === item.caseNo);
+      return { ...item, application };
+    }),
+    [applications.data, payments.data],
+  );
+  const paidCases = useMemo(
+    () => examCaseRows.filter((item) => caseReadyForOfficialExam({
+      applicationStatus: item.application?.status,
+      contractStatus: item.application?.contractStatus,
+    })),
+    [examCaseRows],
+  );
+  const [paymentId, setPaymentId] = useState<string>("");
   const [message, setMessage] = useState<Notice>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const effectiveDraw = drawCount ?? policy.data?.courseQuizDrawCount ?? 10;
-  const effectivePass = passCount ?? policy.data?.courseQuizPassCount ?? Math.max(1, Math.ceil(effectiveDraw * 0.8));
-  const usedForCategory = useMemo(
-    () => (rows.data ?? []).filter((row) => row.wizardCardId === wizardCardId).length,
-    [rows.data, wizardCardId],
-  );
+  const [extraName, setExtraName] = useState("");
+  const [extraEmail, setExtraEmail] = useState("");
+  const [extraContact, setExtraContact] = useState("");
+  useEffect(() => {
+    if (!initializedFromQuery.current) {
+      const fromQuery = paidCases.find((item) => item.paymentId === requestedPaymentId)
+        ?? paidCases.find((item) => item.applicationId && item.applicationId === requestedApplicationId);
+      if (fromQuery) {
+        initializedFromQuery.current = true;
+        setPaymentId(fromQuery.paymentId);
+        return;
+      }
+      if (paidCases.length === 1) {
+        initializedFromQuery.current = true;
+        setPaymentId(paidCases[0]!.paymentId);
+        return;
+      }
+      if (paidCases.length > 0) initializedFromQuery.current = true;
+    }
+    if (paymentId && !paidCases.some((item) => item.paymentId === paymentId)) setPaymentId("");
+  }, [paidCases, paymentId, requestedApplicationId, requestedPaymentId]);
+  const selectedCase = paidCases.find((item) => item.paymentId === paymentId) ?? (paidCases.length === 1 ? paidCases[0] : undefined);
+  const casesReady = payments.isSuccess && applications.isSuccess;
+  const loadingSelection = !casesReady || rows.isLoading;
+  const lockedCardId = selectedCase?.wizardCardId ?? "";
+  const requestedApplication = casesReady
+    ? (applications.data ?? []).find((row) => row.id === requestedApplicationId || (requestedPaymentId && examCaseRows.some((item) => item.paymentId === requestedPaymentId && (item.applicationId === row.id || item.caseNo === row.applicationNo))))
+    : undefined;
+  const requestedBlock = requestedApplication
+    ? officialExamBlockReason({ applicationStatus: requestedApplication.status, contractStatus: requestedApplication.contractStatus })
+    : null;
+  const onlyBlockedCase = casesReady && !requestedBlock && paidCases.length === 0 && examCaseRows.length === 1 ? examCaseRows[0] : null;
+  const onlyBlockedReason = onlyBlockedCase
+    ? officialExamBlockReason({
+      applicationStatus: onlyBlockedCase.application?.status,
+      contractStatus: onlyBlockedCase.application?.contractStatus,
+    })
+    : null;
+  const lockedCardLabel = !casesReady
+    ? "正在載入本案應考名單…"
+    : lockedCardId
+      ? (planWizardCardById(lockedCardId)?.name ?? lockedCardId)
+      : (paidCases.length > 1 ? "請選擇本案" : (requestedBlock ?? onlyBlockedReason ?? (examCaseRows.length ? "本案尚未達到正式考試條件" : "尚未對應已核帳方案")));
+  const effectiveDraw = policy.data?.courseQuizDrawCount ?? 10;
+  const effectivePass = policy.data?.courseQuizPassCount ?? Math.max(1, Math.ceil(effectiveDraw * 0.8));
+  const visibleRows = (rows.data ?? []).filter((row) => !selectedCase || row.paymentId === selectedCase.paymentId);
+  const selectedPayment = (payments.data?.payments ?? []).find((item) => item.id === selectedCase?.paymentId);
+  const selectedRoster = selectedPayment?.applicantSnapshot?.examRoster ?? [];
+  const requiredRoster = requiredRosterMembers(selectedRoster);
+  const extraRoster = extraRosterMembers(selectedRoster);
+  const allowExtras = selectedPayment?.applicantSnapshot?.examRosterSource === "staff-roles" || selectedRoster.some((member) => Boolean(member.id || member.roleKey));
+  const remainingExtra = allowExtras ? Math.max(0, extraInviteQuota(requiredRoster.length) - extraRoster.length) : 0;
+  const usedForCategory = selectedRoster.filter((member) => findInvitesForMember(visibleRows, member, selectedRoster).length > 0).length;
+  const pendingInviteCount = selectedRoster.filter((member) => {
+    const invites = findInvitesForMember(visibleRows, member, selectedRoster);
+    if (invites.some((row) => row.passed)) return false;
+    if (invites.some((row) => row.submittedAt)) return false;
+    return !invites.some((row) => !row.submittedAt && new Date(row.expiresAt).getTime() >= Date.now());
+  }).length;
+  const failedMembers = selectedRoster.filter((member) => {
+    const invites = findInvitesForMember(visibleRows, member, selectedRoster);
+    const latest = [...invites].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+    return Boolean(latest?.submittedAt && !latest.passed && !invites.some((row) => row.passed) && !invites.some((row) => !row.submittedAt && new Date(row.expiresAt).getTime() >= Date.now()));
+  });
+  const selectedApplication = (applications.data ?? []).find((row) => row.id === selectedCase?.applicationId || row.applicationNo === selectedCase?.caseNo);
   return (
     <div className="space-y-4">
+      {embedded ? null : (
       <div>
-        <h1 className="text-2xl font-semibold">{trackLabel}｜線上測驗</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">
-          自行邀請考試（每一驗證類別最多 {TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人）。線上課程完課證明不綁考試；通過後可核發{proofLabel}。
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-2xl font-semibold">{trackLabel}｜邀請考試</h1>
+          {(returnTo || params.get("returnTo")) ? <Link className="text-sm text-[var(--link)] underline" to={safeReturnTo(returnTo || params.get("returnTo"), "/portal/work/learning")}>取消</Link> : null}
+        </div>
       </div>
+      )}
       <Card className="space-y-3">
-        <Field label="驗證類別" required hint={`此類已邀請 ${usedForCategory}／${TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人`}>
-          <SelectInput value={wizardCardId} onChange={(event) => setWizardCardId(event.target.value)}>
-            {PLAN_WIZARD_CATEGORY_CARDS.map((card) => (
-              <option key={card.id} value={card.id}>{card.name}</option>
-            ))}
-          </SelectInput>
+        <Field label="案件方案" required hint={loadingSelection ? "正在載入本案應考名單…" : `本案應考名單 ${selectedRoster.length} 人，已邀請 ${usedForCategory} 人`}>
+          {paidCases.length > 1 && !embedded ? (
+            <SelectInput value={selectedCase?.paymentId ?? ""} disabled={loadingSelection || busyId === "send"} onChange={(event) => {
+              const nextId = event.target.value;
+              setPaymentId(nextId);
+              const next = new URLSearchParams(params);
+              if (nextId) next.set("paymentId", nextId);
+              else next.delete("paymentId");
+              next.delete("applicationId");
+              setSearchParams(next, { replace: true });
+            }}>
+              <option value="">請選擇本案</option>
+              {paidCases.map((item) => (
+                <option key={item.paymentId} value={item.paymentId}>
+                  {(item.caseNo || "未編號")} · {planWizardCardById(item.wizardCardId)?.name ?? item.wizardCardId}
+                </option>
+              ))}
+            </SelectInput>
+          ) : (
+            <TextInput value={selectedCase ? `${selectedCase.caseNo || "本案"} · ${lockedCardLabel}` : lockedCardLabel} readOnly disabled />
+          )}
         </Field>
-        <Field label="收件 Email（每行一個）" required hint={`本次最多再邀請 ${Math.max(0, TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY - usedForCategory)} 人`}>
-          <TextArea rows={6} value={emails} onChange={(event) => setEmails(event.target.value)} placeholder={"staff1@company.com\nstaff2@company.com"} />
+        {loadingSelection ? <p className="text-sm text-[var(--muted)]">正在載入邀請與成績…</p> : (
+        <p className="text-sm text-[var(--muted)]">必考 {requiredRoster.length} 人，加邀 {extraRoster.length} 人，已邀請 {usedForCategory} 人，待邀請 {pendingInviteCount} 人，剩餘加邀名額 {remainingExtra} 人。每一案件最多 {TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人。</p>
+        )}
+        {!loadingSelection && selectedCase && selectedRoster.length === 0 ? (
+          <p className="text-sm text-[var(--danger)]">本案尚未指定應考名單，請人工核對後再邀請，不能以空名單視為全部通過。</p>
+        ) : null}
+        {!loadingSelection && selectedRoster.length > 0 ? (
+          <DataTable columns={["角色", "姓名", "Email", "必考", "邀請狀態", "成績", "補考"]}>
+            {selectedRoster.map((member) => {
+              const invites = findInvitesForMember(visibleRows, member, selectedRoster);
+              const invite = [...invites].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+              const status = !invite ? "未邀請" : invite.submittedAt ? (invite.passed ? "已通過" : "未通過") : "已邀請";
+              const canRetake = failedMembers.some((row) => (row.id && row.id === member.id) || (!row.id && row.email === member.email && row.name === member.name));
+              return (
+                <tr key={member.id ?? `${member.roleKey ?? "legacy"}-${member.name}-${member.email}`} className={tableRowClass}>
+                  <td className="p-3">{examRosterRoleLabel(member.roleKey, selectedCase?.wizardCardId)}</td>
+                  <td className="p-3">{member.name}</td>
+                  <td className="p-3">{member.email}</td>
+                  <td className="p-3">{member.required === false || member.roleKey === "extra" ? "加邀" : "必考"}</td>
+                  <td className="p-3">{status}{invite?.attemptNo && invite.attemptNo > 1 ? `（第 ${invite.attemptNo} 次）` : ""}</td>
+                  <td className="p-3">{invite?.submittedAt ? `${invite.correctCount}` : "—"}</td>
+                  <td className="p-3">
+                    {canRetake ? (
+                      <Button
+                        disabled={busyId === "retake" || !selectedCase}
+                        onClick={async () => {
+                          if (!selectedCase) return;
+                          setBusyId("retake");
+                          try {
+                            const result = await services.sendQuizMailRetakes({
+                              paymentId: selectedCase.paymentId,
+                              applicationId: selectedCase.applicationId ?? selectedApplication?.id,
+                              track,
+                              rosterMemberIds: member.id ? [member.id] : [],
+                              inviteIds: !member.id && invite ? [invite.id] : [],
+                            });
+                            setError(null);
+                            setMessage(result.sent === 0 ? "這位應考人已有未完成的補考邀請，沒有重寄。" : `已寄出 ${member.name} 的補考邀請`);
+                            await invalidateWorkspaceDesk(client);
+                          } catch (reason) {
+                            setError(reason instanceof ClientError ? reason.message : "補考邀請失敗");
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                      >
+                        發送補考邀請
+                      </Button>
+                    ) : "—"}
+                  </td>
+                </tr>
+              );
+            })}
+          </DataTable>
+        ) : null}
+        {selectedCase && remainingExtra > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Field label="加邀姓名"><TextInput value={extraName} onChange={(event) => setExtraName(event.target.value)} /></Field>
+            <Field label="加邀聯絡方式"><TextInput value={extraContact} onChange={(event) => setExtraContact(event.target.value)} /></Field>
+            <Field label="加邀 Email"><TextInput value={extraEmail} onChange={(event) => setExtraEmail(event.target.value)} /></Field>
+          </div>
+        ) : null}
+        {selectedCase && selectedRoster.length > 0 ? (
+          <Button
+            disabled={!selectedCase || selectedRoster.length === 0 || busyId === "send" || loadingSelection || (pendingInviteCount === 0 && !(extraName.trim() && extraEmail.trim()))}
+            onClick={async () => {
+              setBusyId("send");
+              try {
+                const extraInvitees = extraName.trim() && extraEmail.trim()
+                  ? [{ name: extraName.trim(), contact: extraContact.trim(), email: extraEmail.trim() }]
+                  : [];
+                if (extraInvitees[0]) {
+                  const extraEmailKey = extraInvitees[0].email.trim().toLowerCase();
+                  const conflict = selectedRoster.find((member) => member.email.trim().toLowerCase() === extraEmailKey);
+                  if (conflict) {
+                    throw new ClientError(`此信箱已用於${examRosterRoleLabel(conflict.roleKey, selectedCase.wizardCardId)}，請填寫不同的信箱。`);
+                  }
+                }
+                const result = await services.sendQuizMailInvites({
+                  extraInvitees,
+                  track,
+                  paymentId: selectedCase.paymentId,
+                  applicationId: selectedCase.applicationId ?? selectedApplication?.id,
+                });
+                if (extraInvitees.length) {
+                  setExtraName("");
+                  setExtraEmail("");
+                  setExtraContact("");
+                }
+                if (result.failed) {
+                  setError(`${result.failed} 封寄送失敗，可再按發送重試。已成功寄出 ${result.sent} 封。`);
+                  setMessage(null);
+                } else {
+                  setError(null);
+                  setMessage(result.sent === 0 ? "這些應考人員已邀請或已通過，沒有重寄。" : `已寄出 ${result.sent} 封本案測驗邀請`);
+                }
+                await invalidateWorkspaceDesk(client);
+              } catch (reason) {
+                setError(reason instanceof ClientError ? reason.message : "寄送失敗");
+              } finally {
+                setBusyId(null);
+              }
+            }}
+          >
+            發送測驗邀請
+          </Button>
+        ) : null}
+        <Field label="抽題數">
+          <TextInput type="number" value={effectiveDraw} readOnly disabled />
         </Field>
-        <Field label="抽題數" hint="1–100；預設為一般課門檻。">
-          <TextInput type="number" min={1} max={100} value={effectiveDraw} onChange={(event) => setDrawCount(Number(event.target.value))} />
+        <Field label="及格需答對題數">
+          <TextInput type="number" value={effectivePass} readOnly disabled />
         </Field>
-        <Field label="及格需答對題數" hint="不可大於抽題數。">
-          <TextInput type="number" min={1} max={100} value={effectivePass} onChange={(event) => setPassCount(Number(event.target.value))} />
-        </Field>
-        <Button onClick={async () => {
-          const list = emails.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
-          if (list.length === 0) {
-            setError("請至少填一個 Email");
-            return;
-          }
-          try {
-            const result = await services.sendQuizMailInvites({ emails: list, drawCount: effectiveDraw, passCount: effectivePass, track, wizardCardId });
-            setError(null);
-            const demo = result.items.find((item) => item.demoInviteUrl)?.demoInviteUrl;
-            setMessage(demo ? `已寄出 ${result.sent} 封（${result.drawCount} 題／及格 ${result.passCount}；展示連結：${demo}）` : `已寄出 ${result.sent} 封（${result.drawCount} 題／及格 ${result.passCount}）`);
-            setEmails("");
-            await client.invalidateQueries({ queryKey });
-          } catch (reason) {
-            setError(reason instanceof ClientError ? reason.message : "寄送失敗");
-          }
-        }}>寄出測驗連結</Button>
         <NoticeText notice={message} />
         {error ? <ErrorText message={error} /> : null}
+        {casesReady && paidCases.length === 0 ? <p className="text-sm text-[var(--muted)]">{requestedBlock ?? onlyBlockedReason ?? "現場查核正式通過後，才會開放本案正式驗證考試。"}</p> : null}
       </Card>
-      {(rows.data?.length ?? 0) === 0 ? <Empty title="還沒有邀請" body="上方寄出後會出現在這裡。" /> : (
+      {loadingSelection ? null : visibleRows.length === 0 ? <Empty title="還沒有邀請" /> : (
         <DataTable columns={["類別", "Email", "姓名", "題數／及格", "狀態", "結果", "是否集合", "建立時間", proofLabel]}>
-          {(rows.data ?? []).map((row) => (
+          {visibleRows.map((row) => (
             <tr key={row.id} className={tableRowClass}>
               <td className="p-3">{row.wizardCardId ? (planWizardCardById(row.wizardCardId)?.name ?? row.wizardCardId) : "—"}</td>
               <td className="p-3">{row.recipientEmail}</td>
-              <td className="p-3">{row.nameZh || row.nameEn ? `${row.nameZh} / ${row.nameEn}` : "—"}</td>
+              <td className="p-3">{(() => {
+                const rosterName = (row.rosterMemberId ? selectedRoster.find((member) => member.id === row.rosterMemberId)?.name : undefined)
+                  ?? (!selectedRoster.some((member) => member.id) ? selectedRoster.find((member) => member.email.toLowerCase() === row.recipientEmail.toLowerCase())?.name : undefined);
+                const examName = row.nameZh || row.nameEn ? `${row.nameZh || "—"} / ${row.nameEn || "—"}` : "";
+                if (rosterName && examName) return `${rosterName}（應試填寫：${examName}）`;
+                return rosterName || examName || "—";
+              })()}</td>
               <td className="p-3">{row.drawCount}／{row.passCount}</td>
-              <td className="p-3">{row.status}</td>
+              <td className="p-3">{quizMailInviteStatusLabel(row.status)}</td>
               <td className="p-3">{row.submittedAt ? (row.passed ? `通過 ${row.correctCount}` : `未過 ${row.correctCount}`) : "—"}</td>
               <td className="p-3">
                 <label className="inline-flex items-center gap-2 text-sm">
@@ -578,7 +805,7 @@ function CourseQuizPage({ track }: { track: TrainingTrack }) {
                       try {
                         await services.setQuizMailAssembled(row.id, event.target.checked);
                         setError(null);
-                        await client.invalidateQueries({ queryKey });
+                        await invalidateWorkspaceDesk(client);
                       } catch (reason) {
                         setError(reason instanceof ClientError ? reason.message : "更新失敗");
                       } finally {
@@ -602,7 +829,7 @@ function CourseQuizPage({ track }: { track: TrainingTrack }) {
                         const issued = await services.issueQuizMailCertificate(row.id);
                         setError(null);
                         setMessage(`已核發${proofLabel}並寄信：${issued.certificateNo}`);
-                        await client.invalidateQueries({ queryKey });
+                        await invalidateWorkspaceDesk(client);
                       } catch (reason) {
                         setError(reason instanceof ClientError ? reason.message : "核發失敗");
                       } finally {
@@ -620,28 +847,96 @@ function CourseQuizPage({ track }: { track: TrainingTrack }) {
   );
 }
 
-function QuizCertificatesPage() {
+export function PortalHourProofsPage() {
+  return <QuizProofsPage />;
+}
+
+function QuizProofsPage() {
   const services = useServices();
-  const rows = useQuery({ queryKey: ["portal-quiz-mail", "all"], queryFn: () => services.listQuizMailInvites() });
-  const passed = (rows.data ?? []).filter((row) => row.passed);
+  const rows = useQuery({ queryKey: ["portal-quiz-proofs"], queryFn: () => services.listQuizProofs() });
+  const [error, setError] = useState<string | null>(null);
+  const groups = new Map<string, { name: string; rows: NonNullable<typeof rows.data> }>();
+  for (const row of rows.data ?? []) {
+    const current = groups.get(row.categoryId) ?? { name: row.categoryName, rows: [] };
+    current.rows.push(row);
+    groups.set(row.categoryId, current);
+  }
+  async function openProof(id: string) {
+    try {
+      setError(null);
+      const file = await services.quizProofDocument(id);
+      const url = URL.createObjectURL(file.blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (reason) {
+      setError(reason instanceof ClientError ? reason.message : "無法開啟證明");
+    }
+  }
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">測驗證書</h1>
+        <h1 className="text-2xl font-semibold">核發證書</h1>
       </div>
+      {error ? <ErrorText message={error} /> : null}
       {rows.isLoading ? <p>載入中…</p> : null}
-      {!rows.isLoading && passed.length === 0 ? <Empty title="還沒有通過的測驗" body="線上測驗通過後會出現在這裡。" /> : null}
-      {passed.length > 0 ? (
-        <DataTable columns={["Email", "姓名", "課程軌", "成績", "證書編號", "核發時間", "交卷時間"]}>
-          {passed.map((row) => (
+      {rows.isError ? <ErrorText message="無法載入核發證明" /> : null}
+      {!rows.isLoading && !rows.isError && (rows.data ?? []).length === 0 ? <Empty title="還沒有核發證明" /> : null}
+      {[...groups.entries()].map(([categoryId, group]) => (
+        <section key={categoryId} className="space-y-2">
+          <h2 className="text-xl font-semibold">{group.name}</h2>
+          <DataTable columns={["姓名", "證書"]}>
+            {group.rows.map((row) => (
+              <tr key={row.id} className={tableRowClass}>
+                <td className="p-3">{row.nameZh}</td>
+                <td className="p-3">
+                  <button type="button" className="text-[var(--link)] underline" onClick={() => void openProof(row.id)}>
+                    {row.originalName}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </DataTable>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function HourProofsPage({ showCourse }: { showCourse: boolean }) {
+  const services = useServices();
+  const rows = useQuery({ queryKey: ["portal-hour-proofs"], queryFn: () => services.listHourProofs() });
+  const [error, setError] = useState<string | null>(null);
+  async function openProof(id: string, name: string) {
+    try {
+      setError(null);
+      const file = await services.hourProofDocument(id);
+      const url = URL.createObjectURL(file.blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      void name;
+    } catch (reason) {
+      setError(reason instanceof ClientError ? reason.message : "無法開啟證明");
+    }
+  }
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">{showCourse ? "時數證明" : "核發證書"}</h1>
+      </div>
+      {error ? <ErrorText message={error} /> : null}
+      {rows.isLoading ? <p>載入中…</p> : null}
+      {!rows.isLoading && (rows.data ?? []).length === 0 ? <Empty title="還沒有時數證明" /> : null}
+      {(rows.data ?? []).length > 0 ? (
+        <DataTable columns={["姓名", "課程", "證書"]}>
+          {(rows.data ?? []).map((row) => (
             <tr key={row.id} className={tableRowClass}>
-              <td className="p-3">{row.recipientEmail}</td>
-              <td className="p-3">{row.nameZh || row.nameEn ? `${row.nameZh}${row.nameEn ? ` / ${row.nameEn}` : ""}` : "—"}</td>
-              <td className="p-3">{trainingTrackLabels[row.track ?? "BASIC"].label}</td>
-              <td className="p-3">通過 {row.correctCount}/{row.drawCount}</td>
-              <td className="p-3">{row.certificateNo ?? "—"}</td>
-              <td className="p-3 whitespace-nowrap">{row.certificateIssuedAt ? new Date(row.certificateIssuedAt).toLocaleString("zh-TW") : "尚未核發"}</td>
-              <td className="p-3 whitespace-nowrap">{row.submittedAt ? new Date(row.submittedAt).toLocaleString("zh-TW") : "—"}</td>
+              <td className="p-3">{row.nameZh}</td>
+              <td className="p-3">{row.courseTitle}</td>
+              <td className="p-3">
+                <button type="button" className="text-[var(--link)] underline" onClick={() => void openProof(row.id, row.originalName)}>
+                  {row.originalName}
+                </button>
+              </td>
             </tr>
           ))}
         </DataTable>
@@ -693,12 +988,11 @@ function AuthorizedResourcesPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">授權資源下載</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">管理端發布的授權檔案（菜單、規範、標章等）可在此下載。</p>
       </div>
       {error ? <ErrorText message={error} /> : null}
       {rows.isLoading ? <p>載入中…</p> : null}
       {!rows.isLoading && (rows.data ?? []).length === 0 ? (
-        <Empty title="目前沒有可下載的檔案" body="管理端上傳並發布後會出現在這裡。" />
+        <Empty title="目前沒有可下載的檔案" />
       ) : null}
       {(rows.data ?? []).map((item) => (
         <Card key={item.id} className="flex flex-wrap items-center justify-between gap-3">
@@ -739,7 +1033,7 @@ function CourseMaterialsPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">課程資源下載</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">所有課程上課資料集中在這裡。報名後才能下載一般課檔案。</p>
+        <p className="mt-1 text-sm text-[var(--muted)]">報名後才能下載一般課檔案。</p>
       </div>
       {error ? <ErrorText message={error} /> : null}
       <section className="space-y-2">
@@ -765,7 +1059,7 @@ function CourseMaterialsPage() {
       </section>
       <section className="space-y-2">
         <h2 className="font-medium">一般課程</h2>
-        {visible.length === 0 ? <Empty title="目前沒有公開課程" body="有課程並上傳上課資料後，會出現在這裡。" /> : null}
+        {visible.length === 0 ? <Empty title="目前沒有公開課程" /> : null}
         {visible.map((course) => (
           <Card key={course.id} className="flex flex-wrap items-center justify-between gap-3">
             <div>

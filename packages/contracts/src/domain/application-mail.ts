@@ -11,6 +11,7 @@ export const MAIL_TEMPLATE_KEYS = [
   "start-review",
   "pass-initial",
   "pass-second",
+  "accept-supplement",
   "renewal",
 ] as const;
 
@@ -28,7 +29,7 @@ const tail = "請登入系統查看。這封信不含內部審查意見。";
 
 export const DEFAULT_MAIL_TEMPLATES: MailTemplateDraft[] = [
   { key: "submit", label: "送件", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "已收到驗證申請", body: `我們已收到這件驗證申請，下一步是審查。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
-  { key: "resubmit", label: "補件後送回", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "已收到補件後的驗證申請", body: `補件已重新送出，案件回到審查。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
+  { key: "resubmit", label: "補件後送回", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "已收到補件後的驗證申請", body: `補件已重新送出，案件進入未核補件，待承辦核可。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
   { key: "supplement", label: "要求補件", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "請補充驗證申請資料", body: `這件申請需要補資料後才能繼續。請依說明修正並重新送出。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
   { key: "approve", label: "核定", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "驗證申請已核定", body: `這件申請已核定。證書要等管理員另行核發，這封信不代表證書已經可以下載。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
   { key: "reject", label: "退件", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "驗證申請未成立", body: `這件申請已退件，不會進入後續發證。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
@@ -36,6 +37,7 @@ export const DEFAULT_MAIL_TEMPLATES: MailTemplateDraft[] = [
   { key: "start-review", label: "開始初審", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "驗證申請開始初審", body: `這件申請已開始初審。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
   { key: "pass-initial", label: "進入複審", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "驗證申請進入複審", body: `初審已通過，下一步是複審。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
   { key: "pass-second", label: "進入核定", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "驗證申請進入核定", body: `複審已通過，下一步是核定。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
+  { key: "accept-supplement", label: "補件核可", hint: "{applicationNo} 案件編號、{status} 狀態、{comment} 公開說明", subject: "補件已核可", body: `補件已核可，案件回到原審查階段。\n\n案件編號：{applicationNo}\n目前狀態：{status}{comment}\n\n${tail}` },
   { key: "renewal", label: "續約提醒", hint: "{contractNo} 合約編號、{organizationName} 業者、{daysLeft} 剩餘天數、{reminderDays} 提醒天數", subject: "驗證合約即將到期", body: `{organizationName} 的合約 {contractNo} 剩餘 {daysLeft} 天。提醒範圍是到期前 {reminderDays} 天。\n\n請登入系統查看續約。續約付款方式尚未定。` },
 ];
 
@@ -49,6 +51,7 @@ const TYPE_BY_KEY: Record<MailTemplateKey, NotificationType> = {
   "start-review": NotificationType.CASE_PROGRESS,
   "pass-initial": NotificationType.CASE_PROGRESS,
   "pass-second": NotificationType.CASE_PROGRESS,
+  "accept-supplement": NotificationType.CASE_PROGRESS,
   renewal: NotificationType.RENEWAL,
 };
 
@@ -76,6 +79,8 @@ export function templateKeyForAction(action: ApplicationAction): MailTemplateKey
       return "pass-initial";
     case ApplicationAction.PASS_SECOND:
       return "pass-second";
+    case ApplicationAction.ACCEPT_SUPPLEMENT:
+      return "accept-supplement";
     default:
       return "start-review";
   }

@@ -18,6 +18,7 @@
 | `VITE_DATA_MODE` | `mock` 或 `api` | build 必須 `api` |
 | `VITE_API_BASE_URL` | 前端 API 前綴 | `/api/v1` |
 | `WEB_DEV_ORIGIN` | 本機 CORS 來源 | 正式環境改用 `APP_BASE_URL` |
+| `PUBLIC_WEB_ORIGIN` | 邀請信、重設密碼的公開網站 | 未設時本機用 `WEB_DEV_ORIGIN`，正式用 `APP_BASE_URL` |
 | `ECPAY_ENV` | `stage` 或 `production` | 甲方正式商店用 `production` |
 | `ECPAY_MERCHANT_ID` | 綠界特店編號 | 正式環境必填 |
 | `ECPAY_HASH_KEY` | 綠界串接金鑰 | 正式環境必填，不寫進文件 |

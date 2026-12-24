@@ -37,9 +37,18 @@ export const applicationStatusLabels = record<ApplicationStatus>({
   [ApplicationStatus.SECOND_REVIEW]: { label: "未複審", tone: "info" },
   [ApplicationStatus.FINAL_REVIEW]: { label: "未核複審", tone: "warning" },
   [ApplicationStatus.NEED_SUPPLEMENT]: { label: "未補件", tone: "warning" },
+  [ApplicationStatus.SUPPLEMENT_REVIEW]: { label: "未核補件", tone: "warning" },
   [ApplicationStatus.APPROVED]: { label: "審核通過", tone: "success" },
   [ApplicationStatus.REJECTED]: { label: "未成立", tone: "danger" },
 });
+
+/** 管理端複審節點統一未核複審。業者端仍用 applicationStatusLabels 的未複審。 */
+export function adminApplicationStatusLabel(status: string): StatusLabel {
+  if (status === ApplicationStatus.SECOND_REVIEW || status === ApplicationStatus.FINAL_REVIEW) {
+    return { label: "未核複審", tone: "info" };
+  }
+  return applicationStatusLabels[status as ApplicationStatus] ?? { label: status, tone: "neutral" };
+}
 
 export const courseStatusLabels = record<CourseStatus>({
   [CourseStatus.DRAFT]: { label: "草稿", tone: "neutral" },
@@ -119,8 +128,8 @@ export const contractStatusLabels = record<ContractStatus>({
 /** 合約指揮台分頁（可續約為依效期計算，不是獨立狀態）。PREPARED 另列於待確認合約。 */
 export const contractAdminTabs = [
   { id: "prepared", label: "已確認內容", status: "PREPARED" as const },
-  { id: "pending", label: "待上傳合約", status: "ISSUED" as const },
-  { id: "pending_seal", label: "未核簽約", status: "PENDING_SEAL" as const },
+  { id: "pending", label: "未簽約", status: "ISSUED" as const },
+  { id: "pending_seal", label: "未核合約", status: "PENDING_SEAL" as const },
   { id: "signed", label: "已簽約", status: "SIGNED" as const },
   { id: "renewable", label: "可續約", status: null },
   { id: "not_renewed", label: "未續約", status: "NOT_RENEWED" as const },
@@ -140,6 +149,22 @@ export const contractPortalTabs = [
 export function portalContractStatusLabel(status: keyof typeof contractStatusLabels) {
   const tab = contractPortalTabs.find((item) => item.status === status);
   return tab?.label ?? contractStatusLabels[status].label;
+}
+
+/** 管理端合約名稱對齊 12 個作業入口：待上傳是未簽約，待確認用印是未核合約。 */
+export function adminContractStatusLabel(status: keyof typeof contractStatusLabels) {
+  if (status === "ISSUED") return "未簽約";
+  if (status === "PENDING_SEAL") return "未核合約";
+  return contractStatusLabels[status].label;
+}
+
+export function quizMailInviteStatusLabel(status: string) {
+  if (status === "SUBMITTED") return "已作答";
+  if (status === "IN_PROGRESS") return "作答中";
+  if (status === "ENTERED") return "已進入";
+  if (status === "EXPIRED") return "已過期";
+  if (status === "SENT") return "已邀請";
+  return status;
 }
 
 export const completionLabels = {

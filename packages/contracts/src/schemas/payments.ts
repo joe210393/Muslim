@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isValidDateOnly } from "../domain/certification";
-import { planWizardCategoryItemSchema, planWizardConfigSchema } from "../domain/plan-selection-wizard";
+import { examRosterSchema, planWizardCategoryItemSchema, planWizardConfigSchema } from "../domain/plan-selection-wizard";
 import { categoryStaffProfileSchema } from "./organization";
 
 const paymentUrl = z
@@ -198,6 +198,12 @@ export const paymentApplicantSnapshotSchema = z.object({
   wizardCardId: z.string().optional(),
   planSummaryLabel: z.string().optional(),
   venueName: z.string().optional(),
+  /** 本案應考名單。新案由方案角色產生；舊單可缺或仍是選方案時另填名單。 */
+  examRoster: examRosterSchema.optional(),
+  /** staff-roles＝新案由角色建立；legacy＝舊案另填名單。 */
+  examRosterSource: z.enum(["staff-roles", "legacy"]).optional(),
+  /** 選方案重試代碼。 */
+  clientRequestId: z.string().uuid().optional(),
   meals: z.array(z.string()).optional(),
   sizeLabel: z.string().optional(),
   /** 客房數／座位數等規模；舊單可能只寫在 sizeLabel。 */
@@ -280,6 +286,33 @@ export const paymentItemSchema = z.object({
    * 業者看不到 PREPARED 合約全文時，仍靠此欄避免全部歷程把付款與草稿算成兩筆。
    */
   linkedApplicationId: z.string().uuid().nullable().default(null),
+  /** 選方案送出時產生的案件編號；舊單可能尚未補號。 */
+  caseNo: z.string().nullable().default(null),
+  /** 本案非 VOID 合約狀態；沒有合約時為 null。舊回應可缺。 */
+  contractStatus: z.string().nullable().optional(),
+  /** 核帳、確認合約且第三步通知發送成功後，04／06／驗證須知才開通。舊回應可缺。 */
+  pipelineUnlocked: z.boolean().optional(),
+  /** 本案核帳發約通知狀態；尚未建立工作時為 null。舊回應可缺。 */
+  noticeStatus: z.enum(["PENDING", "SENT", "FAILED", "MOCKED"]).nullable().optional(),
+  /** 本案已走 03 確認合約，通知步驟尚未完成。歷史案可缺。 */
+  noticeRequired: z.boolean().optional(),
+  /** 已送出或待重試的本案通知內文；尚未寄出可為 null。舊回應可缺。 */
+  noticeBody: z.string().nullable().optional(),
+});
+
+export const paymentAccountingConfirmContractSchema = z.object({
+  expectedVersion: z.number().int().positive().optional(),
+  bodySnapshot: z.string().trim().max(200_000).optional(),
+});
+
+export const paymentAccountingDraftSchema = z.object({
+  expectedVersion: z.number().int().positive().optional(),
+  bodySnapshot: z.string().trim().min(1, "請填合約內容").max(200_000),
+});
+
+export const paymentAccountingNoticeSchema = z.object({
+  subject: z.string().trim().min(1, "請填主旨").max(200).optional(),
+  body: z.string().trim().min(1, "請填內文").max(8000),
 });
 
 export const ecpayCheckoutSchema = z.object({
@@ -330,6 +363,9 @@ export type PaymentRecordWrite = z.infer<typeof paymentRecordWriteSchema>;
 export type ServicePlanItem = z.infer<typeof servicePlanSchema>;
 export type ServicePlanImageItem = z.infer<typeof servicePlanImageSchema>;
 export type PaymentItem = z.infer<typeof paymentItemSchema>;
+export type PaymentAccountingConfirmContract = z.infer<typeof paymentAccountingConfirmContractSchema>;
+export type PaymentAccountingDraft = z.infer<typeof paymentAccountingDraftSchema>;
+export type PaymentAccountingNotice = z.infer<typeof paymentAccountingNoticeSchema>;
 export type PaymentApplicantSnapshot = z.infer<typeof paymentApplicantSnapshotSchema>;
 export type PaymentStatusValue = z.infer<typeof paymentStatusSchema>;
 export type EcpayCheckout = z.infer<typeof ecpayCheckoutSchema>;

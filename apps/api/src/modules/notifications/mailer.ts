@@ -3,6 +3,7 @@ import { prisma } from "@mf/db/server";
 import nodemailer from "nodemailer";
 import type { Env } from "../../config/env";
 import { resolveMail } from "../platform/system-connection";
+import { consumeV2MailDropResponseOnce, consumeV2MailFailOnce } from "./v2-mail-fail-once";
 
 export type MailAttachment = {
   filename: string;
@@ -18,6 +19,13 @@ export async function deliverNotification(
 ): Promise<void> {
   const job = await prisma.notificationJob.findUnique({ where: { id: jobId } });
   if (!job || job.status === NotificationJobStatus.SENT || job.status === NotificationJobStatus.MOCKED) return;
+  if (await consumeV2MailFailOnce(env, job.dedupeKey)) {
+    await prisma.notificationJob.update({
+      where: { id: job.id },
+      data: { status: NotificationJobStatus.FAILED, attemptCount: { increment: 1 }, lastErrorCode: "V2_TEST_MAILER_FAIL_ONCE" },
+    });
+    return;
+  }
   const emailSetting = await prisma.integrationSetting.findUnique({ where: { key: "email" } }).catch(() => null);
   if (emailSetting && !emailSetting.enabled) {
     await prisma.notificationJob.update({
@@ -80,7 +88,11 @@ export async function deliverNotification(
         lastErrorCode: localCatcher ? "LOCAL_CATCHER" : null,
       },
     });
+    if (await consumeV2MailDropResponseOnce(env, job.dedupeKey)) {
+      throw new Error("V2_TEST_MAIL_RESPONSE_DROPPED");
+    }
   } catch (error) {
+    if (error instanceof Error && error.message === "V2_TEST_MAIL_RESPONSE_DROPPED") throw error;
     console.error("[mail:smtp] failed", error instanceof Error ? error.message : "unknown");
     await prisma.notificationJob.update({
       where: { id: job.id },

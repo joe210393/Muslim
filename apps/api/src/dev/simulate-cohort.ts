@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { demoPdfBytes } from "./demo-pdf";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -86,8 +87,7 @@ function actorOf(user: { id: string; email: string; displayName: string; role: U
 }
 
 function pdfBytes(label: string) {
-  const body = `%PDF-1.4\n1 0 obj<</Length ${label.length}>>stream\n${label}\nendstream\nendobj\ntrailer<<>>\n%%EOF\n`;
-  return Buffer.from(body.padEnd(140, " "));
+  return demoPdfBytes(label);
 }
 
 function pngBytes() {

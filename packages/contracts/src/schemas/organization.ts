@@ -22,6 +22,7 @@ export const ORGANIZATION_DOCUMENT_KIND_LABELS: Record<OrganizationDocumentKind,
   BUSINESS_REGISTRATION: "公司營業登記",
   INDUSTRY_LICENSE: "行業許可證",
   OTHER: "其他單位文件",
+  PROMO_PHOTO: "單位宣傳照片",
 };
 
 /** 穆斯林小組單人基本資料（示範欄位：正式欄名待甲方確認）。 */
@@ -165,10 +166,14 @@ export function categoryRequiresLodgingContacts(code: string) {
   return baseVerificationCategoryCode(code) === "CAT_03";
 }
 
+function normalizeStaffEmail(value: string | undefined) {
+  return (value ?? "").trim().toLowerCase();
+}
+
 export function validateCategoryStaffForCode(
   code: string,
   staff: z.infer<typeof categoryStaffProfileSchema>,
-  extras?: { requireKitchen?: boolean; requireLodging?: boolean },
+  extras?: { requireKitchen?: boolean; requireLodging?: boolean; kitchen?: boolean },
 ) {
   const issues: Array<{ path: string; message: string }> = [];
   const requireText = (value: string | undefined, path: string, label: string) => {
@@ -185,18 +190,41 @@ export function validateCategoryStaffForCode(
   requireText(staff.liaisonEmail, "liaisonEmail", "驗證業務窗口信箱");
   const needKitchen = extras?.requireKitchen ?? categoryRequiresRestaurantContacts(code);
   const needLodging = extras?.requireLodging ?? categoryRequiresLodgingContacts(code);
+  const kitchenTitles = extras?.kitchen ?? code === "CAT_01K";
+  const managerLabel = kitchenTitles ? "廚房主管" : "餐廳主管";
+  const chefLabel = kitchenTitles ? "廚房廚師" : "餐廳廚師";
   if (needKitchen) {
-    requireText(staff.managerName, "managerName", "餐廳主管姓名");
-    requireText(staff.managerPhone, "managerPhone", "餐廳主管電話");
-    requireText(staff.managerEmail, "managerEmail", "餐廳主管信箱");
-    requireText(staff.chefName, "chefName", "餐廳廚師姓名");
-    requireText(staff.chefPhone, "chefPhone", "餐廳廚師電話");
-    requireText(staff.chefEmail, "chefEmail", "餐廳廚師信箱");
+    requireText(staff.managerName, "managerName", `${managerLabel}姓名`);
+    requireText(staff.managerPhone, "managerPhone", `${managerLabel}電話`);
+    requireText(staff.managerEmail, "managerEmail", `${managerLabel}信箱`);
+    requireText(staff.chefName, "chefName", `${chefLabel}姓名`);
+    requireText(staff.chefPhone, "chefPhone", `${chefLabel}電話`);
+    requireText(staff.chefEmail, "chefEmail", `${chefLabel}信箱`);
   }
   if (needLodging) {
     requireText(staff.roomManagerName, "roomManagerName", "客房主管姓名");
     requireText(staff.roomManagerPhone, "roomManagerPhone", "客房主管電話");
     requireText(staff.roomManagerEmail, "roomManagerEmail", "客房主管信箱");
+  }
+  const emailRows: Array<{ path: string; email: string; label: string }> = [
+    { path: "supervisorEmail", email: normalizeStaffEmail(staff.supervisorEmail), label: "驗證監督主管" },
+    { path: "liaisonEmail", email: normalizeStaffEmail(staff.liaisonEmail), label: "驗證業務窗口" },
+  ];
+  if (needKitchen) {
+    emailRows.push(
+      { path: "managerEmail", email: normalizeStaffEmail(staff.managerEmail), label: managerLabel },
+      { path: "chefEmail", email: normalizeStaffEmail(staff.chefEmail), label: chefLabel },
+    );
+  }
+  if (needLodging) {
+    emailRows.push({ path: "roomManagerEmail", email: normalizeStaffEmail(staff.roomManagerEmail), label: "客房主管" });
+  }
+  const seen = new Map<string, string>();
+  for (const row of emailRows) {
+    if (!row.email) continue;
+    const prior = seen.get(row.email);
+    if (prior) issues.push({ path: row.path, message: `此信箱已用於${prior}，請填寫不同的信箱。` });
+    else seen.set(row.email, row.label);
   }
   return issues;
 }
@@ -284,6 +312,8 @@ export const organizationSchema = z.object({
   companyScale: z.string().nullable(),
   muslimTeam: muslimTeamDraftSchema,
   categoryStaff: categoryStaffMapSchema,
+  promoIntroZh: z.string().nullable(),
+  promoIntroEn: z.string().nullable(),
   updatedAt: z.string().datetime(),
 });
 
@@ -302,6 +332,8 @@ export const organizationPatchSchema = z
     companyScale: nullableText(100).optional(),
     muslimTeam: muslimTeamSchema.optional(),
     categoryStaff: categoryStaffMapSchema.optional(),
+    promoIntroZh: nullableText(300).optional(),
+    promoIntroEn: nullableText(300).optional(),
   })
   .strict();
 
@@ -431,6 +463,9 @@ export function kindFromOrganizationDocumentLabel(label: string): OrganizationDo
   }
   if (trimmed === ORGANIZATION_DOCUMENT_KIND_LABELS.INDUSTRY_LICENSE || trimmed === "行業許可執照影本") {
     return OrganizationDocumentKind.INDUSTRY_LICENSE;
+  }
+  if (trimmed === ORGANIZATION_DOCUMENT_KIND_LABELS.PROMO_PHOTO || trimmed.startsWith("宣傳照片")) {
+    return OrganizationDocumentKind.PROMO_PHOTO;
   }
   return OrganizationDocumentKind.OTHER;
 }

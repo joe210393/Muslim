@@ -2,11 +2,9 @@ import {
   applyRenewalDiscountAmount,
   formatTwd,
   paymentDecisionLabels,
+  accountingQueueActionLabel,
   paymentDeskTabLabels,
   minExtendPaymentDueOn,
-  paymentAwaitsReceipt,
-  paymentDueOnLabel,
-  paymentStatusLabels,
   planWizardCardById,
   sizeOptionsFromEditableFields,
   suggestedPlanNameForWizard,
@@ -16,29 +14,73 @@ import {
   type PaymentItem,
   type PlanWizardCardId,
   type ServicePlanItem,
+  renewalSurveyStatusLabels,
+  RENEWAL_SURVEY_COUNTRIES,
   type VerificationCategoryCode,
+  suggestedVerificationQuoteAmount,
 } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useLocation, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
+import { currentReturnTo, safeReturnTo, withReturnTo } from "../../lib/return-to";
 import { useServices, useSession } from "../../app/session";
 import { OrgLink } from "../../components/OrgLink";
 import { PaymentApplicantSnapshotView } from "../../components/PaymentApplicantSnapshot";
 import { ReceiptPreview } from "../../components/ReceiptPreview";
 import { AdminPageHeader, Button, Card, ContentImage, DataTable, Empty, Field, Modal, SelectInput, StatCard, TextArea, TextInput, NoticeText, failNotice, tableRowClass, type Notice } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
+import { TemplateShortcutBar } from "./TemplateShortcutBar";
+
+function quoteCatalogAmount(row: PaymentItem) {
+  return suggestedVerificationQuoteAmount(row);
+}
+
+function quoteCatalogLabel(row: PaymentItem) {
+  const amount = quoteCatalogAmount(row);
+  if (amount == null) return "待報價";
+  return amount === 0 ? "免費" : formatTwd(amount);
+}
+
+function currentHref() {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
+function navigateBackIfStillHere(navigate: ReturnType<typeof useNavigate>, returnTo: string, startedHref: string) {
+  if (!returnTo) return;
+  if (currentHref() === startedHref) navigate(returnTo, { preventScrollReset: true });
+}
+
+function CaseNoLink({ paymentId, caseNo }: { paymentId: string; caseNo?: string | null }) {
+  const location = useLocation();
+  if (!caseNo) return <>—</>;
+  return <Link className="text-[var(--link)] underline" to={withReturnTo(`/admin/cases/${paymentId}`, currentReturnTo(location.pathname, location.search))}>{caseNo}</Link>;
+}
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
 import { WizardCategoriesAdmin } from "./WizardCategoriesAdmin";
+import { AccountingCasePage } from "./AccountingCasePage";
+import {
+  accountingQueuePath,
+  defaultBatchExtendDueOn,
+  filterUnpaidRows,
+  findDeskPayment,
+  isAccountingQueuePayment,
+  isolateFocusedPayments,
+  isUnpaidQueuePayment,
+  canReturnPaymentReceipt,
+  paymentFocusParamNames,
+  paymentStatusText,
+  previewBatchExtend,
+  quotedQueuePath,
+  readPaymentFocusId,
+  shouldLoadUnpaidBatchSelection,
+  summarizeBatchExtendResults,
+  unpaidQueuePath,
+  type BatchExtendResultRow,
+  type UnpaidStatusFilter,
+} from "./payment-desk-query";
 
-const paymentPartLabels = { plans: "方案管理", reconciliation: "報價與核帳", month: "本月成交", record: "登錄付款" } as const;
-
-const paymentPartHints: Record<keyof typeof paymentPartLabels, string> = {
-  plans: "後台編的類別卡＝業者選方案所見；每張卡下方掛價目（座位／房數等 → 金額），承辦報價仍可覆寫。",
-  reconciliation: "",
-  month: "本月已核帳完成的付款。",
-  record: "業者線下付款時在這裡登錄，登錄後到「未核付款」完成核帳。合約內容由承辦另頁確認。",
-};
+const paymentPartLabels = { plans: "方案管理", quoted: "未核案件", unpaid: "未付款", accounting: "未核付款", reconciliation: "報價與核帳", month: "本月成交", record: "登錄付款" } as const;
 
 function sizeOptionsForCard(cardId: string | null): string[] {
   const card = cardId ? planWizardCardById(cardId as PlanWizardCardId) : null;
@@ -64,23 +106,34 @@ export function PaymentsPage() {
   const location = useLocation();
   const part: keyof typeof paymentPartLabels = location.pathname.endsWith("/plans")
     ? "plans"
-    : location.pathname.endsWith("/reconciliation") || location.pathname.endsWith("/accounting")
-      ? "reconciliation"
-      : location.pathname.endsWith("/record")
-        ? "record"
-        : "month";
+    : location.pathname.endsWith("/quoted")
+      ? "quoted"
+      : location.pathname.endsWith("/unpaid")
+        ? "unpaid"
+        : location.pathname.endsWith("/accounting")
+          ? "accounting"
+          : location.pathname.endsWith("/reconciliation")
+            ? "reconciliation"
+            : location.pathname.endsWith("/record")
+              ? "record"
+              : "month";
   const [message, setMessage] = useState<Notice>(null);
   const desk = useQuery({ queryKey: ["payment-desk"], queryFn: () => services.paymentDesk() });
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["payment-desk"] });
     await invalidateWorkspaceDesk(client);
   };
+  if (part === "reconciliation") {
+    return <Navigate to={`/admin/payments/accounting${location.search}`} replace />;
+  }
   if (desk.isLoading) return <p>載入中…</p>;
   if (!desk.data) return <p>無法載入方案與付款</p>;
   const data = desk.data;
+  const accountingCaseOpen = part === "accounting" && Boolean(readPaymentFocusId(new URLSearchParams(location.search), "PAID_PENDING"));
   return (
     <div className="space-y-4">
-      <AdminPageHeader title={paymentPartLabels[part]} description={paymentPartHints[part]} />
+      {part === "plans" ? <TemplateShortcutBar /> : null}
+      {accountingCaseOpen ? null : <AdminPageHeader title={paymentPartLabels[part]} />}
       <NoticeText notice={message} />
       {part === "month" ? (
         <div className="space-y-3">
@@ -88,7 +141,7 @@ export function PaymentsPage() {
             <StatCard label={`${data.monthLabel}成交`} value={`${data.dealCount} 筆`} />
             <StatCard label={`${data.monthLabel}已核帳`} value={formatTwd(data.paidAmount)} />
           </div>
-          {data.payments.length === 0 ? <Empty title="這個月還沒有核帳完成" body="核帳完成後，會出現在這裡。" /> : (
+          {data.payments.length === 0 ? <Empty title="這個月還沒有核帳完成" /> : (
             <DataTable columns={["核帳時間", "業者", "方案", "金額"]}>
               {data.payments.map((row) => (
                 <tr key={row.id} className={tableRowClass}>
@@ -110,7 +163,14 @@ export function PaymentsPage() {
       onSaved={refresh}
     />
   ) : null}
-      {part === "reconciliation" ? <ReconciliationPart data={data} onMessage={setMessage} onSaved={refresh} /> : null}
+      {part === "quoted" || part === "unpaid" || part === "accounting" ? (
+        <ReconciliationPart
+          data={data}
+          onMessage={setMessage}
+          onSaved={refresh}
+          scope={part === "quoted" ? "QUOTED" : part === "unpaid" ? "PENDING" : "PAID_PENDING"}
+        />
+      ) : null}
       {part === "record" ? <RecordPart organizations={data.organizations} plans={data.plans} onMessage={setMessage} onSaved={refresh} /> : null}
     </div>
   );
@@ -118,7 +178,25 @@ export function PaymentsPage() {
 
 type DeskSection = "QUOTED" | "PENDING" | "PAID_PENDING";
 
-function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; onMessage: (message: Notice) => void; onSaved: () => Promise<void> }) {
+function clearFocusParams(searchParams: URLSearchParams, setSearchParams: ReturnType<typeof useSearchParams>[1], scope: DeskSection | "all") {
+  const names = paymentFocusParamNames(scope);
+  if (!names.some((name) => searchParams.has(name))) return;
+  const next = new URLSearchParams(searchParams);
+  for (const name of names) next.delete(name);
+  setSearchParams(next, { replace: true });
+}
+
+function FocusedPaymentNotice({ title, body, backTo, backLabel }: { title: string; body: string; backTo: string; backLabel: string }) {
+  return (
+    <div className="space-y-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm">
+      <p className="font-medium text-[var(--ink)]">{title}</p>
+      <p className="text-[var(--muted)]">{body}</p>
+      <Link className="btn btn-secondary inline-block rounded-md px-3 py-2 text-sm no-underline" to={backTo}>{backLabel}</Link>
+    </div>
+  );
+}
+
+function ReconciliationPart({ data, onMessage, onSaved, scope }: { data: PaymentDesk; onMessage: (message: Notice) => void; onSaved: () => Promise<void>; scope: DeskSection }) {
   const services = useServices();
   const session = useSession();
   const features = new Set(session.user?.featureKeys ?? []);
@@ -126,15 +204,19 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
   const canReconcile = features.has("payments.reconcile");
   const client = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const returnTo = safeReturnTo(searchParams.get("returnTo"), "");
   const lists: Record<DeskSection, PaymentItem[]> = {
     QUOTED: canQuote ? data.awaitingQuote : [],
-    PENDING: canReconcile ? data.awaitingPayment : [],
-    PAID_PENDING: canReconcile ? data.awaitingReconciliation : [],
+    PENDING: canReconcile ? data.awaitingPayment.filter(isUnpaidQueuePayment) : [],
+    PAID_PENDING: canReconcile ? data.awaitingReconciliation.filter(isAccountingQueuePayment) : [],
   };
-  const sections = (["QUOTED", "PENDING", "PAID_PENDING"] as DeskSection[]).filter((key) => (
+  const sections = ([scope] as DeskSection[]).filter((key) => (
     key === "QUOTED" ? canQuote : canReconcile
   ));
-  const quotePaymentId = searchParams.get("quotePaymentId");
+  const focusId = readPaymentFocusId(searchParams, scope);
+  const focusedPayment = focusId ? findDeskPayment(data, focusId) : null;
+  const quotePaymentId = scope === "QUOTED" ? focusId : null;
   const [pending, setPending] = useState<{ row: PaymentItem; decision: PaymentDecision } | null>(null);
   const [extendRow, setExtendRow] = useState<PaymentItem | null>(null);
   const [quoteRow, setQuoteRow] = useState<PaymentItem | null>(() => (
@@ -144,6 +226,14 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
   const [viewing, setViewing] = useState<PaymentItem | null>(null);
   const [reconcileRow, setReconcileRow] = useState<PaymentItem | null>(null);
   const [remitNote, setRemitNote] = useState("");
+  const [unpaidKeyword, setUnpaidKeyword] = useState("");
+  const [unpaidStatus, setUnpaidStatus] = useState<UnpaidStatusFilter>("all");
+  const [selectedUnpaidIds, setSelectedUnpaidIds] = useState<string[]>([]);
+  const [batchExtendOpen, setBatchExtendOpen] = useState(false);
+  const unpaidFilterKey = `${unpaidKeyword}\t${unpaidStatus}`;
+  useEffect(() => {
+    setSelectedUnpaidIds([]);
+  }, [unpaidFilterKey]);
   useEffect(() => {
     if (!quotePaymentId) return;
     const row = data.awaitingQuote.find((item) => item.id === quotePaymentId);
@@ -151,6 +241,7 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
   }, [quotePaymentId, data.awaitingQuote]);
   async function submitReconcile() {
     if (!reconcileRow) return;
+    const startedHref = currentHref();
     setBusyId(reconcileRow.id);
     try {
       const saved = await services.confirmReconciliation({
@@ -159,30 +250,136 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
       });
       setReconcileRow(null);
       setRemitNote("");
-      onMessage(`已核帳${saved.assignedOfficerName ? `，已分派承辦 ${saved.assignedOfficerName}` : ""}。請至「確認合約內容」完成後業者才可申請。`);
+      onMessage(`已核帳${saved.assignedOfficerName ? `，已分派承辦 ${saved.assignedOfficerName}` : ""}。`);
       await onSaved();
       await invalidateWorkspaceDesk(client);
+      if (returnTo) navigateBackIfStillHere(navigate, returnTo, startedHref);
+      else if (currentHref() === startedHref) navigate(accountingQueuePath());
     } catch (error) {
       onMessage(failNotice(error instanceof ClientError ? error.message : "核帳失敗"));
     } finally {
       setBusyId(null);
     }
   }
+  const unpaidRows = isolateFocusedPayments(filterUnpaidRows(lists.PENDING, unpaidKeyword, unpaidStatus), focusId);
+  const showBatchUi = shouldLoadUnpaidBatchSelection(scope, focusId) && canReconcile;
+  const selectedUnpaidRows = showBatchUi ? unpaidRows.filter((row) => selectedUnpaidIds.includes(row.id)) : [];
+  const focusedAccounting = scope === "PAID_PENDING" && Boolean(focusId);
+  const focusedUnpaid = scope === "PENDING" && Boolean(focusId);
+  const focusedQuoted = scope === "QUOTED" && Boolean(focusId);
+  useEffect(() => {
+    if (!focusId) return;
+    setSelectedUnpaidIds([]);
+    setBatchExtendOpen(false);
+  }, [focusId]);
   return (
     <div className="space-y-6">
       {sections.length === 0 ? <Empty title="沒有可處理的付款" body="這個帳號沒有報價或核帳權限。" /> : null}
-      {sections.map((tab) => {
-        const rows = lists[tab];
+      {focusedAccounting ? (
+        <AccountingCasePage
+          payment={focusedPayment}
+          focusId={focusId ?? ""}
+          canReconcile={canReconcile}
+          plans={data.plans}
+          onSaved={onSaved}
+          onMessage={onMessage}
+          onReturnReceipt={() => focusedPayment && setPending({ row: focusedPayment, decision: "RETURN_RECEIPT" })}
+        />
+      ) : null}
+      {focusedUnpaid ? (
+        <FocusedUnpaidView
+          payment={focusedPayment}
+          focusId={focusId ?? ""}
+          canReconcile={canReconcile}
+          busyId={busyId}
+          onViewReceipt={() => focusedPayment && setViewing(focusedPayment)}
+          onExtend={() => focusedPayment && setExtendRow(focusedPayment)}
+          onVoid={() => focusedPayment && setPending({ row: focusedPayment, decision: "VOID" })}
+        />
+      ) : null}
+      {focusedQuoted ? (
+        <FocusedQuotedView
+          payment={focusedPayment}
+          focusId={focusId ?? ""}
+          canQuote={canQuote}
+          busyId={busyId}
+          onQuote={() => focusedPayment && setQuoteRow(focusedPayment)}
+          onReject={() => focusedPayment && setPending({ row: focusedPayment, decision: "REJECT_QUOTE" })}
+        />
+      ) : null}
+      {!focusedAccounting && !focusedUnpaid && !focusedQuoted ? sections.map((tab) => {
+        const rows = tab === "PENDING" ? unpaidRows : isolateFocusedPayments(lists[tab], focusId);
+        const showSelect = showBatchUi && tab === "PENDING";
         return (
           <section key={tab} className="space-y-3">
-            <h2 className="text-base font-semibold">{paymentDeskTabLabels[tab]}（{rows.length}）</h2>
-            {rows.length === 0 ? <Empty title={`沒有${paymentDeskTabLabels[tab]}`} body="有新資料時會出現在這裡。" /> : (
-              <DataTable columns={["業者", "方案", tab === "QUOTED" ? "目錄參考價" : "金額", tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間", "匯款單號", "操作"]}>
+            <h2 className="text-base font-semibold">共 {rows.length} 筆</h2>
+            {tab === "PENDING" && canReconcile ? (
+              <div className="flex flex-wrap items-end gap-3">
+                <Field label="搜尋">
+                  <TextInput value={unpaidKeyword} onChange={(event) => setUnpaidKeyword(event.target.value)} placeholder="案件編號、業者、方案、匯款單號" />
+                </Field>
+                <Field label="狀態">
+                  <SelectInput value={unpaidStatus} onChange={(event) => setUnpaidStatus(event.target.value as UnpaidStatusFilter)}>
+                    <option value="all">全部未付款</option>
+                    <option value="PENDING">尚未付款</option>
+                    <option value="RECEIPT_RETURNED">證明已退回</option>
+                  </SelectInput>
+                </Field>
+                {showBatchUi ? (
+                  <Button
+                    variant="secondary"
+                    disabled={selectedUnpaidRows.length === 0 || busyId !== null}
+                    onClick={() => setBatchExtendOpen(true)}
+                  >
+                    批次展延（{selectedUnpaidRows.length}）
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {rows.length === 0 ? <Empty title={`沒有${paymentDeskTabLabels[tab]}`} /> : (
+              <DataTable columns={[
+                ...(showSelect ? [""] : []),
+                "案件編號",
+                "業者",
+                "方案",
+                tab === "QUOTED" ? "目錄參考價" : "金額",
+                tab === "QUOTED" ? "申請時間" : tab === "PENDING" ? "繳費期限" : "上傳時間",
+                "匯款單號",
+                "操作",
+              ]}>
+                {showSelect ? (
+                  <tr className={tableRowClass}>
+                    <td className="p-3">
+                      <input
+                        type="checkbox"
+                        aria-label="全選目前篩選的未付款"
+                        checked={rows.length > 0 && rows.every((row) => selectedUnpaidIds.includes(row.id))}
+                        onChange={(event) => setSelectedUnpaidIds(event.target.checked ? rows.map((row) => row.id) : [])}
+                      />
+                    </td>
+                    <td className="p-3 text-sm text-[var(--muted)]" colSpan={7}>全選目前清單</td>
+                  </tr>
+                ) : null}
                 {rows.map((row) => (
                   <tr key={row.id} className={tableRowClass}>
+                    {showSelect ? (
+                      <td className="p-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`選取 ${row.organizationName}`}
+                          checked={selectedUnpaidIds.includes(row.id)}
+                          onChange={(event) => {
+                            setSelectedUnpaidIds((current) => (
+                              event.target.checked ? [...current, row.id] : current.filter((id) => id !== row.id)
+                            ));
+                          }}
+                        />
+                      </td>
+                    ) : null}
+                    <td className="p-3 whitespace-nowrap"><CaseNoLink paymentId={row.id} caseNo={row.caseNo} /></td>
                     <td className="min-w-[10rem] p-3 font-medium"><OrgLink name={row.organizationName} organizationId={row.organizationId} /></td>
                     <td className="min-w-[8rem] p-3">{row.planName}</td>
-                    <td className="p-3 whitespace-nowrap">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</td>
+                    <td className="p-3 whitespace-nowrap">{tab === "QUOTED" ? quoteCatalogLabel(row) : (row.amount === 0 ? "免費" : formatTwd(row.amount))}</td>
                     <td className="p-3 whitespace-nowrap">{formatTaipei(tab === "QUOTED" ? row.createdAt : tab === "PENDING" ? row.dueAt : row.paidAt)}</td>
                     <td className="p-3 whitespace-nowrap">{row.slipNo ?? "—"}</td>
                     <td className="p-3">
@@ -195,7 +392,7 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
                         ) : null}
                         {tab === "PENDING" && canReconcile ? (
                           <>
-                            {row.status === "RECEIPT_RETURNED" ? <span className="text-sm text-[var(--muted)]">待補繳費證明</span> : null}
+                            {row.status === "RECEIPT_RETURNED" ? <span className="text-sm text-[var(--muted)]">未付款</span> : null}
                             {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看原單據</Button> : null}
                             <Button variant="secondary" disabled={busyId === row.id} onClick={() => setExtendRow(row)}>展延期限</Button>
                             <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "VOID" })}>改為未成立</Button>
@@ -204,8 +401,15 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
                         {tab === "PAID_PENDING" && canReconcile ? (
                           <>
                             {row.receiptUploaded ? <Button variant="ghost" onClick={() => setViewing(row)}>看單據</Button> : null}
-                            <Button disabled={busyId === row.id} onClick={() => { setReconcileRow(row); setRemitNote(""); }}>核帳</Button>
-                            {row.receiptUploaded ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "RETURN_RECEIPT" })}>退回重傳</Button> : null}
+                            <Link className="btn btn-secondary rounded-md px-3 py-2 text-sm no-underline" to={`${accountingQueuePath(row.id, row.organizationId)}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`}>
+                              {accountingQueueActionLabel({
+                                paymentStatus: row.status,
+                                contractStatus: row.contractStatus ?? null,
+                                noticeStatus: row.noticeStatus ?? null,
+                                noticeRequired: row.noticeRequired === true,
+                              })}
+                            </Link>
+                            {canReturnPaymentReceipt(row, canReconcile) ? <Button variant="ghost" disabled={busyId === row.id} onClick={() => setPending({ row, decision: "RETURN_RECEIPT" })}>退回重傳</Button> : null}
                           </>
                         ) : null}
                       </div>
@@ -216,16 +420,22 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
             )}
           </section>
         );
-      })}
+      }) : null}
       {viewing ? <ReceiptPreview paymentId={viewing.id} title={`繳費單據：${viewing.organizationName} · ${viewing.planName}`} onClose={() => setViewing(null)} /> : null}
       {reconcileRow ? (
         <Modal title={`核帳：${reconcileRow.organizationName}`} onClose={() => { setReconcileRow(null); setRemitNote(""); }}>
           <div className="space-y-3">
             <p className="text-sm">{reconcileRow.planName} · {reconcileRow.amount === 0 ? "免費" : formatTwd(reconcileRow.amount)}{reconcileRow.slipNo ? ` · ${reconcileRow.slipNo}` : ""}</p>
+            <p className="text-sm text-[var(--muted)]">上傳時間：{formatTaipei(reconcileRow.paidAt)}{reconcileRow.receiptName ? ` · ${reconcileRow.receiptName}` : ""}</p>
+            {reconcileRow.receiptUploaded ? (
+              <Button variant="ghost" onClick={() => setViewing(reconcileRow)}>看單據</Button>
+            ) : (
+              <p className="text-sm text-[var(--muted)]">尚未上傳繳費單據。</p>
+            )}
             <Field label="匯款備註（選填）" hint="可記錄實際匯款資訊；不填也可以直接完成。">
               <TextArea value={remitNote} onChange={(event) => setRemitNote(event.target.value)} rows={3} placeholder="例如匯款人、帳號末五碼、入帳日期" />
             </Field>
-            <p className="text-sm text-[var(--muted)]">此頁只完成核帳並分派承辦。合約內容請到「確認合約內容」頁處理；確認後業者才可申請，已核定後須確認效期才送約。</p>
+            <p className="text-sm text-[var(--muted)]">核帳成功後會分派承辦，並依方案產生空白合約。</p>
             <div className="flex flex-wrap gap-2">
               <Button disabled={busyId === reconcileRow.id} onClick={() => void submitReconcile()}>
                 {busyId === reconcileRow.id ? "核帳中…" : "確認核帳"}
@@ -239,22 +449,18 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
         <QuoteApproveModal
           row={quoteRow}
           onClose={() => {
+            const startedHref = currentHref();
             setQuoteRow(null);
-            if (searchParams.has("quotePaymentId")) {
-              const next = new URLSearchParams(searchParams);
-              next.delete("quotePaymentId");
-              setSearchParams(next, { replace: true });
-            }
+            if (returnTo) navigateBackIfStillHere(navigate, returnTo, startedHref);
+            else clearFocusParams(searchParams, setSearchParams, scope);
           }}
           onDone={async (text) => {
+            const startedHref = currentHref();
             setQuoteRow(null);
-            if (searchParams.has("quotePaymentId")) {
-              const next = new URLSearchParams(searchParams);
-              next.delete("quotePaymentId");
-              setSearchParams(next, { replace: true });
-            }
             onMessage(text);
             await onSaved();
+            if (returnTo) navigateBackIfStillHere(navigate, returnTo, startedHref);
+            else clearFocusParams(searchParams, setSearchParams, scope);
           }}
           onError={(text) => onMessage(failNotice(text))}
           onBusy={(id) => setBusyId(id)}
@@ -265,12 +471,26 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
           row={extendRow}
           onClose={() => setExtendRow(null)}
           onDone={async (text) => {
+            const startedHref = currentHref();
             setExtendRow(null);
             onMessage(text);
             await onSaved();
+            navigateBackIfStillHere(navigate, returnTo, startedHref);
           }}
           onError={(text) => onMessage(failNotice(text))}
           onBusy={(id) => setBusyId(id)}
+        />
+      ) : null}
+      {batchExtendOpen && showBatchUi ? (
+        <BatchExtendDueModal
+          rows={selectedUnpaidRows}
+          onClose={() => setBatchExtendOpen(false)}
+          onFinished={async (text) => {
+            setBatchExtendOpen(false);
+            setSelectedUnpaidIds([]);
+            onMessage(text);
+            await onSaved();
+          }}
         />
       ) : null}
       {pending ? (
@@ -279,14 +499,255 @@ function ReconciliationPart({ data, onMessage, onSaved }: { data: PaymentDesk; o
           decision={pending.decision}
           onClose={() => setPending(null)}
           onDone={async (text) => {
+            const startedHref = currentHref();
             setPending(null);
             onMessage(text);
             await onSaved();
+            navigateBackIfStillHere(navigate, returnTo, startedHref);
           }}
           onError={(text) => onMessage(failNotice(text))}
         />
       ) : null}
     </div>
+  );
+}
+
+function FocusedQuotedView({
+  payment,
+  focusId,
+  canQuote,
+  busyId,
+  onQuote,
+  onReject,
+}: {
+  payment: PaymentItem | null;
+  focusId: string;
+  canQuote: boolean;
+  busyId: string | null;
+  onQuote: () => void;
+  onReject: () => void;
+}) {
+  if (!payment) {
+    return <FocusedPaymentNotice title="找不到這筆付款" body={`付款編號 ${focusId} 不在目前未核案件資料中。`} backTo={quotedQueuePath()} backLabel="回未核案件清單" />;
+  }
+  if (payment.status !== "QUOTED") {
+    return (
+      <FocusedPaymentNotice
+        title="這筆不是未核案件"
+        body={`這筆目前是${paymentStatusText(payment.status)}。未核案件頁不會混入其他付款。`}
+        backTo={isAccountingQueuePayment(payment) ? accountingQueuePath(payment.id, payment.organizationId) : isUnpaidQueuePayment(payment) ? unpaidQueuePath(payment.id) : quotedQueuePath()}
+        backLabel={isAccountingQueuePayment(payment) ? "前往這筆未核付款" : isUnpaidQueuePayment(payment) ? "前往這筆未付款" : "回未核案件清單"}
+      />
+    );
+  }
+  return (
+    <Card className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold">單案未核案件</h2>
+        </div>
+        <Link className="text-sm text-[var(--link)] underline" to={safeReturnTo(new URLSearchParams(window.location.search).get("returnTo"), quotedQueuePath())}>取消</Link>
+      </div>
+      <DataTable columns={["案件編號", "業者", "方案", "目錄參考價", "申請時間"]}>
+        <tr className={tableRowClass}>
+          <td className="p-3 whitespace-nowrap"><CaseNoLink paymentId={payment.id} caseNo={payment.caseNo} /></td>
+          <td className="min-w-[10rem] p-3 font-medium"><OrgLink name={payment.organizationName} organizationId={payment.organizationId} /></td>
+          <td className="min-w-[8rem] p-3">{payment.planName}</td>
+          <td className="p-3 whitespace-nowrap">{quoteCatalogLabel(payment)}</td>
+          <td className="p-3 whitespace-nowrap">{formatTaipei(payment.createdAt)}</td>
+        </tr>
+      </DataTable>
+      {canQuote ? (
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={busyId === payment.id} onClick={onQuote}>查看申請並報價</Button>
+          <Button variant="ghost" disabled={busyId === payment.id} onClick={onReject}>不核准</Button>
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
+function FocusedUnpaidView({
+  payment,
+  focusId,
+  canReconcile,
+  busyId,
+  onViewReceipt,
+  onExtend,
+  onVoid,
+}: {
+  payment: PaymentItem | null;
+  focusId: string;
+  canReconcile: boolean;
+  busyId: string | null;
+  onViewReceipt: () => void;
+  onExtend: () => void;
+  onVoid: () => void;
+}) {
+  const [searchParams] = useSearchParams();
+  const backTo = safeReturnTo(searchParams.get("returnTo"), unpaidQueuePath());
+  if (!payment) {
+    return <FocusedPaymentNotice title="找不到這筆付款" body={`付款編號 ${focusId} 不在目前未付款資料中。`} backTo={backTo} backLabel="取消" />;
+  }
+  if (!isUnpaidQueuePayment(payment)) {
+    const accounting = isAccountingQueuePayment(payment);
+    return (
+      <FocusedPaymentNotice
+        title="這筆不是未付款"
+        body={`這筆目前是${paymentStatusText(payment.status)}。未付款頁不會混入未核付款。`}
+        backTo={accounting ? accountingQueuePath(payment.id) : backTo}
+        backLabel={accounting ? "前往這筆未核付款" : "取消"}
+      />
+    );
+  }
+  return (
+    <Card className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold">單案未付款</h2>
+        </div>
+        <Link className="text-sm text-[var(--link)] underline" to={backTo}>取消</Link>
+      </div>
+      <DataTable columns={["案件編號", "業者", "方案", "金額", "繳費期限", "匯款單號"]}>
+        <tr className={tableRowClass}>
+          <td className="p-3 whitespace-nowrap"><CaseNoLink paymentId={payment.id} caseNo={payment.caseNo} /></td>
+          <td className="min-w-[10rem] p-3 font-medium"><OrgLink name={payment.organizationName} organizationId={payment.organizationId} /></td>
+          <td className="min-w-[8rem] p-3">{payment.planName}</td>
+          <td className="p-3 whitespace-nowrap">{payment.amount === 0 ? "免費" : formatTwd(payment.amount)}</td>
+          <td className="p-3 whitespace-nowrap">{formatTaipei(payment.dueAt)}</td>
+          <td className="p-3 whitespace-nowrap">{payment.slipNo ?? "—"}</td>
+        </tr>
+      </DataTable>
+      {canReconcile ? (
+        <div className="flex flex-wrap gap-2">
+          {payment.status === "RECEIPT_RETURNED" ? <span className="text-sm text-[var(--muted)]">未付款</span> : null}
+          {payment.receiptUploaded ? <Button variant="ghost" onClick={onViewReceipt}>看原單據</Button> : null}
+          <Button variant="secondary" disabled={busyId === payment.id} onClick={onExtend}>展延期限</Button>
+          <Button variant="ghost" disabled={busyId === payment.id} onClick={onVoid}>改為未成立</Button>
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
+function BatchExtendDueModal({
+  rows,
+  onClose,
+  onFinished,
+}: {
+  rows: PaymentItem[];
+  onClose: () => void;
+  onFinished: (message: string) => Promise<void>;
+}) {
+  const services = useServices();
+  const today = taipeiDateString();
+  const minDueOn = defaultBatchExtendDueOn(rows, today);
+  const [dueOn, setDueOn] = useState(minDueOn);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState<BatchExtendResultRow[] | null>(null);
+  const preview = previewBatchExtend(rows, dueOn, today);
+  const extendCount = preview.filter((row) => row.action === "extend").length;
+  async function confirmExtend() {
+    setBusy(true);
+    const next: BatchExtendResultRow[] = [];
+    for (const item of preview) {
+      if (item.action === "skip") {
+        next.push({
+          id: item.id,
+          organizationName: item.organizationName,
+          planName: item.planName,
+          outcome: "skip",
+          detail: item.skipReason ?? "略過",
+        });
+        continue;
+      }
+      const row = rows.find((candidate) => candidate.id === item.id);
+      if (!row) {
+        next.push({
+          id: item.id,
+          organizationName: item.organizationName,
+          planName: item.planName,
+          outcome: "skip",
+          detail: "這筆已不在目前選取清單",
+        });
+        continue;
+      }
+      try {
+        const saved = await services.extendPaymentDue({
+          paymentId: row.id,
+          expectedStatus: row.status === "RECEIPT_RETURNED" ? "RECEIPT_RETURNED" : "PENDING",
+          dueOn,
+          note: note.trim(),
+        });
+        next.push({
+          id: row.id,
+          organizationName: row.organizationName,
+          planName: row.planName,
+          outcome: "success",
+          detail: `已展延至 ${formatTaipei(saved.dueAt)}`,
+        });
+      } catch (error) {
+        next.push({
+          id: row.id,
+          organizationName: row.organizationName,
+          planName: row.planName,
+          outcome: "fail",
+          detail: error instanceof ClientError ? error.message : "無法展延期限",
+        });
+      }
+    }
+    setResults(next);
+    setBusy(false);
+  }
+  const summary = results ? summarizeBatchExtendResults(results) : null;
+  return (
+    <Modal title="批次展延繳費期限" onClose={busy ? () => undefined : onClose} wide>
+      <div className="space-y-3">
+        <p className="text-sm text-[var(--muted)]">先預覽每一筆會展延或略過，確認後才逐筆呼叫既有展延。不會自動改為未成立。</p>
+        {results ? (
+          <>
+            <p className="text-sm">成功 {summary?.success ?? 0} 筆、失敗 {summary?.fail ?? 0} 筆、略過 {summary?.skip ?? 0} 筆。</p>
+            <DataTable columns={["業者", "方案", "結果", "說明"]}>
+              {results.map((row) => (
+                <tr key={row.id} className={tableRowClass}>
+                  <td className="p-3">{row.organizationName}</td>
+                  <td className="p-3">{row.planName}</td>
+                  <td className="p-3">{row.outcome === "success" ? "成功" : row.outcome === "fail" ? "失敗" : "略過"}</td>
+                  <td className="p-3">{row.detail}</td>
+                </tr>
+              ))}
+            </DataTable>
+            <Button onClick={() => void onFinished(`批次展延完成：成功 ${summary?.success ?? 0}、失敗 ${summary?.fail ?? 0}、略過 ${summary?.skip ?? 0}。`)}>完成</Button>
+          </>
+        ) : (
+          <>
+            <Field label="展延後期限" required hint="必須晚於各筆目前繳費期限；無法展延的列會在預覽標成略過。">
+              <TextInput type="date" min={minDueOn} value={dueOn} onChange={(event) => setDueOn(event.target.value)} />
+            </Field>
+            <Field label="備註（選填）" hint="會寫入各筆付款備註與操作紀錄。">
+              <TextInput value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如業者來電申請展延一週" maxLength={200} />
+            </Field>
+            <DataTable columns={["案件編號", "業者", "目前期限", "預覽"]}>
+              {preview.map((row) => (
+                <tr key={row.id} className={tableRowClass}>
+                  <td className="p-3 whitespace-nowrap"><CaseNoLink paymentId={row.id} caseNo={row.caseNo} /></td>
+                  <td className="p-3">{row.organizationName}</td>
+                  <td className="p-3 whitespace-nowrap">{formatTaipei(row.currentDueAt)}</td>
+                  <td className="p-3">{row.action === "extend" ? `將展延至 ${row.dueOn}` : row.skipReason}</td>
+                </tr>
+              ))}
+            </DataTable>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={busy || extendCount === 0} onClick={() => void confirmExtend()}>
+                {busy ? "展延中…" : `確認展延 ${extendCount} 筆`}
+              </Button>
+              <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -299,23 +760,24 @@ function QuoteApproveModal({ row, onClose, onDone, onError, onBusy }: {
 }) {
   const services = useServices();
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
-  const [amountText, setAmountText] = useState(String(row.amount));
+  const catalogAmount = suggestedVerificationQuoteAmount(row);
+  const [amountText, setAmountText] = useState(catalogAmount == null ? "" : String(catalogAmount));
   const [amountTouched, setAmountTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [surveyOpen, setSurveyOpen] = useState(false);
   const [surveyText, setSurveyText] = useState("");
   const amount = Number(amountText);
-  const amountOk = Number.isInteger(amount) && amount >= 0 && amount <= 9_999_999;
+  const amountOk = amountText !== "" && Number.isInteger(amount) && amount >= 0 && amount <= 9_999_999;
   const isRenewal = row.applicantSnapshot?.identityKind === "renew" || Boolean(row.applicantSnapshot?.renewalCaseId);
   const renewEligible = row.applicantSnapshot?.renewalDiscountEligible === true;
   const renewalCaseId = row.applicantSnapshot?.renewalCaseId;
   const discountPercent = setting.data?.renewalDiscountPercent ?? 0;
-  const discountedAmount = applyRenewalDiscountAmount(row.amount, discountPercent);
+  const discountedAmount = applyRenewalDiscountAmount(catalogAmount ?? 0, discountPercent);
   // 無異動續約：設定載入後預填折後價，讓核准畫面直接看到折扣結果。
   useEffect(() => {
-    if (!setting.data || !renewEligible || amountTouched) return;
-    setAmountText(String(applyRenewalDiscountAmount(row.amount, setting.data.renewalDiscountPercent)));
-  }, [setting.data, renewEligible, row.amount, amountTouched]);
+    if (!setting.data || !renewEligible || amountTouched || catalogAmount == null) return;
+    setAmountText(String(applyRenewalDiscountAmount(catalogAmount, setting.data.renewalDiscountPercent)));
+  }, [setting.data, renewEligible, catalogAmount, amountTouched]);
   return (
     <Modal title={`報價核准：${row.organizationName}`} onClose={onClose} wide>
       <div className="space-y-4">
@@ -334,10 +796,17 @@ function QuoteApproveModal({ row, onClose, onDone, onError, onBusy }: {
                 try {
                   const item = await services.adminRenewalCase(renewalCaseId);
                   const answers = item.surveyAnswers;
+                  const countryLines = RENEWAL_SURVEY_COUNTRIES.map((country, index) => {
+                    const prev = answers?.prevYearHeadcounts?.[index]?.trim() || "—";
+                    const curr = answers?.currYearHeadcounts?.[index]?.trim() || "—";
+                    return `${country}：去年 ${prev}／今年 ${curr}`;
+                  });
                   setSurveyText(
                     answers
                       ? [
-                        `狀態：${item.surveyStatus}`,
+                        `狀態：${renewalSurveyStatusLabels[item.surveyStatus] ?? item.surveyStatus}`,
+                        answers.noPrevYear ? "去年尚無接待紀錄" : "接待穆斯林人數",
+                        ...countryLines,
                         `人均消費：${answers.spend || "—"}`,
                         `人均停留：${answers.stay || "—"}`,
                         `服務：${(answers.services || []).join("、") || "—"}`,
@@ -357,24 +826,21 @@ function QuoteApproveModal({ row, onClose, onDone, onError, onBusy }: {
           </div>
         ) : null}
         <p className="text-sm text-[var(--muted)]">
-          目錄參考價 {row.amount === 0 ? "免費" : formatTwd(row.amount)}（僅供你參考；業者看不到）。匯款單會依下方實際報價產生。
+          目錄參考價 {quoteCatalogLabel(row)}（僅供你參考；業者看不到）。匯款單會依下方實際報價產生。
         </p>
         {isRenewal ? (
           <Card className="space-y-3 border-[var(--line)] bg-[var(--panel)] p-4">
             <h3 className="text-base font-semibold">續約折扣</h3>
-            <p className="text-sm text-[var(--muted)]">
-              折扣百分比來自「設定 → 續約折扣」。此處帶入計算；實際報價仍可手動調整。已核准單不會回寫。
-            </p>
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="目錄參考價">
-                <p className="py-2 text-sm font-medium">{row.amount === 0 ? "免費" : formatTwd(row.amount)}</p>
+                <p className="py-2 text-sm font-medium">{quoteCatalogLabel(row)}</p>
               </Field>
-              <Field label="折扣百分比" hint="於全域設定調整。">
+              <Field label="折扣百分比">
                 <p className="py-2 text-sm font-medium">{setting.isLoading ? "載入中…" : `${discountPercent}%`}</p>
               </Field>
               <Field label="折後參考價">
                 <p className="py-2 text-sm font-medium">
-                  {setting.isLoading ? "載入中…" : row.amount === 0 && discountedAmount === 0 ? "免費" : formatTwd(discountedAmount)}
+                  {setting.isLoading ? "載入中…" : catalogAmount == null ? "待報價" : catalogAmount === 0 && discountedAmount === 0 ? "免費" : formatTwd(discountedAmount)}
                 </p>
               </Field>
             </div>
@@ -539,6 +1005,10 @@ function ReasonModal({ row, decision, onClose, onDone, onError }: {
             onClick={async () => {
               setBusy(true);
               try {
+                if (decision === "RETURN_RECEIPT" && row.status !== "PAID_PENDING") {
+                  onError("這個狀態不能做這個處理");
+                  return;
+                }
                 await services.reviewPayment({ paymentId: row.id, expectedStatus: row.status, decision, note });
                 await onDone(decision === "RETURN_RECEIPT" ? `已退回 ${row.organizationName} 的單據。` : `${row.organizationName} 的「${row.planName}」已改為未成立。`);
               } catch (error) {

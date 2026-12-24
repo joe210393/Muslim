@@ -1,8 +1,8 @@
 import { companyTrainingRequestStatusLabels, courseDeliveryLabels, type BasicTrainingStatus } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router";
-import { useServices } from "../../app/session";
+import { Link, useSearchParams } from "react-router";
+import { useServices, useSession } from "../../app/session";
 import { YoutubeWatchPlayer } from "../../components/YoutubeWatchPlayer";
 import { Button, Card, Empty, ErrorText, Field, SelectInput, TextArea, TextInput } from "../../components/ui";
 import { ClientError } from "../../services/types";
@@ -12,10 +12,28 @@ function clock(seconds: number) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+function publicTrainingDescription(text: string | null | undefined) {
+  return String(text ?? "")
+    .replaceAll("示範設定。", "")
+    .replaceAll("正式教材待甲方提供後替換。", "")
+    .replaceAll("正式流程說明待確認。", "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function BasicTrainingGate({ children }: { children: (data: BasicTrainingStatus) => ReactNode }) {
   const services = useServices();
-  const payments = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
-  const unlocked = payments.data?.serviceUnlocked === true;
+  const session = useSession();
+  const [params] = useSearchParams();
+  const requestedPaymentId = params.get("paymentId") ?? "";
+  const payments = useQuery({ queryKey: ["my-payments", session.user?.id], queryFn: () => services.myPayments(), refetchOnMount: "always" });
+  const requestedPayment = (payments.data?.payments ?? []).find((item) => item.id === requestedPaymentId);
+  const caseLocked = Boolean(
+    requestedPaymentId
+    && payments.isSuccess
+    && (!requestedPayment || requestedPayment.pipelineUnlocked !== true),
+  );
+  const unlocked = payments.data?.serviceUnlocked === true && !caseLocked;
   const status = useQuery({
     queryKey: ["basic-training"],
     queryFn: () => services.basicTrainingStatus(),
@@ -25,9 +43,9 @@ function BasicTrainingGate({ children }: { children: (data: BasicTrainingStatus)
   if (payments.isSuccess && !unlocked) {
     return (
       <Card className="space-y-2 text-sm">
-        <p className="font-medium">請先完成方案付款與核帳</p>
-        <p className="text-[var(--muted)]">核帳完成後才能觀看驗證須知。</p>
-        <Link className="text-[var(--link)]" to="/portal/payments">前往選方案</Link>
+        <p className="font-medium">請先完成方案付款、核帳與通知</p>
+        <p className="text-[var(--muted)]">通知發送成功後才能觀看驗證須知。</p>
+        <Link className="text-[var(--link)]" to="/portal/cases">前往驗證歷程</Link>
       </Card>
     );
   }
@@ -44,27 +62,24 @@ export function BasicTrainingVideosPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">驗證須知</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">觀看必做影片達標即可。沒有證書、時數或測驗。</p>
       </div>
       <BasicTrainingGate>
         {(data) => (
           <>
-            {data.modules.length === 0 ? <Empty title="尚無驗證須知影片" body="管理員建立後會出現在這裡。" /> : null}
+            {data.modules.length === 0 ? <Empty title="尚無驗證須知影片" /> : null}
             {data.passed ? (
               <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-                驗證須知已完成，可以進行後續申請。
+                驗證須知已完成。
               </p>
             ) : null}
             {data.modules.map((module) => {
               const watchedSeconds = module.watchedSeconds ?? 0;
               const durationSeconds = module.videoDurationSeconds ?? 0;
               const watchedPercent = durationSeconds > 0 ? Math.min(100, Math.round((watchedSeconds / durationSeconds) * 100)) : 0;
-              const passPercent = module.requiredWatchPercent;
-              const needSeconds = module.requiredWatchSeconds ?? null;
               return (
                 <Card key={module.id} className="space-y-2">
-                  <h2 className="font-medium">{module.title}{module.isRequired ? "（必做）" : ""}</h2>
-                  {module.description ? <p className="whitespace-pre-wrap text-sm">{module.description}</p> : null}
+                  <h2 className="font-medium">{module.title}</h2>
+                  {publicTrainingDescription(module.description) ? <p className="whitespace-pre-wrap text-sm">{publicTrainingDescription(module.description)}</p> : null}
                   {module.youtubeUrl ? (
                     <YoutubeWatchPlayer
                       youtubeUrl={module.youtubeUrl}
@@ -86,10 +101,8 @@ export function BasicTrainingVideosPage() {
                     <p className="text-sm text-[var(--muted)]">此課尚未設定影片，請聯絡管理員。</p>
                   )}
                   <p className="text-sm text-[var(--muted)]">
-                    需觀看至少 {passPercent}%
-                    {needSeconds != null ? `（約 ${clock(needSeconds)}）` : ""}
-                    ；目前 {watchedPercent}%（{clock(watchedSeconds)}{durationSeconds ? `／${clock(durationSeconds)}` : ""}）。
-                    {module.completed ? " 系統已標示完成。" : " 請播放至達標，系統會自動標示。"}
+                    目前 {watchedPercent}%（{clock(watchedSeconds)}{durationSeconds ? `／${clock(durationSeconds)}` : ""}）。
+                    {module.completed ? " 系統已標示完成。" : ""}
                   </p>
                   {module.hasMaterial ? (
                     <Button variant="secondary" onClick={async () => {

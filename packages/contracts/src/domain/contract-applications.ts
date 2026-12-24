@@ -19,6 +19,7 @@ const OPEN_APPLICATION_STATUSES = new Set<ApplicationStatus>([
   ApplicationStatus.SECOND_REVIEW,
   ApplicationStatus.FINAL_REVIEW,
   ApplicationStatus.NEED_SUPPLEMENT,
+  ApplicationStatus.SUPPLEMENT_REVIEW,
   ApplicationStatus.APPROVED,
 ]);
 

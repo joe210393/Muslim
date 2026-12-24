@@ -20,7 +20,7 @@ describe("API 基本隔離", () => {
   });
 
   it("業者可以登入並看到自己的案件，不能讀取他案", async () => {
-    const { agent, token, response } = await login("applicant01@example.test");
+    const { agent, token, response } = await login("applicant001@example.test");
     expect(response.status).toBe(200);
     const list = await agent.get("/api/v1/applications").set("x-csrf-token", token);
     expect(list.status).toBe(200);
@@ -30,22 +30,69 @@ describe("API 基本隔離", () => {
   });
 
   it("草稿可以只存部分資料", async () => {
-    const { agent, token } = await login("applicant01@example.test");
+    const { agent, token } = await login("applicant001@example.test");
     const categories = await agent.get("/api/v1/application-categories");
-    const categoryId = categories.body.data[0].id as string;
-    const created = await agent.post("/api/v1/applications").set("x-csrf-token", token).send({ categoryId });
-    expect(created.status).toBe(200);
-    const saved = await agent.patch(`/api/v1/applications/${created.body.data.id}`).set("x-csrf-token", token).send({
-      expectedVersion: created.body.data.version,
+    const payments = await agent.get("/api/v1/payments");
+    const applications = await agent.get("/api/v1/applications");
+    expect(payments.status).toBe(200);
+    expect(applications.status).toBe(200);
+
+    const paymentRows = (payments.body.data?.payments ?? []) as Array<{
+      id: string;
+      status: string;
+      caseNo?: string | null;
+      applicantSnapshot?: { categoryCode?: string | null } | null;
+    }>;
+    const applicationRows = (applications.body.data ?? []) as Array<{ id: string; status: string; version: number; applicationNo: string }>;
+    const paidUnused = paymentRows.find((item) => item.status === "PAID" && !applicationRows.some((app) => app.applicationNo === item.caseNo));
+
+    let draftId: string;
+    let draftVersion: number;
+    if (paidUnused) {
+      const categoryCode = paidUnused.applicantSnapshot?.categoryCode;
+      const category = (categories.body.data as Array<{ id: string; code: string }>).find((item) => item.code === categoryCode)
+        ?? (categories.body.data as Array<{ id: string; code: string }>).find((item) => item.code === "CAT_03");
+      expect(category).toBeTruthy();
+      const created = await agent.post("/api/v1/applications").set("x-csrf-token", token).send({ categoryId: category!.id });
+      expect(created.status).toBe(200);
+      draftId = created.body.data.id as string;
+      draftVersion = created.body.data.version as number;
+    } else {
+      const existing = applicationRows.find((item) => item.status === "DRAFT");
+      expect(existing).toBeTruthy();
+      draftId = existing!.id;
+      draftVersion = existing!.version;
+    }
+
+    const unmatched = await agent.post("/api/v1/applications").set("x-csrf-token", token).send({
+      categoryId: (categories.body.data as Array<{ id: string; code: string }>).find((item) => item.code === "CAT_01K")!.id,
+    });
+    expect(unmatched.status).toBe(400);
+
+    const saved = await agent.patch(`/api/v1/applications/${draftId}`).set("x-csrf-token", token).send({
+      expectedVersion: draftVersion,
       siteName: "部分草稿場所",
     });
     expect(saved.status).toBe(200);
-    const again = await agent.get(`/api/v1/applications/${created.body.data.id}`);
+    const again = await agent.get(`/api/v1/applications/${draftId}`);
     expect(again.body.data.siteName).toBe("部分草稿場所");
-    const submit = await agent.post(`/api/v1/applications/${created.body.data.id}/submit`).set("x-csrf-token", token).send({
+    const submit = await agent.post(`/api/v1/applications/${draftId}/submit`).set("x-csrf-token", token).send({
       expectedVersion: saved.body.data.version,
       requestId: crypto.randomUUID(),
     });
     expect(submit.status).toBe(400);
+  });
+
+  it("未登入不能切換驗收帳號，已登入示範帳可以切換", async () => {
+    const guest = request.agent(app);
+    const csrf = await guest.get("/api/v1/auth/csrf");
+    const guestToken = csrf.body.data.csrfToken as string;
+    const denied = await guest.post("/api/v1/auth/demo-switch").set("x-csrf-token", guestToken).send({ email: "admin@example.test" });
+    expect(denied.status).toBe(401);
+
+    const { agent, token } = await login("applicant001@example.test");
+    const switched = await agent.post("/api/v1/auth/demo-switch").set("x-csrf-token", token).send({ email: "admin@example.test" });
+    expect(switched.status).toBe(200);
+    expect(switched.body.data.user.email).toBe("admin@example.test");
   });
 });

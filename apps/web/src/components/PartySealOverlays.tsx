@@ -168,6 +168,8 @@ export function PartySealOverlays({ rootRef, seals, editable = false, watchKey =
         />
       );
     }
+    // 空白合約預覽不得出現業主大小章佔位；僅範本排版可拖曳時顯示文字圈。
+    if (!editable) return null;
     return (
       <span key={kind} className={className} style={style} onPointerDown={onDown}>
         {isCompany ? "公司大章" : "負責人小章"}

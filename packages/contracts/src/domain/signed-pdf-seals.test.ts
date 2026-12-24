@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { paintContract, type ContractPainter } from "../index";
+import { ownerSealPlacementsFromContract, paintContract, type ContractPainter } from "../index";
 
 const PARTIES_BODY = `
 <section data-contract-parties="true" class="contract-parties">
@@ -76,5 +76,27 @@ describe("合約 PDF 大小章位置", () => {
     const person = seals.find((item) => item.kind === "person")!;
     expect(person.x).toBeLessThan(company.x + company.size);
     expect(Math.abs(person.y - company.y)).toBeLessThan(40);
+  });
+
+  it("正式套印沿用甲方欄百分比，不再用整頁右下經驗座標", () => {
+    const layout = { companySealX: 65.78, companySealY: 0, personSealX: 71.86, personSealY: 67.64 };
+    const seals = ownerSealPlacementsFromContract({
+      title: "測試合約",
+      contractNo: "CT-TEST",
+      body: PARTIES_BODY,
+      sealLayout: layout,
+    });
+    const company = seals.find((item) => item.kind === "company");
+    const person = seals.find((item) => item.kind === "person");
+    expect(company).toBeTruthy();
+    expect(person).toBeTruthy();
+    const margin = 108;
+    const contentWidth = 1240 - margin * 2;
+    const colWidth = Math.floor((contentWidth - 64) / 2);
+    expect(company!.x).toBeCloseTo(margin + (colWidth * layout.companySealX) / 100, 5);
+    expect(company!.x).toBeLessThan(margin + colWidth);
+    expect(person!.x).toBeLessThan(margin + colWidth + 40);
+    expect(company!.y).toBeLessThan(400);
+    expect(person!.y).toBeLessThan(700);
   });
 });

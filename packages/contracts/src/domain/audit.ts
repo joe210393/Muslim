@@ -29,11 +29,15 @@ const ACTIONS: Record<string, { category: AuditCategory; label: string }> = {
   APPROVE: { category: "APPLICATION", label: "核定" },
   REQUEST_SUPPLEMENT: { category: "APPLICATION", label: "要求補件" },
   RESUBMIT: { category: "APPLICATION", label: "補件送回" },
+  ACCEPT_SUPPLEMENT: { category: "APPLICATION", label: "補件核可" },
+  SITE_REVIEW_SCHEDULE_UPDATE: { category: "APPLICATION", label: "調整複審時間" },
   REJECT: { category: "APPLICATION", label: "退件" },
   ASSIGN: { category: "APPLICATION", label: "指派承辦" },
+  LEARNING_REPORT: { category: "APPLICATION", label: "回報學習完成" },
   DELETE_DRAFT: { category: "APPLICATION", label: "刪除草稿" },
   CONTRACT_ISSUE: { category: "CONTRACT", label: "發出合約" },
   CONTRACT_AWAIT_TERM_CONFIRM: { category: "CONTRACT", label: "待確認合約效期" },
+  CONTRACT_LINK_ON_APPROVAL: { category: "CONTRACT", label: "核定後綁定合約" },
   CONTRACT_TERM_CONFIRM_SKIPPED: { category: "CONTRACT", label: "核定後尚無待確認合約" },
   CONTRACT_REVISE: { category: "CONTRACT", label: "修改合約" },
   CONTRACT_RECALL: { category: "CONTRACT", label: "收回合約" },
@@ -76,6 +80,10 @@ const ACTIONS: Record<string, { category: AuditCategory; label: string }> = {
   PAYMENT_RECORD: { category: "PAYMENT", label: "登錄付款" },
   PAYMENT_CHECKOUT: { category: "PAYMENT", label: "建立綠界訂單" },
   PAYMENT_ECPAY: { category: "PAYMENT", label: "綠界付款完成" },
+  PAYMENT_RECEIPT_UPLOAD: { category: "PAYMENT", label: "上傳付款證明" },
+  PAYMENT_EXTEND_DUE: { category: "PAYMENT", label: "展延繳費期限" },
+  PAYMENT_EXPIRE: { category: "PAYMENT", label: "付款逾期" },
+  PAYMENT_ACCOUNTING_NOTICE: { category: "PAYMENT", label: "發送核帳通知" },
   SEED_DEMO: { category: "SYSTEM", label: "寫入示範資料" },
   INTEGRATION_UPDATE: { category: "SYSTEM", label: "更新串接" },
 };
@@ -116,7 +124,7 @@ export function auditEntityLabel(entityType: string) {
 }
 
 export function auditCategoryDetail(key: string) {
-  return AUDIT_CATEGORIES.find((item) => item.key === key)?.detail ?? "最近一個月的全部操作。";
+  return AUDIT_CATEGORIES.find((item) => item.key === key)?.detail ?? "只保留最近 30 天。";
 }
 
 export function auditActionsIn(category: AuditCategory) {

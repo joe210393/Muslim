@@ -254,12 +254,13 @@ function tick(key: string, label: string, helpText?: string): CategoryField {
 function kitchenFamilyDefinition(
   applyOptions: Array<[string, string]>,
   helpSuffix: string,
+  staffRole: "餐廳" | "廚房" = "餐廳",
 ): CategoryDefinition {
   return {
     schemaVersion: 1,
     helpText: `${FORM_NOTE}${helpSuffix}`,
     fields: [
-      choice("applyType", "申請項目", applyOptions, applyOptions.length > 1 ? "請擇一。" : "本申請表已對應選方案類別。"),
+      choice("applyType", "申請項目", applyOptions, applyOptions.length > 1 ? undefined : "本申請表已對應選方案類別。"),
       tick("mealBreakfast", "早餐"),
       tick("mealLunch", "午餐"),
       tick("mealDinner", "晚餐"),
@@ -267,14 +268,14 @@ function kitchenFamilyDefinition(
       tick("mealSnack", "點心"),
       ...certificateFields,
       ...staffFields,
-      text("managerName", "餐廳主管姓名"),
-      text("managerTitle", "餐廳主管職稱", false),
-      text("managerPhone", "餐廳主管電話", true, undefined, 30),
-      text("managerEmail", "餐廳主管信箱", true, undefined, 320),
-      text("chefName", "餐廳廚師姓名"),
-      text("chefTitle", "餐廳廚師職稱", false),
-      text("chefPhone", "餐廳廚師電話", true, undefined, 30),
-      text("chefEmail", "餐廳廚師信箱", true, undefined, 320),
+      text("managerName", `${staffRole}主管姓名`),
+      text("managerTitle", `${staffRole}主管職稱`, false),
+      text("managerPhone", `${staffRole}主管電話`, true, undefined, 30),
+      text("managerEmail", `${staffRole}主管信箱`, true, undefined, 320),
+      text("chefName", `${staffRole}廚師姓名`),
+      text("chefTitle", `${staffRole}廚師職稱`, false),
+      text("chefPhone", `${staffRole}廚師電話`, true, undefined, 30),
+      text("chefEmail", `${staffRole}廚師信箱`, true, undefined, 320),
       {
         ...meatChoice,
         requiredOnSubmit: false,
@@ -322,6 +323,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
     return kitchenFamilyDefinition(
       [["halal_kitchen", "Halal廚房：無餐飲內用座位"]],
       "欄位與附件依 Halal廚房申請表（對應選方案卡）。",
+      "廚房",
     );
   }
   if (code === "CAT_01R") {
@@ -344,7 +346,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
   }
   if (code === "CAT_02") {
     const productCountFields = [1, 2, 3, 4, 5, 6, 7].map((slot) =>
-      tick(`productCount${slot}`, `驗證項目 ${slot} 項`, "與選方案細項相同；1～7 擇一。"),
+      tick(`productCount${slot}`, `驗證項目 ${slot} 項`),
     );
     const productNameFields = [1, 2, 3, 4, 5, 6, 7].flatMap((slot) => {
       const when = checked(Array.from({ length: 8 - slot }, (_, index) => `productCount${slot + index}`));
@@ -368,7 +370,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
         choice("applyType", "產品類型", [
           ["food", "食品"],
           ["non_food", "非食品"],
-        ], "對應選方案細項的食品／非食品；已付款會自動帶入。"),
+        ]),
         ...productCountFields,
         ...certificateFields,
         text("oemName", "代工廠名稱", false, "沒有代工則免填", 200),
@@ -401,7 +403,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
         choice("applyType", "申請項目", [
           ["with_breakfast", "穆斯林友善旅宿（住宿含早餐）"],
           ["without_breakfast", "穆斯林友善旅宿（住宿不含早餐）"],
-        ], "請擇一。"),
+        ]),
         ...certificateFields,
         text("lodgingLicenseNo", "旅宿合法編號", true, undefined, 40),
         ...staffFields,
@@ -409,7 +411,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
         text("roomManagerTitle", "客房主管職稱", false),
         text("roomManagerPhone", "客房主管電話", true, undefined, 30),
         text("roomManagerEmail", "客房主管信箱", true, undefined, 320),
-        text("chefName", "餐廳廚師姓名", false, "空白表這欄沒有標必填"),
+        text("chefName", "餐廳廚師姓名", false),
         text("chefTitle", "餐廳廚師職稱", false),
         {
           ...meatChoice,
@@ -447,7 +449,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
       fields: [
         ...certificateFields,
         ...staffFields,
-        notes("productDetail", "商店販售之 Halal 商品一覽表", true, "每列寫一個商品名稱。"),
+        notes("productDetail", "商店販售之 Halal 商品一覽表", true, "每列寫一個商品名稱，至少五項。空行不計。"),
       ],
       attachmentRequirements: [
         file("registration_copy", "附件一：公司／商業設立登記影本"),
@@ -464,7 +466,7 @@ export function officialCategoryDefinition(code: string): CategoryDefinition {
       fields: [
         ...certificateFields,
         ...staffFields,
-        notes("itineraryDetail", "中英文旅遊行程路線兩條", true, "要有兩條路線，中文和英文都寫。"),
+        notes("itineraryDetail", "中英文旅遊行程路線兩條", true, "兩條路線都要有中文和英文。同一路線可分兩列，先寫中文再寫英文。"),
       ],
       attachmentRequirements: [
         file("registration_copy", "附件一：公司／商業設立登記影本"),

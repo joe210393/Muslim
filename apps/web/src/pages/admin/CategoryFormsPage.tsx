@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useServices } from "../../app/session";
 import { AdminPageHeader, Button, Card, ErrorText, Field, NoticeText, SelectInput, TextInput, confirmDelete, failNotice, type Notice } from "../../components/ui";
+import { TemplateShortcutBar } from "./TemplateShortcutBar";
 import { ClientError } from "../../services/types";
 
 const INPUT_TYPES: Array<{ value: CategoryField["inputType"]; label: string }> = [
@@ -90,9 +91,9 @@ export function CategoryFormsPage() {
 
   return (
     <div className="space-y-6">
+      <TemplateShortcutBar />
       <AdminPageHeader
         title="申請單管理"
-        description="每一張選方案類別卡各有一張申請表（Halal廚房／Halal餐廳／友善餐廳分開）。儲存草稿不會影響已建立的申請；正式完成後，新草稿與續約新案才用這一版。"
         actions={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => void persist("draft")}>儲存草稿</Button>

@@ -1,0 +1,488 @@
+{
+  "scope": "SECOND_REVIEW_ONLY",
+  "version": "2026-12-21-v1",
+  "sourceGroups": {
+    "d46e6f058187c4b279060f8ec3f339c690bdbbb48184440fd729c1be91664d56": [
+      "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品(1).docx",
+      "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品(2).docx",
+      "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品(3).docx",
+      "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品(4).docx",
+      "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品.docx"
+    ],
+    "0966c5c49fa95a3335b491e4bfc7d9b5ffbf8f1b5faba5f31fd41f6b55300adc": [
+      "3.穆斯林友善認證驗證檢查表_食品、旅行社(1).docx",
+      "3.穆斯林友善認證驗證檢查表_食品、旅行社.docx"
+    ]
+  },
+  "headerFields": [
+    "inspectionDate",
+    "organization",
+    "organizationSignature",
+    "inspectorSignature",
+    "applicationItem"
+  ],
+  "proposedAnswer": {
+    "result": null,
+    "note": ""
+  },
+  "proposedResultValues": [
+    "合格",
+    "不合格"
+  ],
+  "forms": [
+    {
+      "key": "hotel",
+      "order": 1,
+      "title": "旅館及民宿",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品.docx",
+      "sourceTable": 2,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目："
+      ],
+      "applicationItem": null,
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "hotel_01",
+          "order": 1,
+          "label": "免治馬桶或沖洗噴頭",
+          "sourceRow": 2
+        },
+        {
+          "id": "hotel_02",
+          "order": 2,
+          "label": "麥加方向指標之張貼",
+          "sourceRow": 3
+        },
+        {
+          "id": "hotel_03",
+          "order": 3,
+          "label": "禱告毯子數量/時間表",
+          "sourceRow": 4
+        },
+        {
+          "id": "hotel_04",
+          "order": 4,
+          "label": "人物或動物畫像及裝飾",
+          "sourceRow": 5
+        },
+        {
+          "id": "hotel_05",
+          "order": 5,
+          "label": "酒精類飲料",
+          "sourceRow": 6
+        },
+        {
+          "id": "hotel_06",
+          "order": 6,
+          "label": "Halal的點心/茶包/咖啡包",
+          "sourceRow": 7
+        },
+        {
+          "id": "hotel_07",
+          "order": 7,
+          "label": "成人頻道管理",
+          "sourceRow": 8
+        },
+        {
+          "id": "hotel_08",
+          "order": 8,
+          "label": "穆斯林友善客房之數量",
+          "sourceRow": 9
+        }
+      ]
+    },
+    {
+      "key": "meal_kitchen",
+      "order": 2,
+      "title": "餐點及廚房",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品.docx",
+      "sourceTable": 3,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目："
+      ],
+      "applicationItem": null,
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "meal_kitchen_01",
+          "order": 1,
+          "label": "Halal菜單",
+          "sourceRow": 2
+        },
+        {
+          "id": "meal_kitchen_02",
+          "order": 2,
+          "label": "食材及原物料",
+          "sourceRow": 3
+        },
+        {
+          "id": "meal_kitchen_03",
+          "order": 3,
+          "label": "烹調設備",
+          "sourceRow": 4
+        },
+        {
+          "id": "meal_kitchen_04",
+          "order": 4,
+          "label": "廚具與相關器具",
+          "sourceRow": 5
+        },
+        {
+          "id": "meal_kitchen_05",
+          "order": 5,
+          "label": "清潔用具及洗劑",
+          "sourceRow": 6
+        },
+        {
+          "id": "meal_kitchen_06",
+          "order": 6,
+          "label": "冷藏/凍冰箱及乾料倉庫",
+          "sourceRow": 7
+        },
+        {
+          "id": "meal_kitchen_07",
+          "order": 7,
+          "label": "穆斯林專用餐具",
+          "sourceRow": 8
+        },
+        {
+          "id": "meal_kitchen_08",
+          "order": 8,
+          "label": "用餐區",
+          "sourceRow": 9
+        }
+      ]
+    },
+    {
+      "key": "environment",
+      "order": 3,
+      "title": "友善環境",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品.docx",
+      "sourceTable": 4,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目："
+      ],
+      "applicationItem": null,
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "environment_01",
+          "order": 1,
+          "label": "祈禱室空間清潔",
+          "sourceRow": 2
+        },
+        {
+          "id": "environment_02",
+          "order": 2,
+          "label": "祈禱毯子數量",
+          "sourceRow": 3
+        },
+        {
+          "id": "environment_03",
+          "order": 3,
+          "label": "麥加方向指標之張貼",
+          "sourceRow": 4
+        },
+        {
+          "id": "environment_04",
+          "order": 4,
+          "label": "屏風之擺放",
+          "sourceRow": 5
+        },
+        {
+          "id": "environment_05",
+          "order": 5,
+          "label": "時鐘之擺放",
+          "sourceRow": 6
+        },
+        {
+          "id": "environment_06",
+          "order": 6,
+          "label": "鞋櫃及拖鞋",
+          "sourceRow": 7
+        },
+        {
+          "id": "environment_07",
+          "order": 7,
+          "label": "禮拜時間表之擺放",
+          "sourceRow": 8
+        },
+        {
+          "id": "environment_08",
+          "order": 8,
+          "label": "免治馬桶或沖洗噴頭",
+          "sourceRow": 9
+        },
+        {
+          "id": "environment_09",
+          "order": 9,
+          "label": "中英文祈禱室之標示",
+          "sourceRow": 10
+        }
+      ]
+    },
+    {
+      "key": "experience",
+      "order": 4,
+      "title": "體驗活動",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品.docx",
+      "sourceTable": 5,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目："
+      ],
+      "applicationItem": null,
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "experience_01",
+          "order": 1,
+          "label": "體驗活動使用之食/原物料",
+          "sourceRow": 2
+        },
+        {
+          "id": "experience_02",
+          "order": 2,
+          "label": "器具/器材",
+          "sourceRow": 3
+        },
+        {
+          "id": "experience_03",
+          "order": 3,
+          "label": "體驗活動使用之場地",
+          "sourceRow": 4
+        },
+        {
+          "id": "experience_04",
+          "order": 4,
+          "label": "操作步驟",
+          "sourceRow": 5
+        },
+        {
+          "id": "experience_05",
+          "order": 5,
+          "label": "中英文項目及價格",
+          "sourceRow": 6
+        },
+        {
+          "id": "experience_06",
+          "order": 6,
+          "label": "洗手間",
+          "sourceRow": 7
+        }
+      ]
+    },
+    {
+      "key": "shop",
+      "order": 5,
+      "title": "商店",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_住宿、餐廳、環境、商品.docx",
+      "sourceTable": 6,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目："
+      ],
+      "applicationItem": null,
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "shop_01",
+          "order": 1,
+          "label": "Halal商品之清單",
+          "sourceRow": 2
+        },
+        {
+          "id": "shop_02",
+          "order": 2,
+          "label": "Halal商品之陳列專用區",
+          "sourceRow": 3
+        },
+        {
+          "id": "shop_03",
+          "order": 3,
+          "label": "Halal商品標示或證書",
+          "sourceRow": 4
+        },
+        {
+          "id": "shop_04",
+          "order": 4,
+          "label": "洗手間",
+          "sourceRow": 5
+        }
+      ]
+    },
+    {
+      "key": "food",
+      "order": 6,
+      "title": "食品",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_食品、旅行社.docx",
+      "sourceTable": 2,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目： Halal產品"
+      ],
+      "applicationItem": "Halal產品",
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "food_01",
+          "order": 1,
+          "label": "工廠平面圖",
+          "sourceRow": 2
+        },
+        {
+          "id": "food_02",
+          "order": 2,
+          "label": "產品製程圖",
+          "sourceRow": 3
+        },
+        {
+          "id": "food_03",
+          "order": 3,
+          "label": "原物料明細列表及證明",
+          "sourceRow": 4
+        },
+        {
+          "id": "food_04",
+          "order": 4,
+          "label": "採購單據",
+          "sourceRow": 5
+        },
+        {
+          "id": "food_05",
+          "order": 5,
+          "label": "整體環境",
+          "sourceRow": 6
+        },
+        {
+          "id": "food_06",
+          "order": 6,
+          "label": "使用之器材",
+          "sourceRow": 7
+        },
+        {
+          "id": "food_07",
+          "order": 7,
+          "label": "冷藏/凍冰箱及乾料倉庫",
+          "sourceRow": 8
+        },
+        {
+          "id": "food_08",
+          "order": 8,
+          "label": "外包裝",
+          "sourceRow": 9
+        },
+        {
+          "id": "food_09",
+          "order": 9,
+          "label": "Halal人員管理小組",
+          "sourceRow": 10
+        },
+        {
+          "id": "food_10",
+          "order": 10,
+          "label": "洗手間",
+          "sourceRow": 11
+        }
+      ]
+    },
+    {
+      "key": "travel",
+      "order": 7,
+      "title": "旅行社",
+      "sourceFile": "3.穆斯林友善認證驗證檢查表_食品、旅行社.docx",
+      "sourceTable": 4,
+      "originalHeader": [
+        "一、檢查日期：2026 /    /",
+        "二、受檢單位：",
+        "三、受檢單位人員簽名：",
+        "四、執行單位人員簽名：",
+        "五、單位申請項目： MFTA友善旅行社"
+      ],
+      "applicationItem": "MFTA友善旅行社",
+      "columns": [
+        "檢查項目",
+        "合格與否",
+        "註記說明"
+      ],
+      "items": [
+        {
+          "id": "travel_01",
+          "order": 1,
+          "label": "書面資料",
+          "sourceRow": 2
+        },
+        {
+          "id": "travel_02",
+          "order": 2,
+          "label": "旅遊配套",
+          "sourceRow": 3
+        },
+        {
+          "id": "travel_03",
+          "order": 3,
+          "label": "教育訓練",
+          "sourceRow": 4
+        },
+        {
+          "id": "travel_04",
+          "order": 4,
+          "label": "現場訪視",
+          "sourceRow": 5
+        },
+        {
+          "id": "travel_05",
+          "order": 5,
+          "label": "司導(車)",
+          "sourceRow": 6
+        }
+      ]
+    }
+  ]
+}

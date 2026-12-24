@@ -11,17 +11,27 @@ function isPrimaryPenOrTouch(event: PointerEvent) {
 export function SignaturePad({
   onChange,
   height = 220,
+  initialValue = null,
+  ariaLabel = "簽名板，可用手指、觸控筆或滑鼠書寫",
+  emptyHint = "請簽名。",
+  filledHint = "已擷取簽名。",
+  clearLabel = "清除重簽",
 }: {
   onChange: (dataUrl: string | null) => void;
   height?: number;
+  initialValue?: string | null;
+  ariaLabel?: string;
+  emptyHint?: string;
+  filledHint?: string;
+  clearLabel?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
   const last = useRef<Point | null>(null);
-  const hasStrokeRef = useRef(false);
+  const hasStrokeRef = useRef(Boolean(initialValue));
   const onChangeRef = useRef(onChange);
-  const snapshotRef = useRef<string | null>(null);
-  const [hasStroke, setHasStroke] = useState(false);
+  const snapshotRef = useRef<string | null>(initialValue);
+  const [hasStroke, setHasStroke] = useState(Boolean(initialValue));
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -56,18 +66,20 @@ export function SignaturePad({
       if (previous) {
         const image = new Image();
         image.onload = () => {
-          ctx.drawImage(image, 0, 0, cssWidth, cssHeight);
+          const scale = Math.min(cssWidth / Math.max(image.naturalWidth, 1), cssHeight / Math.max(image.naturalHeight, 1));
+          const width = image.naturalWidth * scale;
+          const height = image.naturalHeight * scale;
+          ctx.drawImage(image, (cssWidth - width) / 2, (cssHeight - height) / 2, width, height);
         };
         image.src = previous;
       } else if (!preserve) {
         hasStrokeRef.current = false;
         snapshotRef.current = null;
         setHasStroke(false);
-        onChangeRef.current(null);
       }
     }
 
-    layout(false);
+    layout(Boolean(initialValue));
 
     const observer = typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(() => {
@@ -124,13 +136,19 @@ export function SignaturePad({
       onChangeRef.current(dataUrl);
     }
 
+    const start = { current: null as Point | null };
+    const moved = { current: false };
+
     function onPointerDown(event: PointerEvent) {
       if (!isPrimaryPenOrTouch(event)) return;
       event.preventDefault();
       canvas.setPointerCapture(event.pointerId);
       drawing.current = true;
+      moved.current = false;
+      document.body.style.overflow = "hidden";
       const point = pointFromEvent(event);
       last.current = point;
+      start.current = point;
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.beginPath();
@@ -142,7 +160,6 @@ export function SignaturePad({
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
       }
-      markStroke();
     }
 
     function onPointerMove(event: PointerEvent) {
@@ -154,8 +171,12 @@ export function SignaturePad({
         const next = pointFromEvent(item);
         strokeTo(last.current, next);
         last.current = next;
+        const origin = start.current;
+        if (origin && Math.hypot(next.x - origin.x, next.y - origin.y) >= 8) {
+          moved.current = true;
+          markStroke();
+        }
       }
-      markStroke();
     }
 
     function endStroke(event: PointerEvent) {
@@ -163,11 +184,33 @@ export function SignaturePad({
       event.preventDefault();
       drawing.current = false;
       last.current = null;
+      start.current = null;
+      document.body.style.overflow = "";
       try {
         canvas.releasePointerCapture(event.pointerId);
       } catch {
         /* already released */
       }
+      if (!moved.current && !hasStrokeRef.current) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const ratio = Math.max(window.devicePixelRatio || 1, 1);
+          const cssWidth = Math.max(canvas.clientWidth || 320, 160);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, cssWidth, height);
+          ctx.lineWidth = 3;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.strokeStyle = "#102033";
+        }
+        snapshotRef.current = null;
+        onChangeRef.current(null);
+        return;
+      }
+      if (moved.current) markStroke();
       emit();
     }
 
@@ -190,7 +233,7 @@ export function SignaturePad({
       canvas.removeEventListener("pointercancel", endStroke);
       canvas.removeEventListener("click", onClick);
     };
-  }, [height]);
+  }, [height, initialValue]);
 
   function clear() {
     const canvas = canvasRef.current;
@@ -222,11 +265,11 @@ export function SignaturePad({
         className="block w-full touch-none rounded-md border border-[var(--line)] bg-white"
         style={{ height, touchAction: "none", WebkitUserSelect: "none", userSelect: "none" }}
         role="img"
-        aria-label="簽名板，可用手指、觸控筆或滑鼠書寫"
+        aria-label={ariaLabel}
       />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-[var(--muted)]">
-          {hasStroke ? "已擷取簽名。" : "請用手指、觸控筆或滑鼠在上方簽名。"}
+          {hasStroke ? filledHint : emptyHint}
         </p>
         <Button
           type="button"
@@ -236,7 +279,7 @@ export function SignaturePad({
             clear();
           }}
         >
-          清除重簽
+          {clearLabel}
         </Button>
       </div>
     </div>

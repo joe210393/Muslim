@@ -68,16 +68,8 @@ function presentPolicy(row: Awaited<ReturnType<typeof ensurePolicy>>) {
 }
 
 export async function assertBasicTrainingGate(actor: SessionActor) {
-  if (actor.role !== UserRole.APPLICANT) return;
-  const policy = await ensurePolicy();
-  const status = await basicStatus(actor);
-  // 沒有必做教材時 requiredComplete 為 true，但不代表已寫入學習完成。重新啟用必做後依現行完成狀態重判。
-  const basicPassed = Boolean(status.requiredComplete);
-  const gate = canStartVerificationApplication({
-    requireBasicBeforeApply: policy.requireBasicBeforeApply,
-    basicPassed,
-  });
-  if (!gate.ok) throw new ApiError(403, ErrorCodes.BASIC_TRAINING_REQUIRED, gate.message);
+  // 12/21 會議：核帳後驗證須知與申請並行，不再擋建立或送件。
+  void actor;
 }
 
 async function moduleRows(includeInactive: boolean) {
@@ -254,7 +246,7 @@ export async function basicStatus(actor: SessionActor) {
 export async function recordModuleWatch(actor: SessionActor, moduleId: string, body: unknown) {
   if (actor.role !== UserRole.APPLICANT) throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可累計基礎課觀看");
   const { assertServiceUnlocked } = await import("../payments/service");
-  await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能使用教育訓練");
+  await assertServiceUnlocked(actor, "請先完成方案付款、核帳與通知發送後，才能觀看驗證須知");
   const input = basicWatchProgressSchema.parse(body);
   const module = await prisma.basicTrainingModule.findFirst({ where: { id: moduleId, isActive: true }, include: { material: true } });
   if (!module) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到基礎課");
@@ -496,6 +488,12 @@ export async function downloadModuleMaterial(actor: SessionActor, storage: Stora
     include: { material: true },
   });
   if (!module?.material) throw new ApiError(404, ErrorCodes.NOT_FOUND, "這門基礎課還沒有教材");
+  if (actor.role === UserRole.APPLICANT) {
+    const { organizationServiceUnlocked } = await import("../payments/service");
+    if (!actor.organizationId || !(await organizationServiceUnlocked(actor.organizationId))) {
+      throw new ApiError(403, ErrorCodes.FORBIDDEN, "請先完成方案付款、核帳與通知發送後，才能觀看驗證須知");
+    }
+  }
   if (actor.role === UserRole.APPLICANT || actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER) {
     const bytes = await storage.read(module.material.storageKey);
     return { bytes, mimeType: module.material.mimeType, name: repairUtf8Mojibake(module.material.originalName) };

@@ -2,23 +2,33 @@ import { CONTRACT_RENEWAL_WINDOW_DAYS, consecutiveContractTerm, contractNeedsRen
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import { useServices } from "../../app/session";
+import { safeReturnTo } from "../../lib/return-to";
+import { useServices, useSession } from "../../app/session";
 import { PartySealOverlays } from "../../components/PartySealOverlays";
 import { Badge, Button, Empty, ErrorText, Modal, PageHeader } from "../../components/ui";
 import { formatTaipei } from "../../lib/format";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError } from "../../services/types";
+import { PortalCaseDesk } from "../shared/CaseDesk";
 
 type PortalContractTab = (typeof contractPortalTabs)[number]["id"];
 
+export function PortalContractsRoute() {
+  const [params] = useSearchParams();
+  const tab = params.get("tab");
+  if (!tab || tab === "pending") return <PortalCaseDesk lockedFocus="unsigned" />;
+  return <ContractPage />;
+}
+
 export function ContractPage() {
   const services = useServices();
+  const session = useSession();
   const [params, setParams] = useSearchParams();
   const requested = params.get("tab");
-  const tab = contractPortalTabs.some((item) => item.id === requested) ? (requested as PortalContractTab) : null;
+  const tab = contractPortalTabs.some((item) => item.id === requested) ? (requested as PortalContractTab) : "pending";
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const query = useQuery({ queryKey: ["contracts", "mine"], queryFn: () => services.myContracts() });
-  const renewals = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
+  const query = useQuery({ queryKey: ["contracts", "mine", session.user?.id], queryFn: () => services.myContracts(), refetchOnMount: "always" });
+  const renewals = useQuery({ queryKey: ["renewals", "mine", session.user?.id], queryFn: () => services.myRenewals(), refetchOnMount: "always" });
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const all = query.data ?? [];
@@ -43,34 +53,43 @@ export function ContractPage() {
       })
     : [];
   const tabLabel = contractPortalTabs.find((item) => item.id === tab)?.label ?? "合約";
+  const unsignedRows = all.filter((item) => item.status === "ISSUED");
+  const visibleRows = tab === "pending" ? unsignedRows : rows;
+  const otherTabs = (
+    <p className="text-sm text-[var(--muted)]">
+      其他合約狀態：
+      {contractPortalTabs.map((item, index) => (
+        <span key={item.id}>
+          {index > 0 ? " · " : null}
+          {tab === item.id ? (
+            <span>{item.label}（{counts[item.id]}）</span>
+          ) : (
+            <button
+              type="button"
+              className="text-[var(--link)] underline"
+              onClick={() => {
+                setPreviewId(null);
+                setParams({ tab: item.id });
+              }}
+            >
+              {item.label}（{counts[item.id]}）
+            </button>
+          )}
+        </span>
+      ))}
+    </p>
+  );
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="業者會員區" title="合約" lede="指揮台：先看各狀態筆數，點上方塊後才展開列表。未簽訂請下載 PDF 蓋章後上傳。" />
+      <PageHeader
+        eyebrow="業者會員區"
+        title={tab === "pending" ? "未簽約" : "合約"}
+      />
       {query.isLoading ? <p>載入中…</p> : null}
       {query.isFetching && !query.isLoading ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "無法載入合約"} /> : null}
       {query.isLoading || query.error ? null : (
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-        {contractPortalTabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`rounded-lg border p-4 text-left transition ${tab === item.id ? "border-[var(--accent-deep)] bg-[#0e6b3a]/12" : "border-[var(--line)] bg-[var(--surface)]"}`}
-            onClick={() => {
-              setPreviewId(null);
-              setParams({ tab: item.id });
-            }}
-          >
-            <p className="text-sm text-[var(--muted)]">{item.label}</p>
-            <p className="mt-1 text-3xl font-semibold">{counts[item.id]}</p>
-          </button>
-        ))}
-      </div>
-      )}
-      {!tab ? (
-        <p className="text-sm text-[var(--muted)]">請點上方狀態方塊，展開未簽訂、未核簽約、已簽、可續約或未續約列表。</p>
-      ) : (
-        <>
+      <>
           <p className="text-sm text-[var(--muted)]">
             {tab === "pending" ? "請下載 PDF、蓋上大小章後上傳。" : null}
             {tab === "pending_seal" ? "已上傳蓋章 PDF，等待承辦確認用印。確認前還不算已簽約。" : null}
@@ -78,10 +97,12 @@ export function ContractPage() {
             {tab === "renewable" ? "效期剩餘約兩個月內，可登記續約或未續約。" : null}
             {tab === "not_renewed" ? "已登記為未續約的合約。" : null}
           </p>
-          {rows.length === 0 && !query.isLoading ? (
-            <Empty title={`沒有${tabLabel}的合約`} body="換上方的狀態，或等管理員發出新合約。" />
-          ) : null}
-          {rows.length > 0 ? (
+          {visibleRows.length === 0 ? (
+            <Empty
+              title={tab === "pending" ? "沒有未簽約的合約" : `沒有${tabLabel}的合約`}
+              body={tab === "pending" ? undefined : "可回到未簽約列表，或等管理員發出新合約。"}
+            />
+          ) : (
             <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
               <table className="min-w-full text-left text-sm">
                 <thead className="border-b border-[var(--line)] text-[var(--muted)]">
@@ -95,7 +116,7 @@ export function ContractPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((item) => (
+                  {visibleRows.map((item) => (
                     <tr key={item.id} className="border-t border-[var(--line)]">
                       <td className="p-3 font-medium">{item.contractNo}</td>
                       <td className="p-3">{item.title}</td>
@@ -118,7 +139,7 @@ export function ContractPage() {
                             預覽
                           </button>
                           <Link className="text-[var(--link)] underline" to={`/portal/contracts/${item.id}`}>
-                            開啟
+                            {item.status === "ISSUED" ? "立即簽約" : "開啟"}
                           </Link>
                         </div>
                       </td>
@@ -127,8 +148,18 @@ export function ContractPage() {
                 </tbody>
               </table>
             </div>
-          ) : null}
-        </>
+          )}
+          {tab === "pending" ? (
+            <p className="text-sm text-[var(--muted)]">
+              已上傳、待承辦確認的合約請到
+              {" "}
+              <button type="button" className="text-[var(--link)] underline" onClick={() => { setPreviewId(null); setParams({ tab: "pending_seal" }); }}>
+                未核簽約
+              </button>
+              。
+            </p>
+          ) : otherTabs}
+      </>
       )}
       {previewId ? <PortalContractPreviewModal contractId={previewId} onClose={() => setPreviewId(null)} /> : null}
     </div>
@@ -152,13 +183,13 @@ function PortalContractPreviewModal({ contractId, onClose }: { contractId: strin
               await client.invalidateQueries({ queryKey: ["contract", contractId] });
               await client.invalidateQueries({ queryKey: ["contracts", "mine"] });
             }}>
-              {item.hasPdf ? "下載已上傳 PDF" : "下載 PDF"}
+              {item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED" ? "下載合約 PDF" : item.hasPdf ? "下載已上傳 PDF" : "下載 PDF"}
             </Button>
             <Link to={`/portal/contracts/${item.id}`} className="btn rounded-md px-3 py-2 text-sm no-underline" onClick={onClose}>
               開啟完整頁
             </Link>
           </div>
-          {item.hasPdf ? <ContractPdfViewer contractId={item.id} /> : <ContractBodyViewWithSeals body={item.body} />}
+          <ContractPdfViewer contractId={item.id} revision={`${item.contentRevision}-${item.status}-${item.version}-${item.hasPdf}`} />
         </div>
       ) : null}
     </Modal>
@@ -167,9 +198,11 @@ function PortalContractPreviewModal({ contractId, onClose }: { contractId: strin
 
 export function ContractSignPage() {
   const { contractId = "" } = useParams();
+  const [signParams] = useSearchParams();
   const services = useServices();
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["contract", contractId], queryFn: () => services.contract(contractId), enabled: Boolean(contractId) });
+  const backTo = safeReturnTo(signParams.get("returnTo"), "/portal/contracts?tab=pending");
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const seals = useQuery({ queryKey: ["contract-seals"], queryFn: () => services.contractSeals() });
@@ -197,8 +230,8 @@ export function ContractSignPage() {
   const item = query.data;
   return (
     <div className="space-y-8">
-      <PageHeader eyebrow="合約" title={item?.title ?? "合約"} lede="先下載目前這一版 PDF，蓋上公司大章與負責人小章後，再上傳同一份 PDF。承辦若修改內容，須重新下載。" />
-      <Link to="/portal/contracts" className="text-sm text-[var(--link)] underline">回到合約指揮台</Link>
+      <PageHeader eyebrow="合約" title={item?.title ?? "合約"} />
+      <Link to={backTo} className="text-sm text-[var(--link)] underline">{signParams.get("returnTo") ? "取消" : "返回未簽約"}</Link>
       {query.isLoading ? <p>載入中…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "找不到合約"} /> : null}
       {item ? (
@@ -207,10 +240,10 @@ export function ContractSignPage() {
             {item.contractNo} · {portalContractStatusLabel(item.status)} · 目前應簽署文件第 {item.contentRevision} 版
             {item.status === "ISSUED" && item.downloadedContentRevision !== item.contentRevision ? " · 請先下載這一版" : ""}
             {item.signedAt ? ` · ${item.status === "PENDING_SEAL" ? "上傳日期" : "簽約日期"} ${formatSignedDate(item.signedAt)}` : ""}
-            {item.status === "SIGNED" && item.expiresOn && isExpiryDateRenewalDue(item.expiresOn, new Date(), reminderDays)
-              ? ` · 到期 ${item.expiresOn}（剩 ${daysUntilDateOnly(item.expiresOn)} 天可續約）`
-              : item.expiresOn
-                ? ` · 到期 ${item.expiresOn}（依合約到期日）`
+            {item.status === "SIGNED" && item.certificateValidUntil && isExpiryDateRenewalDue(item.certificateValidUntil, new Date(), reminderDays)
+              ? ` · 證書到期 ${item.certificateValidUntil}（剩 ${daysUntilDateOnly(item.certificateValidUntil)} 天可續約）`
+              : (item.status === "SIGNED" || item.status === "RENEWED") && item.expiresOn
+                ? ` · 合約到期 ${item.expiresOn}`
                 : ""}
             {item.status === "RENEWED" && item.signedAt
               ? (() => {
@@ -236,7 +269,7 @@ export function ContractSignPage() {
                 }
               }}
             >
-              {item.hasPdf ? "下載已上傳 PDF" : "下載 PDF"}
+              {item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED" ? "下載合約 PDF" : item.hasPdf ? "下載已上傳 PDF" : "下載 PDF"}
             </Button>
             {item.status === "ISSUED" ? (
               <label className={`btn inline-flex ${item.downloadedContentRevision === item.contentRevision ? "cursor-pointer" : "pointer-events-none opacity-50"}`}>
@@ -272,14 +305,10 @@ export function ContractSignPage() {
               上次退回原因：{item.sealReturns?.[0]?.reasonNote || item.sealReturns?.[0]?.reasonCode}。請重新下載目前第 {item.contentRevision} 版後再上傳。
             </p>
           ) : null}
-          {item.hasPdf ? (
-            <p className="text-sm text-[var(--muted)]">以下為您上傳的蓋章 PDF 原檔（含雙方印章），不是範本畫面。</p>
+          {item.hasPdf && item.status !== "SIGNED" && item.status !== "RENEWED" ? (
+            <p className="text-sm text-[var(--muted)]">請確認上傳檔為目前版次蓋章後的 PDF。</p>
           ) : null}
-          {item.hasPdf ? (
-            <ContractPdfViewer contractId={item.id} />
-          ) : (
-            <ContractBodyView body={item.body} seals={seals.data} />
-          )}
+          <ContractPdfViewer contractId={item.id} revision={`${item.contentRevision}-${item.status}-${item.version}-${item.hasPdf}`} />
           {item.status === "VOID" ? <p>這份合約已收回。</p> : null}
           {message ? <p className="text-sm">{message}</p> : null}
         </>
@@ -318,7 +347,7 @@ export function ContractBodyViewWithSeals({ body }: { body: string }) {
 }
 
 /** 顯示業者上傳（或系統產出）的合約 PDF 原檔。 */
-export function ContractPdfViewer({ contractId }: { contractId: string }) {
+export function ContractPdfViewer({ contractId, revision }: { contractId: string; revision?: string }) {
   const services = useServices();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -342,7 +371,7 @@ export function ContractPdfViewer({ contractId }: { contractId: string }) {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [contractId, services]);
+  }, [contractId, revision, services]);
   if (error) return <ErrorText message={error} />;
   if (!url) return <p className="text-sm text-[var(--muted)]">載入 PDF…</p>;
   return (
@@ -367,7 +396,9 @@ export function ContractBodyView({
   return (
     <div ref={rootRef} className="contract-body-view relative max-w-4xl space-y-5 border-t border-[var(--line)] px-6 py-8 text-sm leading-8 sm:px-10">
       <div dangerouslySetInnerHTML={{ __html: html }} />
-      <PartySealOverlays rootRef={rootRef} seals={seals} watchKey={html} />
+      {seals?.companySealUrl || seals?.personSealUrl ? (
+        <PartySealOverlays rootRef={rootRef} seals={seals} watchKey={html} />
+      ) : null}
     </div>
   );
 }

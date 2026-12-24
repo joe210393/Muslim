@@ -27,6 +27,7 @@ enum ApplicationStatus {
   SECOND_REVIEW
   FINAL_REVIEW
   NEED_SUPPLEMENT
+  SUPPLEMENT_REVIEW
   APPROVED
   REJECTED
 
@@ -41,6 +42,7 @@ enum ApplicationAction {
   APPROVE
   REQUEST_SUPPLEMENT
   RESUBMIT
+  ACCEPT_SUPPLEMENT
   REJECT
   ASSIGN
 
@@ -179,6 +181,7 @@ enum OrganizationDocumentKind {
   BUSINESS_REGISTRATION
   INDUSTRY_LICENSE
   OTHER
+  PROMO_PHOTO
 
   @@map("organization_document_kind")
 }
@@ -263,6 +266,10 @@ model Organization {
    * 形如 { "CAT_01": { supervisorName, … } }。
    */
   categoryStaff               Json     @default("{}") @map("category_staff")
+  /** 單位宣傳簡介（中文），300 字內。儲存一般資料不因未填而阻擋。 */
+  promoIntroZh                String?  @map("promo_intro_zh") @db.VarChar(300)
+  /** 單位宣傳簡介（英文），300 字內。儲存一般資料不因未填而阻擋。 */
+  promoIntroEn                String?  @map("promo_intro_en") @db.VarChar(300)
   createdAt                   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -396,6 +403,8 @@ model Application {
   priorApplicationId         String?            @map("prior_application_id") @db.Uuid
   submittedAt                DateTime?          @map("submitted_at") @db.Timestamptz(6)
   decidedAt                  DateTime?          @map("decided_at") @db.Timestamptz(6)
+  /// 業者完成未學習必要資料與測驗後回報。歷史案件可空，不得批次補造。
+  learningReportedAt         DateTime?          @map("learning_reported_at") @db.Timestamptz(6)
   createdAt                  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -411,6 +420,7 @@ model Application {
   certification       Certification?
   notificationJobs    NotificationJob[]
   contracts           ContractRecord[]
+  quizMailInvites     QuizMailInvite[]
   priorApplication    Application?        @relation("ApplicationRenewalPrior", fields: [priorApplicationId], references: [id], onDelete: Restrict)
   renewalApplications Application[]       @relation("ApplicationRenewalPrior")
   resultingRenewalCase RenewalCase?       @relation("RenewalCaseResultingApplication")
@@ -491,6 +501,7 @@ model FileObject {
   contractFaces        ContractRecord[]        @relation("ContractFace")
   contractSignatures   ContractRecord[]        @relation("ContractSignature")
   contractDocuments    ContractRecord[]        @relation("ContractPdf")
+  contractOfficialDocuments ContractRecord[]   @relation("ContractOfficialPdf")
   contractSealReturnPdfs ContractSealReturn[]  @relation("ContractSealReturnPdf")
   contractCompanySeal  ContractSealSetting?    @relation("ContractCompanySeal")
   contractPersonSeal   ContractSealSetting?    @relation("ContractPersonSeal")
@@ -499,6 +510,8 @@ model FileObject {
   servicePlanImages    ServicePlanImage[]      @relation("ServicePlanImage")
   paymentReceipt       PaymentRecord?          @relation("PaymentReceipt")
   authorizedResources  AuthorizedResource[]    @relation("AuthorizedResourceFile")
+  hourProofNominees    CourseCompletionNominee[] @relation("HourProofFile")
+  quizProofInvites     QuizMailInvite[]         @relation("QuizProofFile")
 
   @@map("file_objects")
 }
@@ -558,6 +571,7 @@ model Course {
   companyTrainingRequests CompanyTrainingRequest[]
   completionNominees      CourseCompletionNominee[]
   publicRegistrations     CoursePublicRegistration[]
+  quizMailInvites         QuizMailInvite[]
 
   @@index([status, registrationOpensAt, registrationClosesAt])
   @@index([wizardCardId, track, delivery])
@@ -647,7 +661,18 @@ model QuizMailInvite {
   /** 九大驗證類別卡；業者每類最多 5 人邀請。 */
   wizardCardId      String?         @map("wizard_card_id") @db.VarChar(40)
   organizationId    String?         @map("organization_id") @db.Uuid
+  /// 驗證考試綁定的案件申請；一般課程測驗可空。
+  applicationId     String?         @map("application_id") @db.Uuid
+  /// 驗證考試綁定的方案付款；一案一額度，不與同單位其他案件共用。
+  paymentId         String?         @map("payment_id") @db.Uuid
+  /// 一般課程名單邀請綁定的梯次；正式案件測驗與獨立邀請可空。
+  courseId          String?         @map("course_id") @db.Uuid
   recipientEmail    String          @map("recipient_email") @db.VarChar(320)
+  /// 本案應考人員識別。同信箱不同人必須分開。舊邀請可空，改以 Email 對歷史名單。
+  rosterMemberId    String?         @map("roster_member_id") @db.VarChar(80)
+  roleKey           String?         @map("role_key") @db.VarChar(40)
+  requiredSeat      Boolean         @default(false) @map("required_seat")
+  attemptNo         Int             @default(1) @map("attempt_no")
   drawCount         Int             @map("draw_count")
   passCountSnapshot Int             @map("pass_count_snapshot")
   expiresAt         DateTime        @map("expires_at") @db.Timestamptz(6)
@@ -664,18 +689,29 @@ model QuizMailInvite {
   certificateNo     String?         @map("certificate_no") @db.VarChar(80)
   certificateIssuedAt DateTime?     @map("certificate_issued_at") @db.Timestamptz(6)
   certificateIssuedById String?     @map("certificate_issued_by_id") @db.Uuid
+  /// 實際寄出的正式測驗個人證明 PDF。歷史缺原檔保持空值。
+  proofFileId       String?         @unique @map("proof_file_id") @db.Uuid
+  proofOriginalName String?         @map("proof_original_name") @db.VarChar(255)
   createdById       String          @map("created_by_id") @db.Uuid
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
 
   createdBy    User          @relation("QuizMailInviteCreator", fields: [createdById], references: [id], onDelete: Restrict)
   certificateIssuedBy User?  @relation("QuizMailCertificateIssuer", fields: [certificateIssuedById], references: [id], onDelete: Restrict)
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  application  Application?  @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  payment      PaymentRecord? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  course       Course?        @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  proofFile    FileObject?    @relation("QuizProofFile", fields: [proofFileId], references: [id], onDelete: Restrict)
 
   @@index([purpose, createdAt])
+  @@index([courseId, recipientEmail])
   @@index([track, createdAt])
   @@index([organizationId, wizardCardId, track, createdAt])
   @@index([organizationId, createdAt])
+  @@index([paymentId, track, createdAt])
+  @@index([applicationId, createdAt])
   @@index([recipientEmail, createdAt])
+  @@index([paymentId, rosterMemberId, track, createdAt])
   @@index([createdAt])
   @@map("quiz_mail_invites")
 }
@@ -699,11 +735,17 @@ model CourseCompletionNominee {
   recognizedMinutes   Int       @default(0) @map("recognized_minutes")
   certificateNo       String?   @unique @map("certificate_no") @db.VarChar(80)
   certificateIssuedAt DateTime? @map("certificate_issued_at") @db.Timestamptz(6)
+  /// 實際寄出的完課時數證明 PDF。歷史缺原檔保持空值。
+  proofFileId         String?   @unique @map("proof_file_id") @db.Uuid
+  proofOriginalName   String?   @map("proof_original_name") @db.VarChar(255)
+  proofCategoryId     String?   @map("proof_category_id") @db.VarChar(40)
+  proofCategoryLabel  String?   @map("proof_category_label") @db.VarChar(80)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   enrollment   Enrollment  @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
   course       Course      @relation(fields: [courseId], references: [id], onDelete: Restrict)
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  proofFile    FileObject? @relation("HourProofFile", fields: [proofFileId], references: [id], onDelete: Restrict)
 
   @@index([enrollmentId])
   @@index([courseId, organizationId])
@@ -939,6 +981,8 @@ model Certification {
   bodyHtml       String?  @map("body_html") @db.Text
   /// 產品證書附件快照：發證當下的中英文品項。之後下載不再讀申請表。
   productAnnex   Json?    @map("product_annex")
+  /// 核發當下的應考名單、通過紀錄與單位資料快照。歷史已發證可為空。
+  issueSnapshot  Json?    @map("issue_snapshot")
   registeredById String   @map("registered_by_id") @db.Uuid
   registeredAt   DateTime @default(now()) @map("registered_at") @db.Timestamptz(6)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1157,7 +1201,7 @@ model OperationSetting {
   /** 申請附件單檔上限。預設 10 MB，可在管理／設定調整，不必改程式。 */
   attachmentMaxBytes    Int      @default(10485760) @map("attachment_max_bytes")
   /** 匯款單繳費期限（核准後幾天）與收款帳戶；帳戶未填時匯款單顯示「待設定」。 */
-  paymentDueDays        Int      @default(14) @map("payment_due_days")
+  paymentDueDays        Int      @default(60) @map("payment_due_days")
   remitBankName         String   @default("") @map("remit_bank_name") @db.VarChar(120)
   remitBranchName       String   @default("") @map("remit_branch_name") @db.VarChar(80)
   remitBankCode         String   @default("") @map("remit_bank_code") @db.VarChar(16)
@@ -1213,6 +1257,8 @@ model ContractRecord {
   faceFileId      String?        @unique @map("face_file_id") @db.Uuid
   signatureFileId String?        @unique @map("signature_file_id") @db.Uuid
   pdfFileId       String?        @unique @map("pdf_file_id") @db.Uuid
+  /// 管理員確認用印後產生的正式檔；業者原始上傳仍留在 pdfFileId。
+  officialPdfFileId String?      @unique @map("official_pdf_file_id") @db.Uuid
   issuedById      String         @map("issued_by_id") @db.Uuid
   signedById      String?        @map("signed_by_id") @db.Uuid
   signedAt        DateTime?      @map("signed_at") @db.Timestamptz(6)
@@ -1227,6 +1273,7 @@ model ContractRecord {
   faceFile      FileObject?      @relation("ContractFace", fields: [faceFileId], references: [id], onDelete: Restrict)
   signatureFile FileObject?      @relation("ContractSignature", fields: [signatureFileId], references: [id], onDelete: Restrict)
   pdfFile       FileObject?      @relation("ContractPdf", fields: [pdfFileId], references: [id], onDelete: Restrict)
+  officialPdf   FileObject?      @relation("ContractOfficialPdf", fields: [officialPdfFileId], references: [id], onDelete: Restrict)
   issuedBy      User             @relation("ContractIssuer", fields: [issuedById], references: [id], onDelete: Restrict)
   signedBy      User?            @relation("ContractSigner", fields: [signedById], references: [id], onDelete: Restrict)
   sealReturns   ContractSealReturn[]
@@ -1424,8 +1471,14 @@ model PaymentRecord {
   recordedBy   User?        @relation("PaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   assignedOfficer User?     @relation("PaymentAssignedOfficer", fields: [assignedOfficerId], references: [id], onDelete: Restrict)
   receipt      FileObject?  @relation("PaymentReceipt", fields: [receiptFileId], references: [id], onDelete: Restrict)
+  /// 驗證案件編號。選方案送出時產生；建立申請草稿時沿用，不另編號。
+  caseNo       String?      @unique @map("case_no") @db.VarChar(32)
+  /// 選方案同次重試代碼。同一業者同一代碼只建立一案。
+  clientRequestId String?   @map("client_request_id") @db.Uuid
   contracts    ContractRecord[]
+  quizMailInvites QuizMailInvite[]
 
+  @@unique([organizationId, clientRequestId])
   @@index([organizationId, paidAt])
   @@index([organizationId, status])
   @@index([kind, status])

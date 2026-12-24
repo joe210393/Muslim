@@ -7,6 +7,7 @@
  * 報告：tmp/e2e-applicant-report.md
  */
 import { mkdir, writeFile } from "node:fs/promises";
+import { demoPdfBytes } from "./demo-pdf";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Response } from "express";
@@ -168,8 +169,7 @@ function errMessage(error: unknown) {
 }
 
 function pdfBytes(label: string) {
-  const body = `%PDF-1.4\n1 0 obj<</Length ${label.length}>>stream\n${label}\nendstream\nendobj\ntrailer<<>>\n%%EOF\n`;
-  return Buffer.from(body.padEnd(220, " "));
+  return demoPdfBytes(label);
 }
 
 function pngBytes() {

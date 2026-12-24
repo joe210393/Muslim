@@ -4,18 +4,49 @@ import {
   type PaymentItem,
 } from "@mf/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
+import { currentReturnTo, withReturnTo } from "../../lib/return-to";
 import { useServices, useSession } from "../../app/session";
 import { OrgLink } from "../../components/OrgLink";
 import { AdminPageHeader, Badge, Button, Empty, ErrorText, Field, Modal, Pager, SectionHeader, SelectInput, TextInput, tableRowClass } from "../../components/ui";
-import { buildDeskRows, type CaseFocus, type DeskRow, type StageContext } from "../../lib/desk-rows";
+import { buildDeskRows, officerReviewActionLabel, portalQueueShortcut, type CaseFocus, type DeskRow, type StageContext } from "../../lib/desk-rows";
 import { PortalCaseOverviewPage } from "../portal/PortalCaseOverviewPage";
+import { PortalCertifiedPanel, PortalDraftPanel, PortalLearningPanel, PortalReviewResultPanel, PortalSecondReviewPanel, PortalSupplementPanel, PortalUnpaidPanel, PortalUnsignedPanel, PortalVoidPanel } from "../portal/PortalWorkPanels";
+import {
+  bundleFromDeskRow,
+  passedPeopleForPortalCase,
+  PortalCaseCard,
+  readPortalCaseOpenMap,
+  usePortalCaseDocuments,
+  writePortalCaseOpenMap,
+} from "../portal/PortalCaseCard";
 import { ClientError } from "../../services/types";
+import "../../styles/case-overview.css";
 
 export type { CaseFocus } from "../../lib/desk-rows";
 
 const PAGE_SIZE = 20;
+
+function withReturnToKeepHash(href: string, returnTo: string) {
+  const hashAt = href.indexOf("#");
+  if (hashAt < 0) return withReturnTo(href, returnTo);
+  return `${withReturnTo(href.slice(0, hashAt), returnTo)}${href.slice(hashAt)}`;
+}
+
+function portalQueueShortcuts(row: DeskRow, origin: string, focus: CaseFocus) {
+  const shortcut = portalQueueShortcut(focus, row);
+  if (!shortcut) return [];
+  const purpose = focus === "second-review" || focus === "review-result" ? "view" as const : "act" as const;
+  return [{ label: shortcut.label, to: withReturnToKeepHash(shortcut.href, origin), purpose }];
+}
+
+function deskActionHref(action: { href: string; label: string }, row: DeskRow) {
+  if (action.label === "查看申請並報價") {
+    return row.paymentId ? `/admin/payments/quoted?quotePaymentId=${encodeURIComponent(row.paymentId)}` : "";
+  }
+  return action.href ?? "";
+}
 
 const portalFocusMeta: Record<string, { title: string }> = {
   all: { title: "驗證歷程" },
@@ -25,9 +56,9 @@ const portalFocusMeta: Record<string, { title: string }> = {
   draft: { title: "未申請" },
   supplement: { title: "未補件" },
   "second-review": { title: "未複審" },
-  "review-result": { title: "查核結果（尚未發證）" },
+  "review-result": { title: "查核結果" },
   learning: { title: "未學習" },
-  certified: { title: "核發證書（已發證）" },
+  certified: { title: "核發證書" },
   renewal: { title: "續約提醒" },
   void: { title: "未成立" },
 };
@@ -36,10 +67,12 @@ const adminFocusMeta: Record<string, { title: string }> = {
   all: { title: "案件總覽" },
   quoted: { title: "未核案件" },
   "payment-review": { title: "未核付款" },
-  unsigned: { title: "未核合約" },
+  draft: { title: "未申請" },
+  unsigned: { title: "未簽約" },
   submitted: { title: "未核申請" },
   supplement: { title: "未核補件" },
   "second-review": { title: "未核複審" },
+  learning: { title: "未學習" },
   "certificate-review": { title: "未核證書" },
   renewal: { title: "續約提醒" },
   void: { title: "未成立" },
@@ -49,15 +82,16 @@ const ADMIN_STAGE_FILTERS = [
   "未核案件",
   "未付款",
   "未核付款",
-  "待確認合約",
-  "待確認合約效期",
-  "未核合約",
-  "未核簽約",
+  "未申請",
+  "未簽約",
   "未核申請",
+  "未核合約",
+  "未補件",
   "未核補件",
   "未核複審",
+  "未學習",
   "未核證書",
-  "核發證書",
+  "已發證",
   "續約提醒",
   "未成立",
 ] as const;
@@ -107,22 +141,28 @@ function certificateValidityNote(validUntil: string, issuedOn?: string | null) {
   return `（已過期 ${Math.abs(days)} 天）`;
 }
 
-/** 證書效期僅核發後顯示（有證號才算）。 */
+/** 兩端清單顯示證書效期。業者端不顯示證號。 */
 function CertificateValidityCell({
   row,
   onOpen,
+  area,
 }: {
   row: DeskRow;
   onOpen?: (applicationId: string, certificateNo: string | null) => void;
+  area: "portal" | "admin";
 }) {
-  if (!row.certificateNo) return <span className="text-[var(--muted)]">—</span>;
+  if (area === "portal") {
+    if (!row.validUntil && !row.issuedOn) return <span className="text-[var(--muted)]">—</span>;
+    const range = row.issuedOn && row.validUntil ? `${row.issuedOn} ～ ${row.validUntil}` : (row.validUntil ?? row.issuedOn);
+    return <span className="block whitespace-nowrap leading-5">{range}</span>;
+  }
+  if (!row.validUntil && !row.issuedOn) return <span className="text-[var(--muted)]">—</span>;
   const note = row.validUntil ? certificateValidityNote(row.validUntil, row.issuedOn) : null;
-  const range = row.issuedOn && row.validUntil ? `${row.issuedOn} ～ ${row.validUntil}` : row.validUntil;
+  const range = row.issuedOn && row.validUntil ? `${row.issuedOn} ～ ${row.validUntil}` : (row.validUntil ?? row.issuedOn);
   return (
     <span className="block leading-5">
       {range ? <span className="block whitespace-nowrap">{range}</span> : <span>—</span>}
       {note ? <span className="block whitespace-nowrap text-[var(--muted)]">{note}</span> : null}
-      <span className="mt-1 block text-xs text-[var(--muted)]">證號 {row.certificateNo}</span>
       {onOpen && row.applicationId ? (
         <button
           type="button"
@@ -139,7 +179,7 @@ function CertificateValidityCell({
 function matchesQuery(row: DeskRow, q: string) {
   if (!q) return true;
   const needle = q.toLowerCase();
-  return [row.applicationNo, row.organizationName, row.taxId, row.categoryName, row.planName, row.stage]
+  return [row.applicationNo, row.organizationName, row.taxId, row.categoryName, row.planName, row.stage, ...(row.queues ?? [])]
     .filter(Boolean)
     .some((value) => String(value).toLowerCase().includes(needle));
 }
@@ -164,20 +204,20 @@ async function loadAllApplications(
   );
 }
 
-export function PortalCaseDesk() {
+export function PortalCaseDesk({ lockedFocus }: { lockedFocus?: CaseFocus } = {}) {
   const [params] = useSearchParams();
   // 無 focus＝驗證歷程主頁，改用進度總覽（示意）內容。
-  if (!params.get("focus")) {
+  if (!lockedFocus && !params.get("focus")) {
     return <PortalCaseOverviewPage />;
   }
-  return <CaseDesk area="portal" />;
+  return <CaseDesk area="portal" lockedFocus={lockedFocus} />;
 }
 
-export function AdminCaseDesk() {
-  return <CaseDesk area="admin" />;
+export function AdminCaseDesk({ lockedFocus }: { lockedFocus?: CaseFocus } = {}) {
+  return <CaseDesk area="admin" lockedFocus={lockedFocus} />;
 }
 
-function CaseDesk({ area }: { area: "portal" | "admin" }) {
+function CaseDesk({ area, lockedFocus }: { area: "portal" | "admin"; lockedFocus?: CaseFocus }) {
   const services = useServices();
   const session = useSession();
   const features = new Set(session.user?.featureKeys ?? []);
@@ -187,10 +227,13 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
     || features.has("payments.manage");
   const canQuote = area === "portal" || features.has("payments.quote");
   const canReconcile = area === "portal" || features.has("payments.reconcile");
-  const canContract = area === "portal" || features.has("contracts.issue");
-  const canApps = area === "portal" || features.has("applications.initial_review") || features.has("applications.site_review") || features.has("applications.review") || features.has("applications.decide") || canPay || canContract;
+  const canContract = area === "portal" || features.has("contracts.issue") || features.has("payments.reconcile");
+  const canReviewApps = area === "portal" || features.has("applications.initial_review") || features.has("applications.site_review") || features.has("applications.review") || features.has("applications.decide");
+  const canApps = canReviewApps || canPay || canContract;
+  const canManagePay = area === "portal" || features.has("payments.manage") || features.has("payments.quote");
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const rawFocus = parseFocus(params.get("focus"), area);
+  const rawFocus = lockedFocus ?? parseFocus(params.get("focus"), area);
   const focus: CaseFocus = area === "admin" && rawFocus === "quoted" && !canQuote
     ? "all"
     : area === "admin" && rawFocus === "payment-review" && !canReconcile
@@ -198,32 +241,124 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
       : rawFocus;
   const metaMap = area === "portal" ? portalFocusMeta : adminFocusMeta;
   const meta = metaMap[focus] ?? metaMap.all!;
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(() => params.get("q") ?? "");
   const [categoryFilter, setCategoryFilter] = useState(() => (area === "admin" ? params.get("category") ?? "" : ""));
-  const [stageFilter, setStageFilter] = useState(() => (area === "admin" ? params.get("stage") ?? "" : ""));
-  const [page, setPage] = useState(1);
+  const [stageFilter, setStageFilter] = useState(() => {
+    if (area !== "admin") return "";
+    const requested = params.get("stage") ?? "";
+    return requested === "未複審" ? "未核複審" : requested;
+  });
+  const [applyFrom, setApplyFrom] = useState(() => (area === "admin" ? params.get("from") ?? "" : ""));
+  const [applyTo, setApplyTo] = useState(() => (area === "admin" ? params.get("to") ?? "" : ""));
+  const [page, setPage] = useState(() => Math.max(1, Number(params.get("page") || "1") || 1));
+  const origin = currentReturnTo(location.pathname, location.search);
+  const deskScrollKey = `desk-scroll:${location.pathname}${location.search}`;
+  const deskScrollRestored = useRef(false);
+  const deskScrollUserMoved = useRef(false);
   const [certPreview, setCertPreview] = useState<{ title: string; url: string; name: string } | null>(null);
   const [certBusyId, setCertBusyId] = useState<string | null>(null);
   const [certError, setCertError] = useState<string | null>(null);
   const [fileBusyKey, setFileBusyKey] = useState<string | null>(null);
-
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>(readPortalCaseOpenMap);
+  const documents = usePortalCaseDocuments();
+  const filterReady = useRef(false);
   useEffect(() => {
+    if (!filterReady.current) {
+      filterReady.current = true;
+      return;
+    }
     setPage(1);
-  }, [focus, q, categoryFilter, stageFilter]);
+  }, [focus, q, categoryFilter, stageFilter, applyFrom, applyTo]);
 
   useEffect(() => {
-    if (area !== "admin") return;
+    const nextQ = params.get("q") ?? "";
+    if (area !== "admin") {
+      const nextPage = Math.max(1, Number(params.get("page") || "1") || 1);
+      setQ((prev) => (prev === nextQ ? prev : nextQ));
+      setPage((prev) => (prev === nextPage ? prev : nextPage));
+      return;
+    }
+    const nextCategory = params.get("category") ?? "";
+    const requestedStage = params.get("stage") ?? "";
+    const nextStage = requestedStage === "未複審" ? "未核複審" : requestedStage;
+    const nextFrom = params.get("from") ?? "";
+    const nextTo = params.get("to") ?? "";
+    const nextPage = Math.max(1, Number(params.get("page") || "1") || 1);
+    setQ((prev) => (prev === nextQ ? prev : nextQ));
+    setCategoryFilter((prev) => (prev === nextCategory ? prev : nextCategory));
+    setStageFilter((prev) => (prev === nextStage ? prev : nextStage));
+    setApplyFrom((prev) => (prev === nextFrom ? prev : nextFrom));
+    setApplyTo((prev) => (prev === nextTo ? prev : nextTo));
+    setPage((prev) => (prev === nextPage ? prev : nextPage));
+  }, [area, params]);
+
+  const deskPath = location.pathname;
+  useEffect(() => {
+    // 翻頁後若已點進單案作業，不可再把總覽參數寫回，否則會清掉 quotePaymentId／returnTo。
+    if (window.location.pathname !== deskPath) return;
     setParams((prev) => {
+      if (window.location.pathname !== deskPath) return prev;
       const next = new URLSearchParams(prev);
       const before = next.toString();
-      if (categoryFilter) next.set("category", categoryFilter);
-      else next.delete("category");
-      if (stageFilter) next.set("stage", stageFilter);
-      else next.delete("stage");
-      next.delete("plan");
+      if (area === "admin") {
+        if (categoryFilter) next.set("category", categoryFilter);
+        else next.delete("category");
+        if (stageFilter) next.set("stage", stageFilter);
+        else next.delete("stage");
+        if (applyFrom) next.set("from", applyFrom);
+        else next.delete("from");
+        if (applyTo) next.set("to", applyTo);
+        else next.delete("to");
+        next.delete("plan");
+      }
+      if (q) next.set("q", q);
+      else next.delete("q");
+      if (page > 1) next.set("page", String(page));
+      else next.delete("page");
       return next.toString() === before ? prev : next;
-    }, { replace: true });
-  }, [area, categoryFilter, stageFilter, setParams]);
+    }, { replace: true, preventScrollReset: true });
+  }, [area, categoryFilter, stageFilter, applyFrom, applyTo, q, page, setParams, deskPath]);
+
+  useEffect(() => {
+    deskScrollRestored.current = false;
+    deskScrollUserMoved.current = false;
+  }, [deskScrollKey]);
+
+  useEffect(() => {
+    const here = `${location.pathname}${location.search}`;
+    let locked = false;
+    const save = (y = window.scrollY) => {
+      sessionStorage.setItem(deskScrollKey, String(y));
+    };
+    const onScroll = () => {
+      if (locked || !deskScrollRestored.current) return;
+      save();
+    };
+    const onUserMove = () => {
+      if (!deskScrollRestored.current) return;
+      deskScrollUserMoved.current = true;
+    };
+    const onLeaveClick = (event: MouseEvent) => {
+      const link = (event.target as HTMLElement | null)?.closest("a");
+      if (!link) return;
+      save();
+      locked = true;
+      window.setTimeout(() => {
+        if (`${window.location.pathname}${window.location.search}` === here) locked = false;
+      }, 400);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("wheel", onUserMove, { passive: true });
+    window.addEventListener("touchmove", onUserMove, { passive: true });
+    document.addEventListener("click", onLeaveClick, true);
+    return () => {
+      locked = true;
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("wheel", onUserMove);
+      window.removeEventListener("touchmove", onUserMove);
+      document.removeEventListener("click", onLeaveClick, true);
+    };
+  }, [deskScrollKey, location.pathname, location.search]);
 
   useEffect(() => () => {
     if (certPreview?.url) URL.revokeObjectURL(certPreview.url);
@@ -249,30 +384,35 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
   }
 
   const applications = useQuery({
-    queryKey: ["workspace-apps", area, q],
-    queryFn: () => loadAllApplications((pageNum, pageSize) => services.applications({ q, page: pageNum, pageSize }), q),
+    queryKey: ["workspace-apps", area, session.user?.id],
+    queryFn: () => loadAllApplications((pageNum, pageSize) => services.applications({ page: pageNum, pageSize }), q),
     enabled: canApps,
+    refetchOnMount: "always",
   });
   const isApplicant = session.user?.role === "APPLICANT";
   const contracts = useQuery({
-    queryKey: [area === "portal" ? "contracts" : "admin-contracts", area === "portal" ? "mine" : "all"],
+    queryKey: [area === "portal" ? "contracts" : "admin-contracts", area === "portal" ? "mine" : "all", session.user?.id],
     queryFn: () => (area === "portal" ? services.myContracts() : services.adminContracts()),
     enabled: area === "portal" ? isApplicant : canContract,
+    refetchOnMount: "always",
   });
   const renewals = useQuery({
-    queryKey: ["renewals", area === "portal" ? "mine" : "admin"],
+    queryKey: ["renewals", area === "portal" ? "mine" : "admin", session.user?.id],
     queryFn: () => (area === "portal" ? services.myRenewals() : services.adminRenewals()),
     enabled: area === "portal" ? isApplicant : canContract,
+    refetchOnMount: "always",
   });
   const portalPayments = useQuery({
-    queryKey: ["my-payments"],
+    queryKey: ["my-payments", session.user?.id],
     queryFn: () => services.myPayments(),
     enabled: area === "portal" && isApplicant,
+    refetchOnMount: "always",
   });
   const paymentDesk = useQuery({
-    queryKey: ["payment-desk"],
+    queryKey: ["payment-desk", session.user?.id],
     queryFn: () => services.paymentDesk(),
     enabled: area === "admin" && canPay,
+    refetchOnMount: "always",
   });
   const categories = useQuery({
     queryKey: ["categories"],
@@ -280,9 +420,22 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
     enabled: area === "admin" && canApps,
   });
   const basic = useQuery({
-    queryKey: ["basic-training"],
+    queryKey: ["basic-training", session.user?.id],
     queryFn: () => services.basicTrainingStatus(),
     enabled: area === "portal" && isApplicant,
+    refetchOnMount: "always",
+  });
+  const organization = useQuery({
+    queryKey: ["organization", session.user?.id],
+    queryFn: () => services.organization(),
+    enabled: area === "portal" && isApplicant,
+    refetchOnMount: "always",
+  });
+  const quizInvites = useQuery({
+    queryKey: ["portal-quiz-mail", "all", session.user?.id],
+    queryFn: () => services.listQuizMailInvites(),
+    enabled: area === "portal" && isApplicant,
+    refetchOnMount: "always",
   });
   const payments = useMemo(() => {
     if (area === "portal") return portalPayments.data?.payments ?? [];
@@ -331,20 +484,70 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
     );
     return rows.map((row) => {
       // desk-rows 已用選方案／申請項目細分名稱（Halal廚房等）；勿再用官方 CAT_01「穆斯林友善餐廳」蓋掉。
-      if (row.categoryName && row.categoryName !== "—" && row.categoryCode && row.categoryName !== row.categoryCode) {
-        return row;
+      let next = row;
+      if (!(row.categoryName && row.categoryName !== "—" && row.categoryCode && row.categoryName !== row.categoryCode) && row.categoryCode) {
+        const label = categoryLabelByCode.get(row.categoryCode);
+        if (label) next = { ...row, categoryName: label };
       }
-      if (!row.categoryCode) return row;
-      const label = categoryLabelByCode.get(row.categoryCode);
-      if (!label) return row;
-      return { ...row, categoryName: label };
+      // 沒有合約讀取權限時，不能把「看不到合約」當成尚未產約。
+      if (area === "admin" && !canContract) {
+        const actions = (next.actions ?? []).filter((action) => action.label !== "補產空白合約");
+        next = { ...next, actions, actionHref: actions[0]?.href ?? next.actionHref, actionLabel: actions[0]?.label ?? next.actionLabel };
+      }
+      if (area === "admin" && !canReconcile) {
+        const actions = (next.actions ?? []).filter((action) => action.label !== "核帳");
+        next = { ...next, actions, actionHref: actions[0]?.href ?? (next.actionLabel === "核帳" ? next.viewHref : next.actionHref), actionLabel: actions[0]?.label ?? (next.actionLabel === "核帳" ? "查看案件" : next.actionLabel) };
+      }
+      if (area === "admin" && session.user?.role === "CASE_OFFICER") {
+        const actions = (next.actions ?? []).map((action) => {
+          if (action.label !== "審查申請" && action.label !== "審核補件") return action;
+          return {
+            ...action,
+            label: officerReviewActionLabel({
+              role: session.user?.role,
+              userId: session.user?.id,
+              assignedToId: next.assignedToId,
+              defaultLabel: action.label,
+            }),
+          };
+        });
+        next = { ...next, actions, actionHref: actions[0]?.href ?? next.actionHref, actionLabel: actions[0]?.label ?? next.actionLabel };
+      }
+      // 會計看不到申請進度時，不能把缺申請資料顯示成未申請。
+      if (area === "admin" && !canReviewApps) {
+        const paymentQueues = (next.queues ?? []).filter((item) => item === "未核案件" || item === "未付款" || item === "未核付款" || item === "未成立");
+        const stage = paymentQueues[0]
+          ?? (next.paymentLabel === "未付款" ? "未付款" : next.paymentLabel === "已付款" ? "已付款" : next.paymentLabel === "未成立" ? "未成立" : next.stage);
+        const allowed = new Set<string>();
+        if (canQuote) allowed.add("查看申請並報價");
+        if (canManagePay) allowed.add("展延期限／未成立");
+        if (canReconcile) {
+          allowed.add("核帳");
+          allowed.add("確認合約");
+          allowed.add("發送通知");
+        }
+        const actions = (next.actions ?? []).filter((action) => allowed.has(action.label));
+        next = {
+          ...next,
+          stage,
+          queues: paymentQueues.length ? paymentQueues : [stage],
+          applyAt: null,
+          contractId: null,
+          contractHref: null,
+          contractLabel: "—",
+          certificateNo: null,
+          issuedOn: null,
+          validUntil: null,
+          actions,
+          actionHref: actions[0]?.href ?? null,
+          actionLabel: actions[0]?.label ?? "—",
+        };
+      }
+      return next;
     });
-  }, [area, focus, applications.data, payments, contracts.data, renewals.data, reminderDays, stageCtx, categoryLabelByCode]);
+  }, [area, canContract, canManagePay, canQuote, canReconcile, canReviewApps, focus, applications.data, payments, contracts.data, renewals.data, reminderDays, stageCtx, categoryLabelByCode, session.user?.id, session.user?.role]);
 
-  const stageOptions = useMemo(() => {
-    const present = new Set(focusedRows.map((row) => row.stage));
-    return ADMIN_STAGE_FILTERS.filter((stage) => present.has(stage));
-  }, [focusedRows]);
+  const stageOptions = ADMIN_STAGE_FILTERS;
 
   const allRows = useMemo(() => {
     return focusedRows.filter((row) => {
@@ -356,17 +559,54 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
           || (categoryLabelByCode.get(categoryFilter) ? row.categoryName === categoryLabelByCode.get(categoryFilter) : false);
         if (!hit) return false;
       }
-      if (stageFilter && row.stage !== stageFilter) return false;
+      const resolvedStage = stageFilter === "未複審" ? "未核複審" : stageFilter;
+      if (resolvedStage && row.stage !== resolvedStage && !(row.queues ?? []).includes(resolvedStage)) return false;
+      if (applyFrom || applyTo) {
+        if (!row.applyAt) return false;
+        const day = new Date(row.applyAt).toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
+        if (applyFrom && day < applyFrom) return false;
+        if (applyTo && day > applyTo) return false;
+      }
       return true;
     });
-  }, [focusedRows, q, area, categoryFilter, stageFilter, categoryLabelByCode]);
+  }, [focusedRows, q, area, categoryFilter, stageFilter, applyFrom, applyTo, categoryLabelByCode]);
 
-  const filtersActive = Boolean(categoryFilter || stageFilter);
+  const filtersActive = Boolean(categoryFilter || stageFilter || applyFrom || applyTo);
 
-  const total = allRows.length;
+  const learningDeepLinkRows = useMemo(() => {
+    if (area !== "portal" || focus !== "learning") return [];
+    const applicationId = params.get("applicationId");
+    const paymentId = params.get("paymentId");
+    if (!applicationId && !paymentId) return [];
+    const alreadyListed = allRows.some((row) => (
+      (!applicationId || row.applicationId === applicationId) && (!paymentId || row.paymentId === paymentId)
+    ));
+    if (alreadyListed) return [];
+    const historyRows = buildDeskRows(
+      area,
+      "all",
+      applications.data ?? [],
+      payments,
+      contracts.data ?? [],
+      reminderDays,
+      stageCtx,
+      renewals.data ?? [],
+    );
+    const hit = historyRows.find((row) => (
+      (!applicationId || row.applicationId === applicationId) && (!paymentId || row.paymentId === paymentId)
+    ));
+    if (!hit?.applicationId) return [];
+    const application = (applications.data ?? []).find((item) => item.id === hit.applicationId);
+    if (!application || application.status !== "APPROVED" || application.certificateIssued === true) return [];
+    if (!application.learningReportedAt) return [];
+    return [hit];
+  }, [allRows, applications.data, area, contracts.data, focus, params, payments, reminderDays, renewals.data, stageCtx]);
+
+  const visibleRows = learningDeepLinkRows.length > 0 ? learningDeepLinkRows : allRows;
+  const total = visibleRows.length;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
-  const pageRows = allRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pageRows = visibleRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const columns = area === "admin"
     ? ["案件編號", "業者名稱／編號", "驗證類別", "申請日期", "目前階段", "證書效期", "檔案下載", "操作"]
@@ -392,8 +632,20 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
 
   const paymentsLoading = area === "portal" ? portalPayments.isLoading : paymentDesk.isLoading;
   const paymentsError = area === "portal" ? portalPayments.error : paymentDesk.error;
-  const loading = applications.isLoading || paymentsLoading || contracts.isLoading;
-  const errored = applications.error || paymentsError || contracts.error;
+  const loading = applications.isLoading || paymentsLoading || contracts.isLoading || (area === "portal" && organization.isLoading) || (area === "portal" && quizInvites.isLoading) || (area === "portal" && basic.isLoading) || (area === "portal" && renewals.isLoading);
+  const fetching = applications.isFetching || (area === "portal" ? portalPayments.isFetching : paymentDesk.isFetching) || contracts.isFetching;
+  const errored = applications.error || paymentsError || contracts.error || (area === "portal" ? organization.error : null);
+
+  useLayoutEffect(() => {
+    if (loading || errored) return;
+    const saved = Number(sessionStorage.getItem(deskScrollKey) || "0");
+    const apply = () => {
+      if (saved > 0 && !deskScrollUserMoved.current) window.scrollTo(0, saved);
+      deskScrollRestored.current = true;
+    };
+    apply();
+    queueMicrotask(apply);
+  }, [deskScrollKey, loading, errored, pageRows.length, location.key]);
 
   return (
     <div className="app-panel space-y-4">
@@ -421,42 +673,8 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
         </div>
       ) : null}
 
-      {focus === "draft" && area === "portal" ? (
-        <p className="text-sm text-[var(--muted)]">
-          付完款、還沒送出驗證申請的會出現在這裡（含還在等承辦確認合約內容）。請從列上的「申請」或「填寫申請」進入。
-          若階段顯示「未學習」，請先完成驗證須知。
-          「查核結果／核發證書」是申請送審之後的階段，不會出現付完款未申請的資料。
-        </p>
-      ) : null}
-
-      {focus === "learning" ? (
-        <p className="text-sm">
-          付完款後請先完成驗證須知／基礎課，通過後會進入「未申請」。
-          <Link className="ml-2 text-[var(--link)] underline" to="/portal/training/basic">前往基礎課程</Link>
-        </p>
-      ) : null}
-
-      {focus === "review-result" && area === "portal" ? (
-        <p className="text-sm text-[var(--muted)]">
-          <strong className="font-medium text-[var(--ink)]">查核結果</strong>
-          ＝現場複審已經做完、但<strong className="font-medium text-[var(--ink)]">還沒發電子證書</strong>的案件（可看各附件通過／未通過與簽名）。
-          已發證的請到「核發證書」。付完款還沒申請的請到
-          {" "}
-          <Link className="text-[var(--link)] underline" to="/portal/cases?focus=draft">未申請</Link>
-          。
-        </p>
-      ) : null}
-
-      {focus === "certified" && area === "portal" ? (
-        <p className="text-sm text-[var(--muted)]">
-          <strong className="font-medium text-[var(--ink)]">核發證書</strong>
-          ＝已經有證書編號、可下載 PDF 的案件（與「查核結果」不重複）。
-          付完款還沒申請的請到
-          {" "}
-          <Link className="text-[var(--link)] underline" to="/portal/cases?focus=draft">未申請</Link>
-          。
-        </p>
-      ) : null}
+      {focus === "learning" && loading ? <p className="text-sm text-[var(--muted)]">正在載入未學習案件…</p> : null}
+      {focus === "learning" && errored ? <ErrorText message="無法載入未學習案件" /> : null}
 
       {contracts.isError ? (
         <ErrorText message={contracts.error instanceof ClientError ? contracts.error.message : "無法載入合約，案件表的合約欄會暫時空白。"} />
@@ -464,22 +682,8 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
 
       {focus !== "select-plan" ? (
         <>
-          <SectionHeader
-            title="案件表"
-            hint={`共 ${total} 筆`}
-            actions={
-              <TextInput
-                className="w-56"
-                placeholder={area === "admin" ? "搜尋編號或業者" : "搜尋案件編號"}
-                value={q}
-                onChange={(event) => setQ(event.target.value)}
-                aria-label="搜尋案件"
-              />
-            }
-          />
-
           {area === "admin" ? (
-            <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
               <Field label="驗證類別">
                 <SelectInput
                   aria-label="篩選驗證類別"
@@ -504,21 +708,50 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                   ))}
                 </SelectInput>
               </Field>
-              <div className="flex items-end">
-                <Button
-                  variant="ghost"
-                  disabled={!filtersActive && !q}
-                  onClick={() => {
-                    setCategoryFilter("");
-                    setStageFilter("");
-                    setQ("");
-                  }}
-                >
-                  清除篩選
-                </Button>
-              </div>
+              <Field label="申請日期起">
+                <TextInput type="date" aria-label="申請日期起" value={applyFrom} onChange={(event) => setApplyFrom(event.target.value)} />
+              </Field>
+              <Field label="申請日期迄">
+                <TextInput type="date" aria-label="申請日期迄" value={applyTo} onChange={(event) => setApplyTo(event.target.value)} />
+              </Field>
+              <Field label="搜尋業者">
+                <TextInput
+                  className="w-56"
+                  placeholder="名稱或統編"
+                  value={q}
+                  onChange={(event) => setQ(event.target.value)}
+                  aria-label="搜尋業者名稱或統編"
+                />
+              </Field>
+              <Button
+                variant="ghost"
+                disabled={!filtersActive && !q}
+                onClick={() => {
+                  setCategoryFilter("");
+                  setStageFilter("");
+                  setApplyFrom("");
+                  setApplyTo("");
+                  setQ("");
+                }}
+              >
+                清除篩選
+              </Button>
             </div>
           ) : null}
+
+          <SectionHeader
+            title={loading ? "載入中…" : `共 ${total} 筆`}
+            hint={undefined}
+            actions={area === "admin" ? undefined : (
+              <TextInput
+                className="w-56"
+                placeholder="搜尋案件編號"
+                value={q}
+                onChange={(event) => setQ(event.target.value)}
+                aria-label="搜尋案件"
+              />
+            )}
+          />
 
           {loading ? <p>載入中…</p> : null}
           {errored ? <ErrorText message="無法載入案件表" /> : null}
@@ -530,14 +763,70 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                   ? "沒有符合目前篩選條件的資料，請調整後再試。"
                   : focus === "all"
                     ? "目前沒有案件。"
-                    : "這個階段目前沒有資料。"
+                    : undefined
               }
             />
           ) : null}
 
-          {pageRows.length > 0 ? (
-            <div className={`case-desk-table data-table-scroll rounded-lg border border-[var(--line)] bg-[var(--surface)] ${area === "admin" ? "case-desk-table--admin" : ""}`}>
-              <table className={`data-table w-full text-left text-[15px] leading-6 ${area === "admin" ? "min-w-[56rem]" : "min-w-[960px]"}`}>
+          {!loading && !errored && pageRows.length > 0 && area === "portal" ? (
+            <div className="co-page">
+              <div className="co-list is-operation">
+                {pageRows
+                  .filter((row) => {
+                    const applicationId = params.get("applicationId");
+                    const paymentId = params.get("paymentId");
+                    if (applicationId && row.applicationId !== applicationId) return false;
+                    if (paymentId && row.paymentId !== paymentId) return false;
+                    return true;
+                  })
+                  .map((row) => {
+                  const bundle = bundleFromDeskRow(row, payments, contracts.data ?? [], applications.data ?? []);
+                  const work = focus === "learning"
+                    ? <PortalLearningPanel bundle={bundle} origin={origin} onReportLearning={documents.actions.onReportLearning} busyKey={documents.busyKey} />
+                    : focus === "review-result" && row.applicationId
+                      ? <PortalReviewResultPanel applicationId={row.applicationId} />
+                      : focus === "second-review" && row.applicationId
+                        ? <PortalSecondReviewPanel applicationId={row.applicationId} />
+                        : focus === "unpaid"
+                          ? <PortalUnpaidPanel bundle={bundle} />
+                          : focus === "draft"
+                            ? <PortalDraftPanel bundle={bundle} />
+                            : focus === "unsigned"
+                              ? <PortalUnsignedPanel bundle={bundle} />
+                              : focus === "supplement" && row.applicationId
+                                ? <PortalSupplementPanel applicationId={row.applicationId} />
+                                : focus === "void"
+                                  ? <PortalVoidPanel bundle={bundle} />
+                                  : focus === "certified"
+                                    ? <PortalCertifiedPanel bundle={bundle} />
+                                    : null;
+                  return (
+                    <PortalCaseCard
+                      key={row.key}
+                      bundle={bundle}
+                      org={organization.data}
+                      basicPassed={basic.data ? Boolean(basic.data.passed || basic.data.requiredComplete) : null}
+                      origin={origin}
+                      passedPeople={quizInvites.isSuccess ? passedPeopleForPortalCase(quizInvites.data, bundle) : null}
+                      passedPeopleFailed={quizInvites.isError}
+                      open={false}
+                      onToggle={() => undefined}
+                      busyKey={documents.busyKey}
+                      shortcuts={portalQueueShortcuts(row, origin, focus)}
+                      actions={documents.actions}
+                      variant="operation"
+                      work={work}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+          {area === "portal" ? documents.layer : null}
+
+          {!loading && !errored && pageRows.length > 0 && area === "admin" ? (
+            <div className={`case-desk-table data-table-scroll rounded-lg border border-[var(--line)] bg-[var(--surface)] ${area === "admin" ? "case-desk-table--admin" : ""} ${fetching ? "opacity-70" : ""}`} aria-busy={fetching}>
+              <table className={`data-table w-full text-left text-[15px] leading-6 ${area === "admin" ? "" : "min-w-[960px]"}`}>
                 <thead className="border-b border-[var(--line)] text-[var(--muted)]">
                   <tr>
                     {columns.map((column) => (
@@ -552,7 +841,7 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                         {row.applicationNo === "—" ? (
                           row.applicationNo
                         ) : (
-                          <Link className="text-[var(--link)] underline" to={row.viewHref}>{row.applicationNo}</Link>
+                          <Link className="text-[var(--link)] underline" to={withReturnTo(row.viewHref, origin)}>{row.applicationNo}</Link>
                         )}
                       </td>
                       {area === "admin" ? (
@@ -566,6 +855,13 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                       <td className={`px-3 py-3 ${area === "admin" ? "" : "whitespace-nowrap"}`}>{applyAtCell(row.applyAt)}</td>
                       <td className="px-3 py-3">
                         <Badge tone={stageTone(row.stage)}>{row.stage}</Badge>
+                        {(row.queues ?? []).filter((item) => item !== row.stage).length ? (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(row.queues ?? []).filter((item) => item !== row.stage).map((item) => (
+                              <Badge key={item} tone={stageTone(item)}>{item}</Badge>
+                            ))}
+                          </div>
+                        ) : null}
                       </td>
                       {area !== "admin" ? (
                         <>
@@ -587,11 +883,8 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                       <td className="px-3 py-3">
                         <CertificateValidityCell
                           row={row}
-                          onOpen={area === "portal"
-                            ? (applicationId, certificateNo) => {
-                              void openCertificate(applicationId, certificateNo);
-                            }
-                            : undefined}
+                          onOpen={undefined}
+                          area={area}
                         />
                       </td>
                       {area === "admin" ? (
@@ -625,17 +918,24 @@ function CaseDesk({ area }: { area: "portal" | "admin" }) {
                         </td>
                       ) : null}
                       <td className="px-3 py-3">
-                        {row.actionHref && row.actionLabel ? (
+                        {(row.actions?.length ? row.actions : (row.actionHref && row.actionLabel ? [{ href: row.actionHref, label: row.actionLabel }] : [])).length > 0 ? (
                           <div className="flex flex-wrap items-center gap-2">
-                            <Link className="text-[var(--link)] underline" to={row.actionHref}>{row.actionLabel}</Link>
-                            {area === "portal" && row.actionLabel === "上傳單據" ? (
-                              <button type="button" className="btn btn-secondary rounded-md px-2.5 py-1 text-sm">線上付款</button>
-                            ) : null}
+                            {(row.actions?.length ? row.actions : [{ href: row.actionHref as string, label: row.actionLabel as string }]).map((action) => {
+                              const href = area === "admin" ? deskActionHref(action, row) : (action.href ?? row.viewHref);
+                              if (!href) return null;
+                              return (
+                                <Link
+                                  key={`${action.label}-${href}`}
+                                  className="text-[var(--link)] underline"
+                                  to={area === "admin" ? withReturnTo(href, origin) : href}
+                                >{action.label}</Link>
+                              );
+                            })}
                           </div>
                         ) : row.actionLabel ? (
                           <span className="text-sm text-[var(--muted)]">{row.actionLabel}</span>
                         ) : (
-                          <Link className="text-[var(--link)] underline" to={row.viewHref}>查看</Link>
+                          <span className="text-sm text-[var(--muted)]">—</span>
                         )}
                       </td>
                     </tr>

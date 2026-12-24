@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { useServices } from "../../app/session";
 import { CertificateRichEditor } from "../../components/CertificateRichEditor";
 import { AdminPageHeader, Button, Empty, ErrorText, Field, Modal, SectionHeader, TextInput, NoticeText, failNotice, type Notice } from "../../components/ui";
+import { TemplateShortcutBar } from "./TemplateShortcutBar";
 import { ClientError } from "../../services/types";
 
 const categoryLabels: Record<string, string> = {
@@ -29,11 +30,11 @@ export function CertificateTemplatesPage() {
 
   return (
     <div className="space-y-4">
+      <TemplateShortcutBar />
       <AdminPageHeader
         title="證書範本"
-        description="版式對齊官方證書 PDF：置中抬頭、Logo、業者與標題。各範本可上傳對應類別 Logo 與驗證單位簽名檔。"
       />
-      <SectionHeader title="範本列表" hint="依申請類別／項目自動對應；核發時可再選。" />
+      <SectionHeader title="範本列表" />
       <NoticeText notice={message} />
       {query.isLoading ? <p>載入中…</p> : null}
       {query.error ? <ErrorText message={query.error instanceof ClientError ? query.error.message : "無法載入證書範本"} /> : null}

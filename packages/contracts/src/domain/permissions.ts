@@ -12,6 +12,7 @@ export type ApplicationAccess = {
   assignedToId: string | null;
   siteReviewerId?: string | null;
   status: ApplicationStatus;
+  resumeStatus?: ApplicationStatus | null;
 };
 
 export const rolePermissions = {
@@ -64,11 +65,9 @@ export function canViewApplication(actor: Actor, application: ApplicationAccess)
   if (actor.role === UserRole.APPLICANT) {
     return actor.organizationId !== null && actor.organizationId === application.organizationId;
   }
-  // 承辦：只有派給自己、指定複審給自己，或尚未派案的非草稿可看；動作另限受派者。
+  // 承辦可查看已送件案件事實；能不能改仍看承接與階段權限。草稿不開放給其他承辦。
   if (actor.role === UserRole.CASE_OFFICER) {
-    if (application.assignedToId === actor.id) return true;
-    if (application.siteReviewerId === actor.id) return true;
-    return application.assignedToId === null && application.status !== ApplicationStatus.DRAFT;
+    return application.status !== ApplicationStatus.DRAFT;
   }
   return false;
 }

@@ -21,7 +21,7 @@ import type { StorageAdapter } from "../../storage/storage";
 import { assertIntegration } from "./access";
 import { getOperationSetting } from "./operation-settings";
 
-const MAX_ORG_DOCUMENTS = 20;
+const MAX_ORG_DOCUMENTS = 32;
 
 function mapDoc(row: {
   id: string;
@@ -72,7 +72,9 @@ export async function uploadOrganizationDocument(
   const kind = kindRaw
     ? organizationDocumentKindSchema.parse(kindRaw)
     : kindFromOrganizationDocumentLabel(label);
-  const resolvedLabel = kind === OrganizationDocumentKind.OTHER ? label : labelForOrganizationDocumentKind(kind);
+  const resolvedLabel = kind === OrganizationDocumentKind.OTHER || kind === OrganizationDocumentKind.PROMO_PHOTO
+    ? (kind === OrganizationDocumentKind.PROMO_PHOTO ? (label || labelForOrganizationDocumentKind(kind)) : label)
+    : labelForOrganizationDocumentKind(kind);
   const count = await prisma.organizationDocument.count({ where: { organizationId: actor.organizationId } });
   if (count >= MAX_ORG_DOCUMENTS) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `單位檔案最多 ${MAX_ORG_DOCUMENTS} 份`);
@@ -84,6 +86,9 @@ export async function uploadOrganizationDocument(
   const signature = detectAttachmentSignature(bytes);
   if (!signature || !isAttachmentMimeType(file.mimetype) || signature !== file.mimetype || signature.startsWith("video/")) {
     throw new ApiError(400, ErrorCodes.UNSUPPORTED_FILE_TYPE, "單位檔案只接受 PDF、JPEG、PNG，且內容需與格式一致");
+  }
+  if (kind === OrganizationDocumentKind.PROMO_PHOTO && signature === "application/pdf") {
+    throw new ApiError(400, ErrorCodes.UNSUPPORTED_FILE_TYPE, "宣傳照片只接受 JPEG 或 PNG");
   }
   const fileId = randomUUID();
   const storageKey = `organizations/${actor.organizationId}/${fileId}.${extensionForMime(signature)}`;

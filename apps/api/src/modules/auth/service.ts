@@ -5,7 +5,9 @@ import {
   PLATFORM_FEATURES,
   defaultFeatureEnabled,
   sha256Hex,
+  isDemoAcceptanceEmail,
   type ChangePasswordRequest,
+  type DemoSwitchRequest,
   type ForgotPasswordRequest,
   type LoginRequest,
   type RegisterRequest,
@@ -112,10 +114,16 @@ export async function register(env: Env, res: Response, input: RegisterRequest, 
   return { user: await publicUser(user), csrfToken };
 }
 
-export async function login(env: Env, res: Response, input: LoginRequest, ip: string) {
+export async function login(env: Env, res: Response, input: LoginRequest, ip: string, ownerChannel = false) {
   const email = input.email.trim().toLowerCase();
+  if (ownerChannel) {
+    const allowed = env.OWNER_CHANNEL_EMAILS.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+    if (!allowed.includes(email)) {
+      throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個通道只能使用指定示範帳號");
+    }
+  }
   // DEMO_MODE 本機切帳會連點多帳，不可套正式登入限流（否則 15 分鐘內 10 次就 429）。
-  if (env.DEMO_MODE) {
+  if (env.DEMO_MODE && !ownerChannel) {
     clearRateLimits("login:");
     const { ensureDemoSwitchStaffForLogin } = await import("../../dev/ensure-demo-switch-staff");
     await ensureDemoSwitchStaffForLogin(email, input.password);
@@ -134,6 +142,41 @@ export async function login(env: Env, res: Response, input: LoginRequest, ip: st
   const csrfToken = await startSession(res, env, user.id);
   await prisma.auditLog.create({
     data: { actorId: user.id, action: "LOGIN_SUCCESS", entityType: "User", entityId: user.id, requestId: randomBytes(8).toString("hex"), safeChanges: { result: "success" } },
+  });
+  return { user: await publicUser(user), csrfToken };
+}
+
+export async function demoSwitch(
+  env: Env,
+  res: Response,
+  actor: SessionActor,
+  input: DemoSwitchRequest,
+  currentToken: string | undefined,
+) {
+  if (!env.DEMO_MODE) throw new ApiError(403, ErrorCodes.FORBIDDEN, "目前不能切換驗收帳號");
+  if (!isDemoAcceptanceEmail(actor.email)) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有已登入的驗收帳號可以切換");
+  }
+  const email = input.email.trim().toLowerCase();
+  if (!isDemoAcceptanceEmail(email)) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只能切換到驗收帳號");
+  }
+  const user = await prisma.user.findUnique({ where: { email } });
+  if (!user || !user.isActive) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到這個驗收帳號");
+  if (currentToken) {
+    const tokenHash = await sha256Hex(currentToken);
+    await prisma.session.deleteMany({ where: { tokenHash } });
+  }
+  const csrfToken = await startSession(res, env, user.id);
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "DEMO_SWITCH",
+      entityType: "User",
+      entityId: user.id,
+      requestId: randomBytes(8).toString("hex"),
+      safeChanges: { fromEmail: actor.email, toEmail: user.email },
+    },
   });
   return { user: await publicUser(user), csrfToken };
 }

@@ -1,6 +1,16 @@
 import {
+  caseInCertificateReview,
+  caseInLearningQueue,
+  caseReadyForOfficialExam,
+  caseReadyForSecondReviewApproval,
+  caseReadyForSecondReviewWork,
+  contractAllowsIssuance,
   contractNeedsRenewalReminder,
+  adminAccountingHoldsCurrentStage,
   paymentAwaitsReceipt,
+  paymentPipelineUnlocked,
+  paymentPipelineUnlockInput,
+  paymentStaysInAccountingQueue,
   resolveApplicationCategoryCode,
   type ApplicationListItem,
   type PaymentItem,
@@ -151,6 +161,50 @@ export function paymentHasActiveApplication(
   );
 }
 
+/** 單案案件表要能打開已退件原案；有效申請判斷仍排除 REJECTED。 */
+export function resolveBoundApplicationForPayment(
+  payment: PaymentItem,
+  organizationId: string,
+  contracts: ContractItem[],
+  apps: ApplicationListItem[],
+  payments: PaymentItem[] = [],
+  planById?: Map<string, PlanRef>,
+): ApplicationListItem | null {
+  const linkedAppId = resolvePaymentLinkedApplicationId(payment, contracts);
+  if (linkedAppId) {
+    return apps.find((item) => item.id === linkedAppId) ?? null;
+  }
+  return resolveApplicationForPayment(payment, organizationId, contracts, apps, payments, planById);
+}
+
+/** 付款已綁退件申請：同一案號只留未成立列，不另開未申請。 */
+export function paymentBoundToRejectedApplication(
+  payment: PaymentItem,
+  contracts: ContractItem[],
+  apps: ApplicationListItem[],
+) {
+  const linkedAppId = resolvePaymentLinkedApplicationId(payment, contracts);
+  if (!linkedAppId) return false;
+  return apps.some((item) => item.id === linkedAppId && item.status === "REJECTED");
+}
+
+export function paymentHeldByAdminAccounting(
+  payment: PaymentItem,
+  contracts: ContractItem[],
+  apps: ApplicationListItem[],
+  payments: PaymentItem[] = [],
+) {
+  const contract = pickContractForPayment(contracts, payment.id);
+  const app = resolveApplicationForPayment(payment, payment.organizationId, contracts, apps, payments);
+  return adminAccountingHoldsCurrentStage({
+    paymentStatus: payment.status,
+    contractStatus: contract?.status ?? payment.contractStatus ?? null,
+    noticeStatus: payment.noticeStatus ?? null,
+    noticeRequired: payment.noticeRequired === true,
+    applicationStatus: app?.status ?? null,
+  });
+}
+
 /** 付款是否已有承辦確認的合約內容（PREPARED）。 */
 export function paymentHasPreparedContract(
   paymentId: string,
@@ -181,9 +235,31 @@ export function pipelineReadyPayments(input: {
   const planById = new Map((input.plans ?? []).map((plan) => [plan.id, plan]));
   return input.payments.filter((item) => {
     if (item.status !== "PAID" || !isVerificationPayment(item)) return false;
-    if (!paymentHasPreparedContract(item.id, input.contracts, item)) return false;
+    const contract = pickContractForPayment(input.contracts, item.id);
+    const unlocked = item.pipelineUnlocked === true || paymentPipelineUnlocked(
+      paymentPipelineUnlockInput(item, contract?.status ?? item.contractStatus ?? null, null),
+    );
+    if (!unlocked) return false;
     return !paymentHasActiveApplication(item.id, item.organizationId, input.contracts, input.apps, input.payments, planById);
   });
+}
+
+/** 業者草稿是否已過本案第三步通知。續約草稿不走這道門。 */
+export function portalDraftPipelineOpen(
+  app: Pick<ApplicationListItem, "id" | "applicationNo" | "status" | "sourceSystem">,
+  payments: PaymentItem[],
+  contracts: ContractItem[],
+) {
+  if (app.sourceSystem === "renewal") return true;
+  const payment = payments.find((row) => row.linkedApplicationId === app.id)
+    ?? payments.find((row) => pickContractForPayment(contracts, row.id)?.applicationId === app.id)
+    ?? payments.find((row) => Boolean(row.caseNo) && row.caseNo === app.applicationNo)
+    ?? null;
+  if (!payment) return true;
+  const contract = pickContractForPayment(contracts, payment.id);
+  return payment.pipelineUnlocked === true || paymentPipelineUnlocked(
+    paymentPipelineUnlockInput(payment, contract?.status ?? payment.contractStatus ?? null, app.status),
+  );
 }
 
 /** 建立草稿頁可選類別：只列「尚可新申請」的已付款方案類別（一卡一碼，含 Halal廚房／Halal餐廳）。 */
@@ -201,6 +277,57 @@ export function eligibleCategoryCodesForNewApplication(input: {
   )];
 }
 
+export function appContractStatus(
+  app: Pick<ApplicationListItem, "id" | "contractStatus">,
+  contracts: ContractItem[] = [],
+) {
+  if (app.contractStatus) return app.contractStatus;
+  return contracts.find((item) => item.applicationId === app.id && item.status !== "VOID")?.status ?? null;
+}
+
+export function appReadyForSecondReviewWork(app: ApplicationListItem, contracts: ContractItem[] = []) {
+  return caseReadyForSecondReviewWork({
+    applicationStatus: app.status,
+    contractStatus: appContractStatus(app, contracts),
+  });
+}
+
+export function appReadyForSecondReviewApproval(app: ApplicationListItem, contracts: ContractItem[] = []) {
+  return caseReadyForSecondReviewApproval({
+    applicationStatus: app.status,
+    contractStatus: appContractStatus(app, contracts),
+  });
+}
+
+export function appReadyForOfficialExam(app: ApplicationListItem, contracts: ContractItem[] = []) {
+  return caseReadyForOfficialExam({
+    applicationStatus: app.status,
+    contractStatus: appContractStatus(app, contracts),
+  });
+}
+
+export function appContractSigned(app: ApplicationListItem, contracts: ContractItem[] = []) {
+  return contractAllowsIssuance(appContractStatus(app, contracts));
+}
+
+export function appInLearningQueue(app: ApplicationListItem) {
+  return caseInLearningQueue({
+    applicationStatus: app.status,
+    certified: Boolean(app.certificateNo) || app.certificateIssued === true,
+    learningComplete: app.learningComplete,
+    learningReportedAt: app.learningReportedAt,
+  });
+}
+
+export function appInCertificateReview(app: ApplicationListItem) {
+  return caseInCertificateReview({
+    applicationStatus: app.status,
+    certified: Boolean(app.certificateNo) || app.certificateIssued === true,
+    learningReportedAt: app.learningReportedAt,
+    learningComplete: app.learningComplete,
+  });
+}
+
 /** 與案件表同一套計數，側欄／工作總覽共用。 */
 export function deskFocusCounts(input: {
   apps: ApplicationListItem[];
@@ -213,6 +340,8 @@ export function deskFocusCounts(input: {
   basicPassed?: boolean | null;
   requireBasic?: boolean;
   plans?: Array<PlanRef>;
+  /** 管理端目前階段在付款三步未結時不把後續待辦算進側欄。 */
+  area?: "portal" | "admin";
 }) {
   const {
     apps,
@@ -223,6 +352,7 @@ export function deskFocusCounts(input: {
     basicPassed = null,
     requireBasic = true,
     plans,
+    area = "portal",
   } = input;
   const planById = new Map((plans ?? []).map((plan) => [plan.id, plan]));
   const verification = payments.filter(isVerificationPayment);
@@ -230,57 +360,85 @@ export function deskFocusCounts(input: {
   const openPaymentCount = verification.filter((item) => item.status === "QUOTED" || paymentAwaitsReceipt(item.status) || item.status === "PAID_PENDING").length;
   const paidReadyCount = verification.filter((item) => {
     if (item.status !== "PAID") return false;
+    if (paymentBoundToRejectedApplication(item, contracts, apps)) return false;
     return !paymentHasActiveApplication(item.id, item.organizationId, contracts, apps, payments, planById);
   }).length;
 
-  const readyPipeline = pipelineReadyPayments({ payments: verification, contracts, apps, plans });
+  const readyPipeline = pipelineReadyPayments({ payments: verification, contracts, apps, plans })
+    .filter((item) => area !== "admin" || !paymentHeldByAdminAccounting(item, contracts, apps, payments));
   const awaitingContractConfirm = verification.filter((item) => {
     if (item.status !== "PAID") return false;
     // 與「確認合約內容」列表同一條件：已核帳且尚未有有效合約。
     // 不可依賴目前帳號看得到的申請列；複審承辦看不到草稿時，已簽約付款會被誤算成待確認。
     return !paymentHasOpenContract(item.id, contracts, item);
   }).length;
-  // 載入中 (null) 不當「未通過」，避免學習／草稿徽章誤跳。
-  const waitingBasic = requireBasic && basicPassed === false
-    ? readyPipeline.length
-    : 0;
-  const readyToApply = requireBasic && basicPassed === false
-    ? 0
-    : readyPipeline.length;
-  const draftApps = apps.filter((item) => item.status === "DRAFT").length;
+  // 驗證須知不再擋申請；未學習改計查核通過後的案件。
+  void basicPassed;
+  void requireBasic;
+  const draftApps = apps.filter((item) => {
+    if (item.status !== "DRAFT") return false;
+    return portalDraftPipelineOpen(item, payments, contracts);
+  }).length;
 
   return {
     all: apps.length + openPaymentCount + paidReadyCount,
     quoted: verification.filter((item) => item.status === "QUOTED").length,
     unpaid: verification.filter((item) => paymentAwaitsReceipt(item.status)).length,
-    paymentReview: verification.filter((item) => item.status === "PAID_PENDING").length,
-    unsigned: contracts.filter((item) => item.status === "ISSUED" || item.status === "PENDING_SEAL").length,
-    /** 已核定、合約仍待確認效期後發出 */
-    contractTermConfirm: contracts.filter((item) => {
-      if (item.status !== "PREPARED" || !item.applicationId) return false;
-      return apps.some((app) => app.id === item.applicationId && app.status === "APPROVED");
+    paymentReview: verification.filter((item) => paymentStaysInAccountingQueue({
+      paymentStatus: item.status,
+      contractStatus: pickContractForPayment(contracts, item.id)?.status ?? item.contractStatus ?? null,
+      noticeStatus: item.noticeStatus ?? null,
+      noticeRequired: item.noticeRequired === true,
+    })).length,
+    unsigned: contracts.filter((item) => {
+      if (item.status !== "ISSUED") return false;
+      const payment = item.paymentId ? verification.find((row) => row.id === item.paymentId) : undefined;
+      if (area === "admin") {
+        if (!item.paymentId || !payment) return true;
+        return !paymentHeldByAdminAccounting(payment, contracts, apps, payments);
+      }
+      if (!payment) return true;
+      if (paymentHeldByAdminAccounting(payment, contracts, apps, payments)) return false;
+      const app = apps.find((row) => row.id === item.applicationId) ?? null;
+      return payment.pipelineUnlocked === true || paymentPipelineUnlocked(
+        paymentPipelineUnlockInput(payment, item.status, app?.status ?? null),
+      );
     }).length,
+    pendingSeal: contracts.filter((item) => item.status === "PENDING_SEAL").length,
+    /** 舊待確認效期計數。新流程不再使用。 */
+    contractTermConfirm: 0,
     /** 已核帳、尚未確認合約內容 */
     contractConfirm: awaitingContractConfirm,
     renewal: contracts.filter((item) => contractNeedsRenewalReminder(item, renewalCases, now, reminderDays)).length,
-    // 業者「未申請」含：草稿、可申請、以及已付款但還在等承辦確認合約（否則付完款會「消失」）。
-    draft: draftApps + readyToApply + awaitingContractConfirm,
+    // 業者「未申請」含已通知草稿與已核帳尚無有效申請；通知成功前不計入。
+    draft: (area === "admin"
+      ? apps.filter((item) => {
+        if (item.status !== "DRAFT") return false;
+        const payment = payments.find((row) => row.linkedApplicationId === item.id)
+          ?? payments.find((row) => {
+            const contract = pickContractForPayment(contracts, row.id);
+            return contract?.applicationId === item.id;
+          });
+        if (!payment) return true;
+        return !paymentHeldByAdminAccounting(payment, contracts, apps, payments);
+      }).length
+      : draftApps) + readyPipeline.length,
     submitted: apps.filter((item) => item.status === "SUBMITTED" || item.status === "INITIAL_REVIEW").length,
+    /** 業者未補件只計真正待業者補正的案件。 */
     supplement: apps.filter((item) => item.status === "NEED_SUPPLEMENT").length,
-    secondReview: apps.filter((item) => item.status === "SECOND_REVIEW" || item.status === "FINAL_REVIEW").length,
-    /** 業者「未複審」：只計現場複審中，不含已出查核結果 */
-    portalSecondReview: apps.filter((item) => item.status === "SECOND_REVIEW").length,
-    /** 業者「查核結果」：複審結束且尚未發證（待核定／已核定未發證）。已發證改在「核發證書」。 */
-    reviewResult: apps.filter((item) =>
-      item.status === "FINAL_REVIEW"
-      || (item.status === "APPROVED" && !item.certificateNo),
-    ).length,
-    certificateReview: apps.filter((item) => {
-      if (item.status !== "APPROVED" || item.certificateNo) return false;
-      return contracts.some((contract) => contract.applicationId === item.id && (contract.status === "SIGNED" || contract.status === "RENEWED"));
-    }).length,
-    certified: apps.filter((item) => Boolean(item.certificateNo)).length,
+    /** 管理端未核補件只計業者已重送、待承辦核對的案件。 */
+    staffSupplement: apps.filter((item) => item.status === "SUPPLEMENT_REVIEW").length,
+    /** 未複審：初審通過、現場查核尚未正式送出。未簽約不排除。 */
+    secondReview: apps.filter((item) => appReadyForSecondReviewWork(item, contracts)).length,
+    /** 未核複審：現場複審中與待核定都算。未簽約不排除。 */
+    secondReviewApproval: apps.filter((item) => appReadyForSecondReviewWork(item, contracts) || appReadyForSecondReviewApproval(item, contracts)).length,
+    /** 業者「未複審」：初審通過後到核定前。未簽約不排除。 */
+    portalSecondReview: apps.filter((item) => item.status === "SECOND_REVIEW" || item.status === "FINAL_REVIEW").length,
+    /** 查核結果：核定通過後才公布。 */
+    reviewResult: apps.filter((item) => item.status === "APPROVED").length,
+    certificateReview: apps.filter((item) => appInCertificateReview(item)).length,
+    certified: apps.filter((item) => Boolean(item.certificateNo) || item.certificateIssued === true).length,
     voided: verification.filter((item) => item.status === "VOID").length + apps.filter((item) => item.status === "REJECTED").length,
-    learning: waitingBasic,
+    learning: apps.filter((item) => appInLearningQueue(item)).length,
   };
 }

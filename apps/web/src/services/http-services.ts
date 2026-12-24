@@ -1,4 +1,5 @@
-import { FILE_POLICY, APP_NAME, DEMO_CONTACT_EMAIL, DEMO_PASSWORD } from "@mf/contracts";
+import { FILE_POLICY, APP_NAME, DEMO_CONTACT_EMAIL } from "@mf/contracts";
+import { browserIsOffline, cacheOfflineSession, readOfflineSession } from "../lib/site-review-offline";
 import { ClientError, type Services } from "./types";
 
 let csrfToken = "";
@@ -82,6 +83,7 @@ export function createHttpServices(): Services {
       const result = await request("POST", "/auth/login", { email, password });
       const data = result.data as { user: Awaited<ReturnType<Services["login"]>>; csrfToken: string };
       csrfToken = data.csrfToken;
+      cacheOfflineSession(data.user);
       return data.user;
     },
     async register(input) {
@@ -91,14 +93,27 @@ export function createHttpServices(): Services {
       return data.user;
     },
     async logout() {
-      await request("POST", "/auth/logout");
+      try {
+        await request("POST", "/auth/logout");
+      } catch {
+        /* 離線登出仍清本機身分，避免下一位看到上一帳 */
+      }
       csrfToken = "";
+      cacheOfflineSession(null);
     },
     async me() {
       try {
-        return (await request("GET", "/auth/me")).data as Awaited<ReturnType<Services["me"]>>;
+        const user = (await request("GET", "/auth/me")).data as Awaited<ReturnType<Services["me"]>>;
+        cacheOfflineSession(user);
+        return user;
       } catch (error) {
-        if (error instanceof ClientError && error.status === 401) return null;
+        if (error instanceof ClientError && error.status === 401) {
+          cacheOfflineSession(null);
+          return null;
+        }
+        if (browserIsOffline() || !(error instanceof ClientError)) {
+          return readOfflineSession();
+        }
         throw error;
       }
     },
@@ -152,20 +167,27 @@ export function createHttpServices(): Services {
     async application(id) {
       return (await request("GET", `/applications/${id}`)).data as Awaited<ReturnType<Services["application"]>>;
     },
-    async createApplication(categoryId, staff) {
-      return (await request("POST", "/applications", staff ? { categoryId, staff } : { categoryId })).data as Awaited<ReturnType<Services["createApplication"]>>;
+    async createApplication(categoryId, staff, paymentId) {
+      return (await request("POST", "/applications", {
+        categoryId,
+        ...(staff ? { staff } : {}),
+        ...(paymentId ? { paymentId } : {}),
+      })).data as Awaited<ReturnType<Services["createApplication"]>>;
     },
     async deleteDraft(id) {
       await request("DELETE", `/applications/${id}`);
     },
     async updateApplication(id, patch) {
-      return (await request("PATCH", `/applications/${id}`, patch)).data as { version: number; updatedAt: string };
+      return (await request("PATCH", `/applications/${id}`, patch)).data as { version: number; updatedAt: string; declarationAccepted?: boolean };
     },
     async submit(id, expectedVersion, requestId) {
       return (await request("POST", `/applications/${id}/submit`, { expectedVersion, requestId })).data as Awaited<ReturnType<Services["application"]>>;
     },
     async resubmit(id, expectedVersion, requestId) {
       return (await request("POST", `/applications/${id}/resubmit`, { expectedVersion, requestId })).data as Awaited<ReturnType<Services["application"]>>;
+    },
+    async reportLearning(id, expectedVersion, requestId) {
+      return (await request("POST", `/applications/${id}/learning-report`, { expectedVersion, requestId })).data as Awaited<ReturnType<Services["application"]>>;
     },
     async assign(id, assignedToId, expectedVersion, requestId) {
       return (await request("POST", `/admin/applications/${id}/assign`, { assignedToId, expectedVersion, requestId })).data as Awaited<ReturnType<Services["application"]>>;
@@ -181,6 +203,9 @@ export function createHttpServices(): Services {
     },
     async saveSiteCheck(id, input) {
       return (await request("PUT", `/admin/applications/${id}/site-checks`, input)).data as Awaited<ReturnType<Services["application"]>>;
+    },
+    async saveSiteReviewForm(id, input) {
+      return (await request("PUT", `/admin/applications/${id}/site-review-form`, input)).data as Awaited<ReturnType<Services["application"]>>;
     },
     async updateSiteReviewSchedule(id, input) {
       return (await request("PUT", `/admin/applications/${id}/site-review-schedule`, input)).data as Awaited<ReturnType<Services["application"]>>;
@@ -300,11 +325,35 @@ export function createHttpServices(): Services {
     async sendQuizMailInvites(input) {
       return (await request("POST", "/training/quiz-mail", input)).data as Awaited<ReturnType<Services["sendQuizMailInvites"]>>;
     },
+    async sendQuizMailRetakes(input) {
+      return (await request("POST", "/training/quiz-mail/retake", input)).data as Awaited<ReturnType<Services["sendQuizMailRetakes"]>>;
+    },
+    async savePaymentExamRoster(paymentId, input) {
+      return (await request("PUT", `/admin/payments/${paymentId}/exam-roster`, input)).data as Awaited<ReturnType<Services["savePaymentExamRoster"]>>;
+    },
     async listCourseCompletionNominees(enrollmentId) {
       return (await request("GET", `/enrollments/${enrollmentId}/completion-nominees`)).data as Awaited<ReturnType<Services["listCourseCompletionNominees"]>>;
     },
     async submitCourseCompletionNominees(enrollmentId, input) {
       return (await request("POST", `/enrollments/${enrollmentId}/completion-nominees`, input)).data as Awaited<ReturnType<Services["submitCourseCompletionNominees"]>>;
+    },
+    async completionRosterPrefill(courseId, applicationId) {
+      const query = applicationId ? `?applicationId=${encodeURIComponent(applicationId)}` : "";
+      return (await request("GET", `/courses/${courseId}/completion-roster-prefill${query}`)).data as Awaited<ReturnType<Services["completionRosterPrefill"]>>;
+    },
+    async listHourProofs() {
+      return (await request("GET", "/training/hour-proofs")).data as Awaited<ReturnType<Services["listHourProofs"]>>;
+    },
+    async hourProofDocument(id) {
+      const result = await request("GET", `/training/hour-proofs/${id}/document`);
+      return { blob: result.data as Blob, name: "proof.pdf" };
+    },
+    async listQuizProofs() {
+      return (await request("GET", "/training/quiz-proofs")).data as Awaited<ReturnType<Services["listQuizProofs"]>>;
+    },
+    async quizProofDocument(id) {
+      const result = await request("GET", `/training/quiz-proofs/${id}/document`);
+      return { blob: result.data as Blob, name: "proof.pdf" };
     },
     async courseRosterStats(courseId) {
       return (await request("GET", `/admin/courses/${courseId}/roster`)).data as Awaited<ReturnType<Services["courseRosterStats"]>>;
@@ -314,6 +363,15 @@ export function createHttpServices(): Services {
     },
     async markCourseNomineeAttended(courseId, nomineeId) {
       return (await request("POST", `/admin/courses/${courseId}/roster/${nomineeId}/attend`)).data as Awaited<ReturnType<Services["markCourseNomineeAttended"]>>;
+    },
+    async correctCourseNomineeAttendance(courseId, nomineeId, input) {
+      return (await request("POST", `/admin/courses/${courseId}/roster/${nomineeId}/attend/correct`, input)).data as Awaited<ReturnType<Services["correctCourseNomineeAttendance"]>>;
+    },
+    async previewCourseRosterQuizInvites(courseId, input) {
+      return (await request("POST", `/admin/courses/${courseId}/quiz-mail/preview`, input)).data as Awaited<ReturnType<Services["previewCourseRosterQuizInvites"]>>;
+    },
+    async sendCourseRosterQuizInvites(courseId, input) {
+      return (await request("POST", `/admin/courses/${courseId}/quiz-mail`, input)).data as Awaited<ReturnType<Services["sendCourseRosterQuizInvites"]>>;
     },
     async setQuizMailAssembled(id, assembled) {
       return (await request("PATCH", `/training/quiz-mail/${id}/assembled`, { assembled })).data as Awaited<ReturnType<Services["setQuizMailAssembled"]>>;
@@ -563,6 +621,24 @@ export function createHttpServices(): Services {
     },
     async confirmReconciliation(input) {
       return (await request("POST", "/admin/payments/confirm-reconciliation", input)).data as Awaited<ReturnType<Services["confirmReconciliation"]>>;
+    },
+    async saveAccountingContractDraft(input) {
+      return (await request("POST", `/admin/payments/${input.paymentId}/accounting-contract-draft`, {
+        bodySnapshot: input.bodySnapshot,
+        expectedVersion: input.expectedVersion,
+      })).data as Awaited<ReturnType<Services["saveAccountingContractDraft"]>>;
+    },
+    async confirmAccountingContract(input) {
+      return (await request("POST", `/admin/payments/${input.paymentId}/accounting-contract-confirm`, {
+        bodySnapshot: input.bodySnapshot,
+        expectedVersion: input.expectedVersion,
+      })).data as Awaited<ReturnType<Services["confirmAccountingContract"]>>;
+    },
+    async sendAccountingNotice(input) {
+      return (await request("POST", `/admin/payments/${input.paymentId}/accounting-notice`, {
+        body: input.body,
+        subject: input.subject,
+      })).data as Awaited<ReturnType<Services["sendAccountingNotice"]>>;
     },
     async reviewPayment(input) {
       return (await request("POST", "/admin/payments/review", input)).data as Awaited<ReturnType<Services["reviewPayment"]>>;
@@ -864,10 +940,13 @@ export function createHttpServices(): Services {
       ];
     },
     async switchDemoUser(email) {
-      // 本機切帳直接登入示範密碼；伺服端 DEMO_MODE／帳密不對才會失敗。
-      // 不先打 public-config：API 暫掛時會誤判成「正式環境」。
+      // 切帳改走已登入工作階段，避免未登入訪客直接取得其他驗收帳號。
       try {
-        return await this.login(email, DEMO_PASSWORD);
+        const result = await request("POST", "/auth/demo-switch", { email });
+        const data = result.data as { user: Awaited<ReturnType<Services["login"]>>; csrfToken: string };
+        csrfToken = data.csrfToken;
+        cacheOfflineSession(data.user);
+        return data.user;
       } catch (error) {
         if (error instanceof ClientError && (error.status === 503 || error.status === 0)) {
           throw new ClientError("本機 API／資料庫尚未就緒，請稍後再切換帳號", { status: 503, code: "INTERNAL" });

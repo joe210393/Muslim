@@ -3,9 +3,11 @@ import { addDaysDateOnly, certificateDefaultUntil, dayAfterDateOnly, isValidDate
 import {
   CONTRACT_REMITTANCE_FIELD_DEFS,
   CONTRACT_REMITTANCE_REQUIRED_KEYS,
+  blankContractFieldDisplay,
   contractFieldLabel,
   isContractCheckboxField,
   isContractRemittanceField,
+  isUnresolvedContractFieldText,
 } from "./contract-fields";
 import { compactRuns, parseSafeStyle, type TextAlignValue, type TextRun } from "./rich-text";
 
@@ -52,7 +54,7 @@ export const OFFICIAL_CONTRACT_BODY = `<p>立約方：</p>
 <p>（三）甲方匯款帳號<br>${OFFICIAL_CONTRACT_REMITTANCE_HTML}</p>
 <p>（四）合約期間屆滿後，如雙方有意續約者，則另以書面議定之。</p>
 <p>三、有效期限：</p>
-<p>本合約有效期間自中華民國　年　月　日起，至中華民國　年　月　日止。</p>
+<p>除本合約另有約定者外，本合約有效期間自甲方確認用印日起算一年。</p>
 <p>四、輔導、驗證程序：</p>
 <p>（一）乙方應依照《伊斯蘭商務發展有限公司穆斯林友善驗證規範》（如附件）提供甲方驗證所需之文件，甲方並得至現場輔導訪視或視訊查核，乙方除因營業場所施工整修或暫停營業之外，若無不可抗力之因素，應配合甲方執行。乙方如無故不配合者，則甲方於限期催告乙方配合仍未配合時，則視為雙方同意終止本合約，甲方已收取之費用不予退還。</p>
 <p>（二）甲方依《伊斯蘭商務發展有限公司穆斯林友善驗證規範》之標準開列乙方應改善之清單，乙方應於甲方所定之期間內予以修正，若逾期未修正或改善，則甲方於限期催告乙方完成改善仍未完成時，則視為雙方同意終止本合約，甲方已收取之費用不予退還。</p>
@@ -404,7 +406,71 @@ export function sanitizeContractHtml(html: string): string {
     for (const child of [...el.childNodes]) walk(child);
   };
   for (const child of [...container.childNodes]) walk(child);
-  return container.innerHTML;
+  sanitizeUnresolvedContractFields(container);
+  // node-html-parser 寫回 textContent 時會把中文編成 &#x....;，PDF 立約日會把實體字元逐字畫出。
+  return decodeSafeNumericEntities(container.innerHTML);
+}
+
+function decodeSafeNumericEntities(html: string): string {
+  const decode = (raw: string, code: number) => {
+    if (!Number.isFinite(code) || code <= 0) return raw;
+    if (code === 34 || code === 38 || code === 39 || code === 60 || code === 62) return raw;
+    try {
+      return String.fromCodePoint(code);
+    } catch {
+      return raw;
+    }
+  };
+  return html
+    .replace(/&#x([0-9a-f]+);/gi, (raw, hex: string) => decode(raw, parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (raw, dec: string) => decode(raw, Number(dec)));
+}
+
+const BLANK_PARTIES_DATE_LINE = "中華民國　　年　　月　　日";
+
+/** 空白約有效期間：自甲方確認用印日起算一年，不預填民國日期。 */
+export const BLANK_CONTRACT_TERM_CLAUSE = "本合約有效期間自甲方確認用印日起算一年。";
+export const BLANK_VENUE_CONTRACT_TERM_CLAUSE = "除本合約另有約定者外，本合約有效期間自甲方確認用印日起算一年。";
+
+function isLeakedContractFieldKey(text: string): boolean {
+  const value = text.replace(/\u00a0/g, " ").trim();
+  if (!value) return false;
+  if (isUnresolvedContractFieldText(value, value) && /^[A-Za-z][A-Za-z0-9]*$/.test(value)) {
+    return contractFieldLabel(value) !== value;
+  }
+  return false;
+}
+
+function sanitizeUnresolvedContractFields(container: HTMLElement) {
+  for (const el of container.querySelectorAll("[data-contract-field]")) {
+    const key = el.getAttribute("data-contract-field") ?? "";
+    if (!key || isContractCheckboxField(key) || isContractRemittanceField(key)) continue;
+    if (contractFieldLabel(key) === key) continue;
+    const text = (el.textContent ?? "").replace(/\u00a0/g, " ");
+    const unresolved = isUnresolvedContractFieldText(key, text) || isLeakedContractFieldKey(text);
+    const labelOnly = text.trim() === contractFieldLabel(key);
+    if (!unresolved && !labelOnly) continue;
+    el.textContent = blankContractFieldDisplay(key);
+  }
+  let html = container.innerHTML;
+  html = html.replace(/發出日期[：:]\s*(?:issuedOn|\{\{\s*issuedOn\s*\}\}|發出日期)/giu, "發出日期：");
+  html = html.replace(/合約編號[：:]\s*(?:contractNo|\{\{\s*contractNo\s*\}\}|合約編號)(?=\s*(?:<|$))/giu, "合約編號：");
+  html = html.replace(
+    /中華民國[\s　]*(?:signYear|\{\{\s*signYear\s*\}\}|簽約年)[\s　]*年[\s　]*(?:signMonth|\{\{\s*signMonth\s*\}\}|簽約月)[\s　]*月[\s　]*(?:signDay|\{\{\s*signDay\s*\}\}|簽約日)[\s　]*日/giu,
+    BLANK_PARTIES_DATE_LINE,
+  );
+  if (html !== container.innerHTML) container.innerHTML = html;
+  for (const dateEl of container.querySelectorAll(".contract-parties-date")) {
+    const text = (dateEl.textContent ?? "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    if (/signYear|signMonth|signDay|issuedOn|簽約年|簽約月|簽約日/i.test(text) || /^中華民國\s*年\s*月\s*日$/.test(text)) {
+      dateEl.textContent = BLANK_PARTIES_DATE_LINE;
+    }
+  }
+}
+
+/** 顯示／產 PDF 前清掉未替換的黃底 key，空白約改民國空白日期。 */
+export function sanitizeBlankContractPlaceholders(html: string): string {
+  return sanitizeContractHtml(html);
 }
 
 function fillMap(values: ContractFillValues): Record<string, string> {
@@ -416,7 +482,6 @@ function fillMap(values: ContractFillValues): Record<string, string> {
     organizationName: values.organizationName,
     taxId: values.taxId || "未填",
     contractNo: values.contractNo,
-    issuedOn: values.issuedOn,
     partyBName,
     partyBAddress: values.partyBAddress?.trim() || "未填",
     partyBOwner: values.partyBOwner?.trim() || "未填",
@@ -470,6 +535,7 @@ function fillMap(values: ContractFillValues): Record<string, string> {
     signYear: values.signYear?.trim() || (y ? String(Number(y) - 1911) : ""),
     signMonth: values.signMonth?.trim() || (m ? String(Number(m)) : ""),
     signDay: values.signDay?.trim() || (d ? String(Number(d)) : ""),
+    issuedOn: values.issuedOn?.trim() || "",
   };
 }
 
@@ -600,9 +666,32 @@ export function contractTermClause(startsOn: string, expiresOn: string): string 
   return `本合約有效期間自${start}起，至${end}止。`;
 }
 
+const BLANK_TERM_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/除本合約另有約定者外，合約有效期間自本合約簽署日起至驗證許可證書上所載明之有效期屆滿為止，期間為1年。/gu, BLANK_VENUE_CONTRACT_TERM_CLAUSE],
+  [/合約有效期間自本合約簽署日起至驗證許可證書上所載明之有效期屆滿為止，期間為1年。/gu, BLANK_VENUE_CONTRACT_TERM_CLAUSE],
+  [/除本合約另有約定者外，合約有效期間自本合約簽署日起至核發驗證許可證書起 1 年內有效。/gu, BLANK_CONTRACT_TERM_CLAUSE],
+  [/合約有效期間自本合約簽署日起至核發驗證許可證書起 1 年內有效。/gu, BLANK_CONTRACT_TERM_CLAUSE],
+  [/經甲方驗證合格或屆期續約，其合格效力自核發驗證許可證明書時起一年內有效。/gu, BLANK_CONTRACT_TERM_CLAUSE],
+  [/本合約有效期間自中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日起，至中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日止。/gu, BLANK_CONTRACT_TERM_CLAUSE],
+];
+
+function applyBlankContractTermClause(html: string): string {
+  let next = html;
+  const venue = html.includes("驗證場域名稱") || html.includes("checkHalalKitchen");
+  if (venue) {
+    next = next.replace(
+      /本合約有效期間自中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日起，至中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日止。/gu,
+      BLANK_VENUE_CONTRACT_TERM_CLAUSE,
+    );
+  }
+  for (const [pattern, clause] of BLANK_TERM_REPLACEMENTS) next = next.replace(pattern, clause);
+  return next;
+}
+
 /**
  * 把發出日、生效日、到期日寫進合約全文與立約頁。
- * 舊稿「期間一年」也會改成依實際日期的有效期間，不改其他條文。
+ * 空白約不填日期，有效期間維持「自甲方確認用印日起算一年」。
+ * 有完整起迄日時，舊稿「期間一年」改成依實際日期的有效期間，不改其他條文。
  */
 export function applyContractTermDatesToBody(
   bodyHtml: string,
@@ -613,14 +702,64 @@ export function applyContractTermDatesToBody(
   const startsOn = (dates.startsOn ?? "").trim() || issuedOn;
   const expiresOn = (dates.expiresOn ?? "").trim();
   const clause = contractTermClause(startsOn, expiresOn);
-  if (!clause) return html;
+  if (!clause) {
+    html = applyBlankContractTermClause(html);
+    return sanitizeContractHtml(html);
+  }
   const replacements: Array<[RegExp, string]> = [
     [/除本合約另有約定者外，合約有效期間自本合約簽署日起至驗證許可證書上所載明之有效期屆滿為止，期間為1年。/gu, clause],
+    [/合約有效期間自本合約簽署日起至驗證許可證書上所載明之有效期屆滿為止，期間為1年。/gu, clause],
     [/除本合約另有約定者外，合約有效期間自本合約簽署日起至核發驗證許可證書起 1 年內有效。/gu, clause],
+    [/合約有效期間自本合約簽署日起至核發驗證許可證書起 1 年內有效。/gu, clause],
     [/經甲方驗證合格或屆期續約，其合格效力自核發驗證許可證明書時起一年內有效。/gu, clause],
+    [/除本合約另有約定者外，本合約有效期間自甲方確認用印日起算一年。/gu, `除本合約另有約定者外，${clause}`],
+    [/本合約有效期間自甲方確認用印日起算一年。/gu, clause],
     [/本合約有效期間自中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日起，至中華民國[\s　]*\d*[\s　]*年[\s　]*\d*[\s　]*月[\s　]*\d*[\s　]*日止。/gu, clause],
   ];
   for (const [pattern, next] of replacements) html = html.replace(pattern, next);
+  return sanitizeContractHtml(html);
+}
+
+/** 已發出空白約若仍寫「（確認後產生）」或欄位標籤，改回實際合約編號。 */
+export function applyIssuedContractNo(html: string, contractNo: string): string {
+  const no = contractNo.trim();
+  if (!no) return html;
+  let next = html.replace(
+    /(<p\b[^>]*>\s*合約編號[：:])([\s\S]*?)(<\/p>)/giu,
+    `$1${escapeHtml(no)}$3`,
+  );
+  if (!next.includes(`合約編號：${no}`) && !next.includes(`合約編號:${no}`)) {
+    next = next.replace(/(合約編號[：:]\s*)(?:（確認後產生）|contractNo|合約編號)?/gu, `$1${escapeHtml(no)}`);
+  }
+  return next;
+}
+
+function blankIssuedDateLines(html: string): string {
+  let next = html.replace(/(<p\b[^>]*>\s*發出日期[：:])([\s\S]*?)(<\/p>)/giu, "$1$3");
+  next = next.replace(
+    /(<p[^>]*class="[^"]*contract-parties-date[^"]*"[^>]*>)([\s\S]*?)(<\/p>)/giu,
+    `$1${BLANK_PARTIES_DATE_LINE}$3`,
+  );
+  return next;
+}
+
+/** 舊空白約仍寫「專案帳戶支付」時，改成目前範本的核定費用句。不回寫已簽署快照。 */
+export function upgradeLegacyIssuedFeeClause(html: string, feeAmount?: string | null): string {
+  if (!html.includes("驗證費用由專案帳戶支付")) return html;
+  const amount = (feeAmount ?? "").trim() || "　　　　";
+  return html.replace(/（一）驗證費用由專案帳戶支付/gu, `（一）驗證費用為新臺幣 ${amount} 元整。（稅外加）`)
+    .replace(/驗證費用由專案帳戶支付/gu, `驗證費用為新臺幣 ${amount} 元整。（稅外加）`);
+}
+
+/**
+ * 空白 ISSUED／PREPARED 預覽與下載用。
+ * 清掉未替換 key、錯誤編號提示與證書綁定效期；不改已簽署快照。
+ */
+export function prepareBlankIssuedContractBody(bodyHtml: string, contractNo?: string, feeAmount?: string | null): string {
+  let html = applyContractTermDatesToBody(bodyHtml, { issuedOn: "", startsOn: "", expiresOn: "" });
+  html = blankIssuedDateLines(html);
+  html = upgradeLegacyIssuedFeeClause(html, feeAmount);
+  if (contractNo?.trim()) html = applyIssuedContractNo(html, contractNo);
   return sanitizeContractHtml(html);
 }
 
@@ -722,6 +861,43 @@ export function applyContractRemittanceToBody(bodyHtml: string, info: ContractRe
   return sanitizeContractHtml(next);
 }
 
+/**
+ * 空白約讀取：舊快照若完全沒有收款段，補上當下收款資料後再預覽／下載。
+ * 不回寫已簽署歷史檔；正式發約仍要求範本本身能帶入收款。
+ */
+export function ensureIssuedContractRemittance(bodyHtml: string, info: ContractRemittance): string {
+  const filled = applyContractRemittanceToBody(bodyHtml, info);
+  if (!contractPrepareRemittanceIssue(filled, info)) return filled;
+  if (contractRemittanceDataIssue(info)) return filled;
+  if (unresolvedContractRemittanceVars(filled).length) return filled;
+  const bank = formatContractRemittanceBank(info) || info.bankName.trim();
+  const block = `<p>甲方匯款帳號<br>銀行：${escapeHtml(bank)}<br>戶名：${escapeHtml(info.accountName.trim())}<br>帳號：${escapeHtml(info.accountNo.trim())}</p>`;
+  let next = filled;
+  if (next.includes("三、有效期限：")) next = next.replace("<p>三、有效期限：</p>", `${block}<p>三、有效期限：</p>`);
+  else if (next.includes("合約編號")) next = next.replace(/(合約編號[：:])/u, `${block}$1`);
+  else next += block;
+  return sanitizeContractHtml(next);
+}
+
+/** 確認或寄送前檢查本案合約是否仍有正式條文。空白、只剩收款資料或缺少立約條文都不可通過。 */
+export function contractOfficialBodyIssue(bodyHtml: string): string | null {
+  const html = ensureContractHtml(bodyHtml);
+  const text = html
+    .replace(/<style[\s\S]*?<\/style>/giu, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/giu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "合約正文是空白，不能確認或寄送。";
+  const hasParties = /立約方/.test(text) && /甲方/.test(text) && /乙方/.test(text);
+  const hasArticle = /[一二三四五六七八九十]、/.test(text);
+  const hasWork = /輔導|驗證|授權|品項/.test(text);
+  if (!hasParties || !hasArticle || !hasWork) {
+    return "合約正文缺少正式條文，不能確認或寄送。";
+  }
+  return null;
+}
+
 /** 正式確認／發出合約前檢查收款資料與變數是否都能帶入。 */
 export function contractPrepareRemittanceIssue(bodyHtml: string, info: ContractRemittance): string | null {
   const dataIssue = contractRemittanceDataIssue(info);
@@ -789,7 +965,7 @@ export function refillContractBodyFields(bodyHtml: string, values: ContractFillV
     const value = map[key] ?? "";
     if (isContractCheckboxField(key)) continue;
     if (!value) {
-      el.textContent = "";
+      el.textContent = blankContractFieldDisplay(key);
       continue;
     }
     el.replaceWith(value);
@@ -824,16 +1000,16 @@ export function renderContractBody(template: string, values: ContractFillValues)
     if (isContractCheckboxField(key)) {
       el.replaceWith(value);
     } else if (!value) {
-      // 空白欄位保留黃底槽位，供複審通過後再填起算日等。
-      el.textContent = "";
+      // 空白欄位保留黃底槽位，不寫回英文 key；日期欄用全形空白占位。
+      el.textContent = blankContractFieldDisplay(key);
     } else {
       el.replaceWith(value);
     }
   }
-  // 相容舊 {{key}} 殘留
+  // 相容舊 {{key}} 殘留；未填日期不可留下 issuedOn 等 key。
   let out = container.innerHTML;
   for (const [key, value] of Object.entries(map)) {
-    out = out.replaceAll(`{{${key}}}`, value);
+    out = out.replaceAll(`{{${key}}}`, value || blankContractFieldDisplay(key));
   }
   return sanitizeContractHtml(out);
 }
@@ -889,11 +1065,19 @@ function parsePartiesSection(el: HTMLElement): ContractBodyPart {
 }
 
 function textContent(node: HtmlNode): string {
-  if (node.nodeType === 3) return (node as TextNode).rawText;
+  if (node.nodeType === 3) return decodeEntities((node as TextNode).rawText);
   if (node.nodeType !== 1) return "";
   const el = node as HTMLElement;
   if (el.tagName === "BR") return "\n";
   if (el.getAttribute("data-contract-seal")) return "";
+  const fieldKey = el.getAttribute("data-contract-field");
+  if (fieldKey) {
+    const raw = el.childNodes.map(textContent).join("");
+    if (isUnresolvedContractFieldText(fieldKey, raw) || isLeakedContractFieldKey(raw) || raw.trim() === contractFieldLabel(fieldKey)) {
+      return blankContractFieldDisplay(fieldKey);
+    }
+    return raw;
+  }
   return el.childNodes.map(textContent).join("");
 }
 
@@ -925,6 +1109,15 @@ function inlineText(el: HTMLElement): { text: string; seal?: "company" | "person
     const sealAttr = child.getAttribute("data-contract-seal");
     if (sealAttr === "company" || sealAttr === "person") {
       sealKind = sealAttr;
+      return;
+    }
+    const fieldKey = child.getAttribute("data-contract-field");
+    if (fieldKey) {
+      const raw = child.childNodes.map((n) => (n.nodeType === 3 ? decodeEntities((n as TextNode).rawText) : "")).join("");
+      const visible = isUnresolvedContractFieldText(fieldKey, raw) || isLeakedContractFieldKey(raw) || raw.trim() === contractFieldLabel(fieldKey)
+        ? blankContractFieldDisplay(fieldKey)
+        : raw.replace(/\u00a0/g, " ");
+      if (visible) runs.push({ text: visible, sizePt });
       return;
     }
     const own = parseSafeStyle(child.getAttribute("style")).fontSizePt;
@@ -1119,7 +1312,7 @@ export function isExpiryDateRenewalDue(
   return days >= 0 && days <= windowDays;
 }
 
-/** 合約是否可續約：優先已算好的到期日，否則合約到期日、歷史相容日期。 */
+/** 合約是否可續約：優先已算好的到期日，否則合約到期日、歷史相容日期。續約提醒改看證書到期日，見 isCertificateRenewalDue。 */
 export function isContractOrCertificateRenewalDue(input: {
   signedAt?: string | null;
   certificateValidUntil?: string | null;
@@ -1132,4 +1325,17 @@ export function isContractOrCertificateRenewalDue(input: {
     ? input.expiresOn
     : resolveContractExpiresOn(input);
   return isExpiryDateRenewalDue(expiresOn, now, windowDays);
+}
+
+/** 續約提醒只看證書到期日。缺證書效期不自動用合約日期填補。 */
+export function isCertificateRenewalDue(input: {
+  certificateValidUntil?: string | null;
+  status?: string | null;
+}, now = new Date(), windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): boolean {
+  if (input.status && input.status !== "SIGNED" && input.status !== "RENEWED") return false;
+  return isExpiryDateRenewalDue(input.certificateValidUntil, now, windowDays);
+}
+
+export function certificateRenewalNeedsCheck(certificateValidUntil?: string | null): boolean {
+  return !certificateValidUntil || !/^\d{4}-\d{2}-\d{2}$/.test(certificateValidUntil);
 }

@@ -7,8 +7,8 @@ import {
   RENEWAL_SURVEY_SPEND,
   RENEWAL_SURVEY_STAY,
   RENEWAL_SURVEY_TRAVEL,
-  daysUntilDateOnly,
   emptyRenewalSurveyAnswers,
+  renewalCaseClosed,
   renewalCaseListedOnReminder,
   renewalIntentStatusLabels,
   type RenewalCaseItem,
@@ -17,9 +17,10 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { useServices } from "../../app/session";
+import { useServices, useSession } from "../../app/session";
 import { Badge, Button, Card, Empty, Field, PageHeader, TextArea } from "../../components/ui";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
+import { safeReturnTo } from "../../lib/return-to";
 import { ClientError } from "../../services/types";
 
 type Decision = "will_renew" | "defer" | "decline" | "";
@@ -92,10 +93,10 @@ function SurveyForm({
       <PageHeader
         eyebrow="續約"
         title="成效追蹤問卷"
-        lede="續約前請先完成，「*」為必填。可先存草稿；送出後才能進入選方案。"
+        lede="「*」為必填。"
       />
-      {item.needsStaffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
-      {item.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
+      {item.needsStaffConfirm ? <p className="text-sm text-amber-800">合約效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
+      {item.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這筆續約對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
       <Card>
         <h3 className="font-medium">接待穆斯林人數 *</h3>
         <div className="mt-3 overflow-x-auto">
@@ -321,16 +322,15 @@ function DecisionPanel({
   return (
     <div className="space-y-4">
       <div className="rounded-[12px] border border-[var(--line)] bg-[var(--surface-2)] p-4 text-sm">
-        您的證書將於 {item.certificateValidUntil} 到期（剩 {item.daysRemaining} 天），請選擇是否續約。
+        本案效期將於 {item.certificateValidUntil} 到期（剩 {item.daysRemaining} 天），請選擇是否續約。
       </div>
-      {item.needsStaffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
-      {item.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
+      {item.needsStaffConfirm ? <p className="text-sm text-amber-800">合約效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
+      {item.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這筆續約對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
       <Card>
-        <h3 className="font-medium">目前證書</h3>
+        <h3 className="font-medium">目前案件</h3>
         <dl className="mt-3 grid gap-3 sm:grid-cols-2 text-sm">
           <div><dt className="text-[var(--muted)]">單位</dt><dd>{item.organizationName}</dd></div>
           <div><dt className="text-[var(--muted)]">申請方案</dt><dd>{item.planSummaryLabel || "—"}</dd></div>
-          <div><dt className="text-[var(--muted)]">證書編號</dt><dd>{item.certificateNo}</dd></div>
           <div><dt className="text-[var(--muted)]">證書效期</dt><dd>{item.certificateIssuedOn} ~ {item.certificateValidUntil}</dd></div>
         </dl>
       </Card>
@@ -377,14 +377,36 @@ export function RenewalJourneyPage() {
   const client = useQueryClient();
   const [params] = useSearchParams();
   const caseId = params.get("case");
+  const applicationId = params.get("applicationId");
+  const contractId = params.get("contractId");
+  const paymentId = params.get("paymentId");
   const step = params.get("step");
-  const query = useQuery({ queryKey: ["renewals", "mine"], queryFn: () => services.myRenewals() });
-  const certs = useQuery({ queryKey: ["certifications"], queryFn: () => services.certifications() });
+  const backTo = safeReturnTo(params.get("returnTo"), "/portal/renewals");
+  const session = useSession();
+  const query = useQuery({ queryKey: ["renewals", "mine", session.user?.id], queryFn: () => services.myRenewals(), refetchOnMount: "always" });
+  const applicationQuery = useQuery({
+    queryKey: ["application", applicationId, session.user?.id],
+    queryFn: () => services.application(applicationId!),
+    enabled: Boolean(applicationId),
+    refetchOnMount: "always",
+  });
   const setting = useQuery({ queryKey: ["operation-setting"], queryFn: () => services.operationSetting() });
   const reminderDays = setting.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const reminderRows = useMemo(
     () => (query.data ?? []).filter((item) => renewalCaseListedOnReminder(item, new Date(), reminderDays)),
     [query.data, reminderDays],
+  );
+  const boundRenewal = useMemo(() => {
+    const rows = query.data ?? [];
+    return rows.find((item) => caseId && item.id === caseId)
+      ?? rows.find((item) => contractId && item.contractId === contractId)
+      ?? rows.find((item) => paymentId && item.priorPaymentId === paymentId)
+      ?? rows.find((item) => applicationQuery.data?.contractId && item.contractId === applicationQuery.data.contractId)
+      ?? null;
+  }, [query.data, caseId, contractId, paymentId, applicationQuery.data]);
+  const boundRenewalSubmitted = Boolean(
+    (boundRenewal && renewalCaseClosed(boundRenewal))
+    || applicationQuery.data?.renewalClosed,
   );
   const [active, setActive] = useState<RenewalCaseItem | null>(null);
 
@@ -395,10 +417,17 @@ export function RenewalJourneyPage() {
     }
     if (caseId) {
       setActive(reminderRows.find((item) => item.id === caseId) ?? reminderRows[0] ?? null);
+    } else if (applicationId || contractId || paymentId) {
+      setActive(
+        reminderRows.find((item) => item.contractId === contractId)
+        ?? reminderRows.find((item) => item.priorPaymentId === paymentId)
+        ?? reminderRows[0]
+        ?? null,
+      );
     } else if (!active || !reminderRows.some((item) => item.id === active.id)) {
       setActive(reminderRows[0] ?? null);
     }
-  }, [reminderRows, caseId, active]);
+  }, [reminderRows, caseId, applicationId, contractId, paymentId, active]);
 
   const showSurvey = useMemo(() => {
     if (!active) return false;
@@ -408,49 +437,21 @@ export function RenewalJourneyPage() {
   }, [active, step]);
   const showPlanContinue = Boolean(active && active.intentStatus === "WILL_RENEW" && active.surveyStatus === "SUBMITTED" && !active.resultingPaymentId);
 
-  const outsideWindow = useMemo(() => {
-    const items = certs.data ?? [];
-    return items
-      .map((item) => ({ ...item, daysRemaining: daysUntilDateOnly(item.validUntilDate) }))
-      .filter((item) => item.daysRemaining > reminderDays)
-      .sort((a, b) => a.daysRemaining - b.daysRemaining);
-  }, [certs.data, reminderDays]);
-
   return (
     <div className="space-y-6">
-      <PageHeader
-        eyebrow="業者會員區"
-        title="續約提醒"
-        lede="選擇是否續約；要續約需先填成效追蹤問卷，再進入選方案（帶入上期、鎖定續約身分）。續約提醒依已簽署合約到期日計算。"
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <PageHeader
+          eyebrow="業者會員區"
+          title="續約提醒"
+        />
+        <Link className="text-sm text-[var(--link)] underline" to={backTo}>取消</Link>
+      </div>
       {query.isLoading ? <p>載入中…</p> : null}
       {query.isError ? <p>無法載入續約資料</p> : null}
       {query.isFetching && !query.isLoading ? <p className="text-sm text-[var(--muted)]">資料正在重新整理…</p> : null}
       {!query.isLoading && !query.isError && reminderRows.length === 0 ? (
         <div className="space-y-4">
-          <Empty
-            title="目前沒有進入續約提醒窗的證書"
-            body={`提醒窗為到期前 ${reminderDays} 天內。合約／續約到期日以已簽署合約到期日為準。`}
-          />
-          {outsideWindow.length > 0 ? (
-            <Card>
-              <h3 className="font-medium">已核發證書（尚未進入提醒窗）</h3>
-              <p className="mt-1 text-sm text-[var(--muted)]">
-                尚未進入提醒窗時，這裡不會出現續約意願按鈕。合約與證書效期以已簽署合約為準，不能在核發證書時另行調整。
-              </p>
-              <ul className="mt-3 space-y-2 text-sm">
-                {outsideWindow.map((item) => (
-                  <li key={item.id} className="rounded border border-[var(--line)] px-3 py-2">
-                    <strong>{item.certificateNo}</strong>
-                    <span className="text-[var(--muted)]"> · {item.issuedOnDate}～{item.validUntilDate} · 還有 {item.daysRemaining} 天</span>
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-3 text-sm">
-                <Link className="text-[var(--link)] underline" to="/portal/certifications">查看我的電子證書</Link>
-              </p>
-            </Card>
-          ) : null}
+          <Empty title={boundRenewalSubmitted ? "這筆續約已送出" : "目前沒有進入續約提醒窗的案件"} />
         </div>
       ) : null}
 
@@ -463,7 +464,7 @@ export function RenewalJourneyPage() {
               className={`rounded border px-3 py-1 text-sm ${active?.id === item.id ? "border-[var(--brand)] bg-[var(--surface-2)]" : "border-[var(--line)]"}`}
               onClick={() => setActive(item)}
             >
-              {item.certificateNo}
+              {item.planSummaryLabel || item.organizationName}
               <Badge tone="neutral">{renewalIntentStatusLabels[item.intentStatus]}</Badge>
             </button>
           ))}
@@ -475,7 +476,7 @@ export function RenewalJourneyPage() {
           item={active}
           onSaved={(next) => {
             setActive(next);
-            void client.invalidateQueries({ queryKey: ["renewals"] });
+            void invalidateWorkspaceDesk(client);
           }}
         />
       ) : null}
@@ -483,10 +484,10 @@ export function RenewalJourneyPage() {
         <Card className="space-y-3">
           <h2 className="text-lg font-semibold">問卷已完成，請繼續選擇續約方案</h2>
           <p className="text-sm text-[var(--muted)]">
-            {active.certificateNo} · {active.planSummaryLabel || "上期方案"} · 效期至 {active.certificateValidUntil}（剩 {active.daysRemaining} 天）
+            {active.planSummaryLabel || "上期方案"} · 效期至 {active.certificateValidUntil}（剩 {active.daysRemaining} 天）
           </p>
-          {active.needsStaffConfirm ? <p className="text-sm text-amber-800">證書效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
-          {active.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這張證書對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
+          {active.needsStaffConfirm ? <p className="text-sm text-amber-800">合約效期已調整，這筆續約已開始，請等待承辦確認後再繼續。</p> : null}
+          {active.needsManualConfirm ? <p className="text-sm text-amber-800">找不到這筆續約對應的上期付款方案，請聯絡承辦確認，系統不會自動帶入其他案件。</p> : null}
           {active.needsStaffConfirm || active.needsManualConfirm ? (
             <Button disabled>繼續選擇續約方案</Button>
           ) : (
@@ -499,15 +500,10 @@ export function RenewalJourneyPage() {
           item={active}
           onUpdated={(next) => {
             setActive(next);
-            void client.invalidateQueries({ queryKey: ["renewals"] });
+            void invalidateWorkspaceDesk(client);
           }}
         />
       ) : null}
-
-      <p className="text-sm text-[var(--muted)]">
-        舊版「登記已續約／未續約」已收斂至此旅程。管理支援仍可至{" "}
-        <Link className="text-[var(--link)] underline" to="/portal/contracts?tab=renewable">合約列表</Link> 查看狀態。
-      </p>
     </div>
   );
 }

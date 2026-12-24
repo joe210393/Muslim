@@ -20,8 +20,9 @@ if (env.NODE_ENV === "production") {
   });
 }
 
-const server = app.listen(env.PORT, "0.0.0.0", () => {
-  console.info(`API listening on 0.0.0.0:${env.PORT} (${env.APP_ENV}, demo=${env.DEMO_MODE})`);
+const listenHost = process.env.LISTEN_HOST?.trim() || "0.0.0.0";
+const server = app.listen(env.PORT, listenHost, () => {
+  console.info(`API listening on ${listenHost}:${env.PORT} (${env.APP_ENV}, demo=${env.DEMO_MODE})`);
   if (env.DEMO_MODE) {
     void import("./dev/ensure-demo-switch-staff")
       .then(({ ensureDemoSwitchStaffAccounts }) => ensureDemoSwitchStaffAccounts())

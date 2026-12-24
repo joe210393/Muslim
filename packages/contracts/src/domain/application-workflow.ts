@@ -30,12 +30,19 @@ export type TransitionResult =
     }
   | { ok: false; message: string };
 
+function stageForPermission(input: TransitionInput): ApplicationStatus {
+  if (input.status === ApplicationStatus.SUPPLEMENT_REVIEW && input.resumeStatus) return input.resumeStatus;
+  return input.status;
+}
+
 function canProcessStage(input: TransitionInput): boolean {
   if (input.role === UserRole.ADMIN) return true;
   if (input.role !== UserRole.CASE_OFFICER) return false;
-  if (input.status === ApplicationStatus.SECOND_REVIEW) return input.isSiteReviewer;
+  const stage = stageForPermission(input);
+  if (stage === ApplicationStatus.SECOND_REVIEW) return true;
+  if (stage === ApplicationStatus.FINAL_REVIEW) return true;
   if (!input.isAssignee) return false;
-  return input.status === ApplicationStatus.INITIAL_REVIEW || input.status === ApplicationStatus.SUBMITTED;
+  return stage === ApplicationStatus.INITIAL_REVIEW || stage === ApplicationStatus.SUBMITTED;
 }
 
 export function resolveTransition(input: TransitionInput): TransitionResult {
@@ -59,13 +66,13 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
         return { ok: false, message: "只有已送件案件可以開始初審" };
       }
       if (input.role === UserRole.APPLICANT) return { ok: false, message: "業者不能開始審查" };
-      // 管理員不必被派案即可動；承辦僅限受派者。
+      // 尚未承接時，具初審權限的承辦按開始審查即接案；已承接則僅原承辦或管理員可開始。
       if (input.role === UserRole.ADMIN) {
+        if (input.hasAssignee && !input.isAssignee) return { ok: false, message: "本案已由其他承辦承接" };
         return { ok: true, toStatus: ApplicationStatus.INITIAL_REVIEW, nextResumeStatus: null };
       }
       if (input.role === UserRole.CASE_OFFICER) {
-        if (!input.hasAssignee) return { ok: false, message: "需先指派承辦人" };
-        if (!input.isAssignee) return { ok: false, message: "只有指派承辦人或管理員可以開始初審" };
+        if (input.hasAssignee && !input.isAssignee) return { ok: false, message: "本案已由其他承辦承接" };
         return { ok: true, toStatus: ApplicationStatus.INITIAL_REVIEW, nextResumeStatus: null };
       }
       return { ok: false, message: "只有承辦人或管理員可以開始初審" };
@@ -103,21 +110,27 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
         nextResumeStatus: null,
       };
     case ApplicationAction.REQUEST_SUPPLEMENT:
-      if (!isReviewResumeStatus(input.status)) {
-        return { ok: false, message: "只有審查中的案件可以要求補件" };
+      if (input.status !== ApplicationStatus.SUPPLEMENT_REVIEW && !isReviewResumeStatus(input.status)) {
+        return { ok: false, message: "只有審查中或未核補件的案件可以要求補件" };
       }
-      if (input.status === ApplicationStatus.FINAL_REVIEW) {
-        if (input.role !== UserRole.ADMIN && input.role !== UserRole.CASE_OFFICER) {
-          return { ok: false, message: "待核定階段僅承辦或管理員可要求補件" };
+      if (input.status === ApplicationStatus.SUPPLEMENT_REVIEW && (!input.resumeStatus || !isReviewResumeStatus(input.resumeStatus))) {
+        return { ok: false, message: "補件返回階段無效" };
+      }
+      {
+        const source = input.status === ApplicationStatus.SUPPLEMENT_REVIEW ? input.resumeStatus! : input.status;
+        if (source === ApplicationStatus.FINAL_REVIEW) {
+          if (input.role !== UserRole.ADMIN && input.role !== UserRole.CASE_OFFICER) {
+            return { ok: false, message: "待核定階段僅承辦或管理員可要求補件" };
+          }
+        } else if (!canProcessStage(input)) {
+          return { ok: false, message: "沒有要求補件的權限" };
         }
-      } else if (!canProcessStage(input)) {
-        return { ok: false, message: "沒有要求補件的權限" };
+        return {
+          ok: true,
+          toStatus: ApplicationStatus.NEED_SUPPLEMENT,
+          nextResumeStatus: source,
+        };
       }
-      return {
-        ok: true,
-        toStatus: ApplicationStatus.NEED_SUPPLEMENT,
-        nextResumeStatus: input.status,
-      };
     case ApplicationAction.RESUBMIT:
       if (input.role !== UserRole.APPLICANT) return { ok: false, message: "只有業者可以重新送件" };
       if (input.status !== ApplicationStatus.NEED_SUPPLEMENT) {
@@ -128,7 +141,25 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
       }
       return {
         ok: true,
-        toStatus: input.resumeStatus,
+        toStatus: ApplicationStatus.SUPPLEMENT_REVIEW,
+        nextResumeStatus: input.resumeStatus,
+      };
+    case ApplicationAction.ACCEPT_SUPPLEMENT:
+      if (input.role === UserRole.APPLICANT) return { ok: false, message: "業者不能核可補件" };
+      if (input.status !== ApplicationStatus.SUPPLEMENT_REVIEW) {
+        return { ok: false, message: "只有未核補件可以核可" };
+      }
+      if (!input.resumeStatus || !isReviewResumeStatus(input.resumeStatus)) {
+        return { ok: false, message: "補件返回階段無效" };
+      }
+      if (!canProcessStage(input)) return { ok: false, message: "沒有核可補件的權限" };
+      // 05 通過或 09 核可都接回 10／11。初審補件核可不再退回初審。
+      const toStatus = input.resumeStatus === ApplicationStatus.INITIAL_REVIEW
+        ? ApplicationStatus.SECOND_REVIEW
+        : input.resumeStatus;
+      return {
+        ok: true,
+        toStatus,
         nextResumeStatus: null,
       };
     case ApplicationAction.REJECT:
@@ -144,8 +175,8 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
       if (input.role !== UserRole.ADMIN && input.role !== UserRole.CASE_OFFICER) {
         return { ok: false, message: "只有承辦或管理員可以退件" };
       }
-      if (!isReviewResumeStatus(input.status)) {
-        return { ok: false, message: "只有審查中的案件可以退件" };
+      if (input.status !== ApplicationStatus.SUPPLEMENT_REVIEW && !isReviewResumeStatus(input.status)) {
+        return { ok: false, message: "只有審查中或未核補件的案件可以退件" };
       }
       return {
         ok: true,
@@ -160,12 +191,18 @@ export function resolveTransition(input: TransitionInput): TransitionResult {
 export function commentRequirement(action: ApplicationAction): "public" | "review" | "none" {
   if (
     action === ApplicationAction.REQUEST_SUPPLEMENT ||
-    action === ApplicationAction.REJECT ||
-    action === ApplicationAction.APPROVE
+    action === ApplicationAction.REJECT
   ) {
     return "public";
   }
-  if (action === ApplicationAction.PASS_INITIAL || action === ApplicationAction.PASS_SECOND) {
+  if (action === ApplicationAction.APPROVE) {
+    return "none";
+  }
+  if (
+    action === ApplicationAction.PASS_INITIAL
+    || action === ApplicationAction.PASS_SECOND
+    || action === ApplicationAction.ACCEPT_SUPPLEMENT
+  ) {
     return "review";
   }
   return "none";

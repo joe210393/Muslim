@@ -69,12 +69,23 @@ export function certificateDefaultUntil(issuedOnDate: string, months: number): s
   return `${y}-${m}-${d}`;
 }
 
-export function validateCertificationDates(issuedOnDate: string, validUntilDate: string): { path: string; message: string }[] {
+export function validateCertificationDates(
+  issuedOnDate: string,
+  validUntilDate: string,
+  startsOnDate?: string | null,
+): { path: string; message: string }[] {
   const issues: { path: string; message: string }[] = [];
   if (!isValidDateOnly(issuedOnDate)) issues.push({ path: "issuedOnDate", message: "核發日需為有效的 YYYY-MM-DD" });
   if (!isValidDateOnly(validUntilDate)) issues.push({ path: "validUntilDate", message: "到期日需為有效的 YYYY-MM-DD" });
+  const startsOn = typeof startsOnDate === "string" ? startsOnDate.trim() : "";
+  if (startsOn && !isValidDateOnly(startsOn)) {
+    issues.push({ path: "startsOnDate", message: "生效日需為有效的 YYYY-MM-DD" });
+  }
   if (isValidDateOnly(issuedOnDate) && isValidDateOnly(validUntilDate) && issuedOnDate > validUntilDate) {
     issues.push({ path: "validUntilDate", message: "到期日不可早於核發日" });
+  }
+  if (startsOn && isValidDateOnly(startsOn) && isValidDateOnly(validUntilDate) && startsOn > validUntilDate) {
+    issues.push({ path: "validUntilDate", message: "到期日不可早於生效日" });
   }
   return issues;
 }

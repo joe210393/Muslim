@@ -1,5 +1,6 @@
 import {
   attachmentIsRequired,
+  categorySubmitContentIssues,
   fieldIsRequired,
   fieldIsVisible,
   VERIFICATION_PICK_KEYS,
@@ -9,6 +10,60 @@ import {
 } from "@mf/contracts";
 
 export const APPLICATION_STEPS = ["申請類別", "業者與聯絡資料", "申請內容", "附件資料", "線上預覽", "確認送件"] as const;
+
+/** 預覽是否仍對應當下草稿。不含版本號，避免儲存後版本加一卻誤判內容已變。 */
+export function applicationContentFingerprint(
+  draft: Pick<
+    ApplicationDetail,
+    | "organizationName"
+    | "taxId"
+    | "contactName"
+    | "contactPhone"
+    | "contactEmail"
+    | "organizationAddress"
+    | "businessRegistrationName"
+    | "businessRegistrationAddress"
+    | "siteName"
+    | "siteAddress"
+    | "applicationDescription"
+    | "formData"
+    | "attachments"
+  >,
+): string {
+  const attachments = draft.attachments
+    .filter((item) => !item.capturedOnSite)
+    .map((item) => `${item.requirementKey}:${item.fileId}`)
+    .sort()
+    .join("|");
+  return JSON.stringify({
+    organizationName: draft.organizationName ?? "",
+    taxId: draft.taxId ?? "",
+    contactName: draft.contactName ?? "",
+    contactPhone: draft.contactPhone ?? "",
+    contactEmail: draft.contactEmail ?? "",
+    organizationAddress: draft.organizationAddress ?? "",
+    businessRegistrationName: draft.businessRegistrationName ?? "",
+    businessRegistrationAddress: draft.businessRegistrationAddress ?? "",
+    siteName: draft.siteName ?? "",
+    siteAddress: draft.siteAddress ?? "",
+    applicationDescription: draft.applicationDescription ?? "",
+    formData: draft.formData ?? {},
+    attachments,
+  });
+}
+
+export function applicationAttachmentsMatch(
+  left: ApplicationDetail["attachments"],
+  right: ApplicationDetail["attachments"],
+): boolean {
+  const key = (rows: ApplicationDetail["attachments"]) =>
+    rows
+      .filter((item) => !item.capturedOnSite)
+      .map((item) => `${item.id}:${item.fileId}:${item.requirementKey}`)
+      .sort()
+      .join("|");
+  return key(left) === key(right);
+}
 
 function pushRequired(value: string | null | undefined, path: string, label: string, issues: FieldIssue[]) {
   if (!value?.trim()) issues.push({ path, message: `請填寫${label}` });
@@ -89,7 +144,7 @@ export function describeSubmitIssue(path: string, message: string, definition: C
   if (message.includes("勾選") || path === "declarationAccepted" || message.includes("至少勾選")) {
     return { step, stepLabel, text: `${prefix}，完成「${fieldLabel || message}」` };
   }
-  if (message.includes("擇一") || message.includes("格式") || message.includes("暫定")) {
+  if (message.includes("擇一") || message.includes("格式") || message.includes("暫定") || message.includes("至少填寫") || message.includes("兩條") || message.includes("中文和英文")) {
     return { step, stepLabel, text: `${prefix}：${message}` };
   }
   return { step, stepLabel, text: `${prefix} 的「${fieldLabel}」` };
@@ -138,7 +193,9 @@ export function validateApplicationStep(
   if (step === 2) {
     pushRequired(draft.siteName, "siteName", "單位名稱（中文）", issues);
     pushRequired(draft.siteAddress, "siteAddress", "單位地址（中文）", issues);
-    pushRequired(draft.applicationDescription, "applicationDescription", "申請說明", issues);
+    if ((draft.applicationDescription ?? "").length > 4000) {
+      issues.push({ path: "applicationDescription", message: "申請說明過長" });
+    }
     for (const field of definition.fields) {
       if (!fieldIsVisible(field, draft.formData) || !fieldIsRequired(field, draft.formData)) continue;
       if (VERIFICATION_PICK_KEYS.includes(field.key as (typeof VERIFICATION_PICK_KEYS)[number])) continue;
@@ -154,6 +211,7 @@ export function validateApplicationStep(
         issues.push({ path: "formData.mealBreakfast", message: "請至少勾選一項申請餐點種類" });
       }
     }
+    issues.push(...categorySubmitContentIssues(draft.formData, definition));
     return issues;
   }
   if (step === 3) {

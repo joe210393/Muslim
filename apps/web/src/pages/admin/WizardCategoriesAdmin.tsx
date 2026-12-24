@@ -40,8 +40,8 @@ function emptyCategory(): Omit<PlanWizardCategoryItem, "id" | "version" | "updat
         key: "venue",
         type: "text",
         label: "驗證場域名稱",
-        placeholder: "○○○○○(地址)",
-        hint: "※合約呈現場域名稱",
+        placeholder: "例如：示範旅宿一館",
+        hint: "※合約呈現場域名稱。請填名稱，不要填地址。",
         options: [],
       },
     ],
@@ -67,7 +67,6 @@ export function WizardCategoriesAdmin({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-medium">選方案類別卡</h2>
-          <p className="text-sm text-[var(--muted)]">編輯結果即業者選方案所見（含 Halal廚房／Halal餐廳）。「業者欄位」對應卡上細項；價目在「卡下價目」分頁掛在各卡下方。</p>
         </div>
         <Button onClick={() => { setEditor("new"); setFieldsFocus(false); }}>＋ 新增類別</Button>
       </div>

@@ -30,6 +30,7 @@ export async function renderCertificatePdf(
     logo?: Uint8Array | null;
     signature?: Uint8Array | null;
     annex?: { certificateNo: string; organizationName: string; items: ProductAnnexItem[] } | null;
+    wrapAnnex?: boolean;
   },
 ) {
   ensureFont(repoRoot);
@@ -126,7 +127,7 @@ export async function renderCertificatePdf(
         clear();
       },
     };
-    paintProductAnnex(annexPainter, input.annex);
+    paintProductAnnex(annexPainter, input.annex, { wrapCells: input.wrapAnnex !== false });
     pages.push(annexCanvas.toBuffer("image/png"));
     textPages.push(annexRuns);
   }

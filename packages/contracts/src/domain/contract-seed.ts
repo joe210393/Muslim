@@ -27,8 +27,10 @@ export function isOfficialContractTemplateCode(code: string | null | undefined):
 
 /** Halal 產品用產品合約、旅行社用旅行社合約，其餘類別用場域合約。 */
 export function contractTemplateCodeForCategory(categoryCode: string | null | undefined): string {
-  if (categoryCode === "CAT_02") return "HALAL_PRODUCT_CONTRACT_V1";
-  if (categoryCode === "CAT_05") return "HALAL_TRAVEL_CONTRACT_V1";
+  const raw = (categoryCode ?? "").trim();
+  const code = raw.startsWith("CAT_01") ? "CAT_01" : raw;
+  if (code === "CAT_02") return "HALAL_PRODUCT_CONTRACT_V1";
+  if (code === "CAT_05") return "HALAL_TRAVEL_CONTRACT_V1";
   return "HALAL_SERVICE_V1";
 }
 

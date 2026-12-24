@@ -31,7 +31,7 @@ import {
 import { prisma, type Prisma } from "@mf/db/server";
 import bcrypt from "bcryptjs";
 import { createHash } from "node:crypto";
-import { ApiError } from "../../lib/errors";
+import { ApiError, isUniqueViolation } from "../../lib/errors";
 import { fieldFailure } from "../../lib/http";
 import type { SessionActor } from "../../middleware/auth";
 import { officerCaseWhere } from "../applications/service";
@@ -52,7 +52,7 @@ async function countStatus(where: Prisma.ApplicationWhereInput) {
     initialReview: pick(ApplicationStatus.INITIAL_REVIEW),
     secondReview: pick(ApplicationStatus.SECOND_REVIEW),
     finalReview: pick(ApplicationStatus.FINAL_REVIEW),
-    needSupplement: pick(ApplicationStatus.NEED_SUPPLEMENT),
+    needSupplement: pick(ApplicationStatus.SUPPLEMENT_REVIEW),
     approved: pick(ApplicationStatus.APPROVED),
     rejected: pick(ApplicationStatus.REJECTED),
     upcomingCourses: await prisma.course.count({ where: { status: CourseStatus.PUBLISHED, startsAt: { gt: new Date() } } }),
@@ -173,6 +173,8 @@ export async function listOrganizations(query: string | undefined, page: number,
       companyScale: org.companyScale,
       muslimTeam: normalizeMuslimTeam(org.muslimTeam),
       categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
+      promoIntroZh: org.promoIntroZh,
+      promoIntroEn: org.promoIntroEn,
       createdAt: org.createdAt.toISOString(),
       updatedAt: org.updatedAt.toISOString(),
     })),
@@ -217,7 +219,7 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
     prisma.user.findMany({ where: { organizationId, role: UserRole.APPLICANT }, orderBy: { createdAt: "asc" }, select: { id: true, email: true, displayName: true, isActive: true, createdAt: true } }),
     prisma.application.findMany({ where: appWhere, orderBy: { updatedAt: "desc" }, take: 20, select: { id: true, applicationNo: true, status: true, updatedAt: true, category: { select: { name: true } } } }),
     prisma.paymentRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, planName: true, amount: true, status: true, createdAt: true } }),
-    prisma.contractRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, contractNo: true, title: true, status: true, pdfFileId: true } }),
+    prisma.contractRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, contractNo: true, title: true, status: true, pdfFileId: true, officialPdfFileId: true } }),
     prisma.organizationDocument.findMany({
       where: { organizationId },
       include: { file: true },
@@ -259,6 +261,8 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
       companyScale: org.companyScale,
       muslimTeam: normalizeMuslimTeam(org.muslimTeam),
       categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
+      promoIntroZh: org.promoIntroZh,
+      promoIntroEn: org.promoIntroEn,
       createdAt: org.createdAt.toISOString(),
       updatedAt: org.updatedAt.toISOString(),
     },
@@ -270,7 +274,7 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
       contractNo: row.contractNo,
       title: row.title,
       status: row.status,
-      hasPdf: Boolean(row.pdfFileId),
+      hasPdf: Boolean(row.pdfFileId || row.officialPdfFileId),
     })),
     certifications: certifications.map((row) => ({
       id: row.id,
@@ -298,10 +302,10 @@ export async function organizationProfile(actor: SessionActor, lookup: Organizat
 
 export async function upsertCertification(actor: SessionActor, applicationId: string, input: { certificateNo: string; issuedOnDate: string; startsOnDate?: string; validUntilDate?: string; templateKey?: string }) {
   const { assertCertificationDates, composeCertificateBody } = await import("../platform/certificates");
-  const { contractFillSnapshotSchema, plannedExpiresOnFromFill, plannedStartsOnFromFill, taipeiDateString } = await import("@mf/contracts");
+  const { certificateDefaultUntil, validateCertificationDates } = await import("@mf/contracts");
   const app = await prisma.application.findUnique({
     where: { id: applicationId },
-    select: { id: true, organizationId: true, priorApplicationId: true, sourceSystem: true, sourceRecordKey: true, status: true },
+    select: { id: true, applicationNo: true, organizationId: true, priorApplicationId: true, sourceSystem: true, sourceRecordKey: true, status: true, formData: true },
   });
   if (!app) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到案件");
   const signed = await prisma.contractRecord.findFirst({
@@ -316,9 +320,30 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
   if (!signed || signed.applicationId !== applicationId) {
     throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "請先完成簽約確認後再核發證書");
   }
-  const fill = contractFillSnapshotSchema.safeParse(signed.fillSnapshot);
-  const startsOnDate = fill.success ? plannedStartsOnFromFill(fill.data) : null;
-  const validUntilDate = fill.success ? plannedExpiresOnFromFill(fill.data) : null;
+  if (app.status !== ApplicationStatus.APPROVED && !existing) {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "現場查核核定後才能核發證書");
+  }
+  const { loadCertificateEligibility, issueSnapshotOf } = await import("../applications/certificate-eligibility");
+  const eligibility = existing ? null : await loadCertificateEligibility(app);
+  if (!existing && eligibility && !eligibility.learningComplete) {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, eligibility.blockers[0] ?? "尚未完成考試或單位資料，不能發證");
+  }
+  if (!existing) {
+    const reported = await prisma.application.findUnique({ where: { id: applicationId }, select: { learningReportedAt: true } });
+    if (!reported?.learningReportedAt) {
+      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "業者尚未回報學習完成，不能發證");
+    }
+  }
+  if (!existing) {
+    const { certificatePrintFieldIssues } = await import("@mf/contracts");
+    const form = app.formData && typeof app.formData === "object" && !Array.isArray(app.formData)
+      ? app.formData as Record<string, unknown>
+      : {};
+    const printIssues = certificatePrintFieldIssues(form);
+    if (printIssues.length) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, printIssues[0]!.message);
+    }
+  }
   if (existing) {
     const storedStartsOn = existing.startsOnDate || existing.issuedOnDate;
     if (input.startsOnDate && input.startsOnDate !== storedStartsOn) {
@@ -327,23 +352,18 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     if (input.validUntilDate && input.validUntilDate !== existing.validUntilDate) {
       throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "已核發證書的到期日期不可直接修改");
     }
-  } else {
-    if (!startsOnDate || !validUntilDate) {
-      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "已簽署合約缺少生效日或到期日，不能核發證書");
-    }
-    if (input.startsOnDate && input.startsOnDate !== startsOnDate) {
-      throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "證書生效日期必須與已簽署合約一致");
-    }
-    if (input.validUntilDate && input.validUntilDate !== validUntilDate) {
-      throw new ApiError(409, ErrorCodes.VALIDATION_ERROR, "證書到期日期必須與已簽署合約一致");
-    }
-    if (validUntilDate < taipeiDateString()) {
-      throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "合約已到期，不能直接核發新的有效證書");
-    }
   }
-  const resolvedStartsOn = existing ? (existing.startsOnDate || existing.issuedOnDate) : startsOnDate!;
-  const resolvedUntil = existing ? existing.validUntilDate : validUntilDate!;
-  assertCertificationDates(input.issuedOnDate, resolvedUntil);
+  const resolvedStartsOn = existing
+    ? (existing.startsOnDate || existing.issuedOnDate)
+    : (input.startsOnDate || input.issuedOnDate);
+  const resolvedUntil = existing
+    ? existing.validUntilDate
+    : (input.validUntilDate || certificateDefaultUntil(resolvedStartsOn, 12));
+  if (!resolvedUntil) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請選擇證書到期日");
+  const dateIssues = validateCertificationDates(input.issuedOnDate, resolvedUntil);
+  if (dateIssues.length) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, dateIssues[0]!.message);
+  if (resolvedStartsOn > resolvedUntil) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "到期日不可早於生效日");
+  assertCertificationDates(input.issuedOnDate, resolvedUntil, resolvedStartsOn);
   {
     const { resolveRenewalPriorLink } = await import("../applications/renewal-link");
     const { renewalCertificateStartIssue } = await import("@mf/contracts");
@@ -351,13 +371,42 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     const issue = link ? renewalCertificateStartIssue(input.issuedOnDate, link.previousEndsOn) : null;
     if (issue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, issue);
   }
+  const taken = await prisma.certification.findUnique({ where: { certificateNo: input.certificateNo }, select: { applicationId: true } });
+  if (taken && taken.applicationId !== applicationId) {
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "此證書編號已使用，請更換編號。");
+  }
   const composed = await composeCertificateBody(applicationId, {
     certificateNo: input.certificateNo,
     issuedOnDate: input.issuedOnDate,
     validUntilDate: resolvedUntil,
     templateKey: input.templateKey,
   });
-  const saved = await prisma.certification.upsert({
+  let saved;
+  try {
+    saved = await prisma.$transaction(async (tx) => {
+    if (!existing) {
+      const latest = await loadCertificateEligibility({
+        id: app.id,
+        applicationNo: (await tx.application.findUnique({ where: { id: applicationId }, select: { applicationNo: true } }))!.applicationNo,
+        organizationId: app.organizationId,
+        status: app.status,
+      });
+      if (!latest.learningComplete) {
+        throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, latest.blockers[0] ?? "尚未完成考試或單位資料，不能發證");
+      }
+      const latestApp = await tx.application.findUnique({ where: { id: applicationId }, select: { learningReportedAt: true, status: true } });
+      if (!latestApp?.learningReportedAt) {
+        throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "業者尚未回報學習完成，不能發證");
+      }
+      if (latestApp.status !== ApplicationStatus.APPROVED) {
+        throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "現場查核核定後才能核發證書");
+      }
+    }
+    const duplicate = await tx.certification.findUnique({ where: { applicationId } });
+    if (!existing && duplicate) {
+      throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "這件已經核發證書");
+    }
+    return tx.certification.upsert({
     where: { applicationId },
     create: {
       applicationId,
@@ -368,6 +417,7 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
       templateKey: composed.templateKey,
       bodyHtml: composed.bodyHtml,
       productAnnex: composed.productAnnex ?? undefined,
+      issueSnapshot: eligibility ? issueSnapshotOf(eligibility, { applicationId }) : undefined,
       registeredById: actor.id,
     },
     update: {
@@ -378,7 +428,14 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
       productAnnex: composed.productAnnex ?? undefined,
       registeredById: actor.id,
     },
-  });
+    });
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "此證書編號已使用，請更換編號。");
+    }
+    throw error;
+  }
   await prisma.auditLog.create({
     data: { actorId: actor.id, action: "CERTIFICATION_SAVE", entityType: "Certification", entityId: saved.id, requestId: saved.id, safeChanges: { certificateNo: saved.certificateNo, templateKey: composed.templateKey, startsOnDate: saved.startsOnDate, validUntilDate: saved.validUntilDate } },
   });
@@ -388,7 +445,7 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
     data: {
       certificateNo: saved.certificateNo,
       certificateIssuedOn: saved.issuedOnDate,
-      certificateValidUntil: validUntilDate || saved.validUntilDate,
+      certificateValidUntil: saved.validUntilDate,
     },
   });
   const { completeRenewalForSuccessor } = await import("../platform/renewals");
@@ -414,6 +471,10 @@ export async function upsertCertification(actor: SessionActor, applicationId: st
 }
 
 export async function myCertifications(actor: SessionActor) {
+  // 清單只回已正式核發的驗證證書與起迄；下載另由 certificationDocument 逐案核對。
+  if (actor.role === UserRole.APPLICANT && !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號沒有所屬業者");
+  }
   const rows = await prisma.certification.findMany({
     where: { application: { organizationId: actor.organizationId ?? "00000000-0000-0000-0000-000000000000" } },
     include: { application: { include: { organization: true } } },

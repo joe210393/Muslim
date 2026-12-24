@@ -13,7 +13,7 @@ export function WizardCategoriesPage() {
   if (query.isLoading) return <p>載入中…</p>;
   return (
     <div className="space-y-6">
-      <AdminPageHeader title="選方案類別" description="業者選方案精靈顯示的驗證類別與細項欄位。" />
+      <AdminPageHeader title="選方案類別" />
       {message ? <NoticeText notice={message} /> : null}
       <WizardCategoriesAdmin
         categories={query.data ?? []}

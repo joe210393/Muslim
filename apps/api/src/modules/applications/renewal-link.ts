@@ -198,59 +198,7 @@ export async function backfillRenewalApplicationLinks(): Promise<{ linked: numbe
   return { linked, repaired };
 }
 
-async function repairOverlappingRenewalValidity(applicationId: string, link: RenewalPriorLink): Promise<boolean> {
-  const cert = await prisma.certification.findUnique({ where: { applicationId } });
-  if (!cert || cert.issuedOnDate > link.previousEndsOn) return false;
-  const { composeCertificateBody } = await import("../platform/certificates");
-  const composed = await composeCertificateBody(applicationId, {
-    certificateNo: cert.certificateNo,
-    issuedOnDate: link.consecutiveValidity.issuedOnDate,
-    validUntilDate: link.consecutiveValidity.validUntilDate,
-    templateKey: cert.templateKey ?? undefined,
-  });
-  await prisma.certification.update({
-    where: { id: cert.id },
-    data: {
-      issuedOnDate: link.consecutiveValidity.issuedOnDate,
-      validUntilDate: link.consecutiveValidity.validUntilDate,
-      bodyHtml: composed.bodyHtml,
-      templateKey: composed.templateKey,
-      productAnnex: composed.productAnnex ?? undefined,
-    },
-  });
-  await prisma.renewalCase.updateMany({
-    where: { certificationId: cert.id },
-    data: {
-      certificateIssuedOn: link.consecutiveValidity.issuedOnDate,
-      certificateValidUntil: link.consecutiveValidity.validUntilDate,
-    },
-  });
-
-  const { contractFillSnapshotSchema, refillContractBodyFields } = await import("@mf/contracts");
-  const contract = await prisma.contractRecord.findFirst({
-    where: { applicationId, status: { not: "VOID" } },
-    include: { organization: true },
-    orderBy: { createdAt: "desc" },
-  });
-  if (contract) {
-    const previous = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
-    if (previous.success) {
-      const issuedOn = previous.data.issuedOn;
-      if (!issuedOn || issuedOn <= link.previousEndsOn) {
-        const fill = { ...previous.data, issuedOn: link.consecutiveValidity.issuedOnDate };
-        const bodySnapshot = refillContractBodyFields(contract.bodySnapshot, {
-          organizationName: contract.organization.organizationName,
-          taxId: contract.organization.taxId ?? "",
-          contractNo: contract.contractNo,
-          ...fill,
-        });
-        await prisma.contractRecord.update({
-          where: { id: contract.id },
-          data: { fillSnapshot: fill, bodySnapshot },
-        });
-      }
-    }
-  }
-  console.info(`續約效期已接續前案：${applicationId} → ${link.priorApplicationNo}，起算 ${link.consecutiveValidity.issuedOnDate}`);
-  return true;
+async function repairOverlappingRenewalValidity(_applicationId: string, _link: RenewalPriorLink): Promise<boolean> {
+  // 歷史證書與合約效期不自動覆寫；接續只提供新案建議，由承辦確認。
+  return false;
 }

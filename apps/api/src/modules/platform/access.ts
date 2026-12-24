@@ -105,10 +105,21 @@ export async function enabledFeatureKeys(userId: string, role: UserRole): Promis
   return rows.map((row) => row.featureKey as PlatformFeatureKey);
 }
 
+export async function actorHasFeature(actor: SessionActor, featureKey: PlatformFeatureKey) {
+  await ensurePlatform();
+  const keys = await enabledFeatureKeys(actor.id, actor.role);
+  return keys.includes(featureKey);
+}
+
 export async function assertFeature(actor: SessionActor, featureKey: PlatformFeatureKey) {
   await ensurePlatform();
   const keys = await enabledFeatureKeys(actor.id, actor.role);
   if (!keys.includes(featureKey)) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號目前沒有此功能");
+}
+
+/** 03 本案作業：沿用 payments.reconcile，不另開合約管理角色。 */
+export async function assertCaseReconcile(actor: SessionActor) {
+  await assertFeature(actor, "payments.reconcile");
 }
 
 export async function assertAnyFeature(actor: SessionActor, featureKeys: readonly PlatformFeatureKey[]) {

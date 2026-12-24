@@ -1,18 +1,21 @@
-import { TRAINING_CATEGORY_OPTIONS, companyTrainingRequestStatusLabels, courseDeliveryLabels, planWizardCardById, trainingCategoryLabel, trainingTrackLabels } from "@mf/contracts";
+import { TRAINING_CATEGORY_OPTIONS, companyTrainingRequestStatusLabels, courseDeliveryLabels, planWizardCardById, quizMailInviteStatusLabel, trainingCategoryLabel, trainingTrackLabels, verificationExamDeskVisible, examRosterRoleLabel, extraRosterMembers, findInvitesForMember, requiredRosterMembers, type ExamRosterMember } from "@mf/contracts";
+import { loadAllApplications } from "../../lib/load-applications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { useServices } from "../../app/session";
+import { useServices, useSession } from "../../app/session";
 import { CourseListPage } from "./AdminPages";
 import { OrgLink } from "../../components/OrgLink";
 import { AdminPageHeader, Badge, Button, Card, DataTable, Empty, ErrorText, Field, Modal, SectionHeader, SelectInput, TextArea, TextInput, tableRowClass, NoticeText, confirmDelete, failNotice, type Notice } from "../../components/ui";
 import { ClientError } from "../../services/types";
+import { formatTaipei } from "../../lib/format";
+import { safeReturnTo } from "../../lib/return-to";
 
 const legacyTabRedirects: Record<string, string> = {
   basic: "/admin/training/basic",
   bank: "/admin/training/question-bank",
   policy: "/admin/training/basic-policy",
-  company: "/admin/training/company-requests",
+  company: "/admin/training/plans/catalog",
   certificates: "/admin/training/students",
 };
 
@@ -20,13 +23,11 @@ export function CourseTrainingPage() {
   const [params] = useSearchParams();
   const tab = params.get("tab");
   if (tab && legacyTabRedirects[tab]) return <Navigate to={legacyTabRedirects[tab]} replace />;
+  const title = params.get("track") === "ADVANCED" ? "進階課程" : "基礎課程";
   return (
     <div className="space-y-5">
       <header className="overflow-hidden rounded-xl border border-[var(--line)] bg-[linear-gradient(135deg,var(--surface)_0%,var(--panel)_100%)] px-5 py-6 sm:px-7">
-        <h1 className="text-3xl leading-tight">課程安排</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--muted)]">
-          自行決定是否開課、開哪一班。與專班申請分開：專班是業者提需求後再決定要不要開、何時開、是否收費。
-        </p>
+        <h1 className="text-3xl leading-tight">{title}</h1>
       </header>
       <CourseListPage />
     </div>
@@ -36,7 +37,7 @@ export function CourseTrainingPage() {
 export function BasicCoursesAdminPage() {
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="驗證須知設定" description="建立驗證須知影片單元：標題、說明、YouTube、觀看百分比與教材。" />
+      <AdminPageHeader title="驗證須知設定" />
       <BasicCoursesPanel />
     </div>
   );
@@ -49,7 +50,7 @@ export function BasicQuestionsAdminPage() {
 export function QuestionBankAdminPage() {
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="管理｜題庫管理" description="依通識類／九大驗證類別與基礎／進階維護題目，供 Email 考試抽題。與學員管理分開。" actions={<ManageTabs active="bank" />} />
+      <AdminPageHeader title="管理｜題庫管理" actions={<ManageTabs active="bank" />} />
       <CoursePolicyPanel />
       <QuestionBankPanel kind="course" />
     </div>
@@ -63,7 +64,7 @@ export function TrainingPolicyAdminPage() {
 export function BasicPolicyAdminPage() {
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="驗證須知門檻" description="是否完成驗證須知才可建立驗證申請。" />
+      <AdminPageHeader title="驗證須知門檻" />
       <BasicPolicyPanel />
     </div>
   );
@@ -81,7 +82,6 @@ function ManageTabs({ active }: { active: "students" | "bank" }) {
 export function CompanyHubTabs({ active }: { active: "requests" | "catalog" | "reconcile" }) {
   return (
     <div className="flex flex-wrap gap-2">
-      <Link className={`btn rounded-md px-3 py-2 text-sm no-underline${active === "requests" ? " is-primary" : ""}`} to="/admin/training/company-requests">申請審核</Link>
       <Link className={`btn rounded-md px-3 py-2 text-sm no-underline${active === "catalog" ? " is-primary" : ""}`} to="/admin/training/plans/catalog">方案</Link>
       <Link className={`btn rounded-md px-3 py-2 text-sm no-underline${active === "reconcile" ? " is-primary" : ""}`} to="/admin/training/plans/reconcile">核帳</Link>
     </div>
@@ -91,7 +91,7 @@ export function CompanyHubTabs({ active }: { active: "requests" | "catalog" | "r
 export function TrainingManageHubPage() {
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="管理" description="學員管理與題庫管理分開維護。" />
+      <AdminPageHeader title="範本管理" />
       <div className="mod-grid">
         <Link className="mod-tile" to="/admin/training/students">
           <strong>學員管理</strong>
@@ -107,38 +107,11 @@ export function TrainingManageHubPage() {
 }
 
 export function CompanyTrainingHubPage() {
-  return (
-    <div className="space-y-4">
-      <AdminPageHeader
-        title="專班申請"
-        description="業者提出開班需求；業主審核是否開班、何時開、以及是否／如何收費。公開課程請用獨立的「課程安排」。"
-        actions={<CompanyHubTabs active="requests" />}
-      />
-      <div className="mod-grid">
-        <Link className="mod-tile" to="/admin/training/company-requests">
-          <strong>申請審核</strong>
-          <span>審核業者提出的專班需求。</span>
-        </Link>
-        <Link className="mod-tile" to="/admin/training/plans/catalog">
-          <strong>方案</strong>
-          <span>建立專班收費方案與發繳費單。</span>
-        </Link>
-        <Link className="mod-tile" to="/admin/training/plans/reconcile">
-          <strong>核帳</strong>
-          <span>核對專班方案付款。</span>
-        </Link>
-      </div>
-    </div>
-  );
+  return <Navigate to="/admin/training/plans/catalog" replace />;
 }
 
 export function CompanyTrainingAdminPage() {
-  return (
-    <div className="space-y-4">
-      <AdminPageHeader title="專班｜申請審核" description="業者提出專班需求後，在此決定要不要開、何時開；收費請用方案／核帳。" actions={<CompanyHubTabs active="requests" />} />
-      <CompanyPanel />
-    </div>
-  );
+  return <Navigate to="/admin/training/plans/catalog" replace />;
 }
 
 export function TrainingCertificatesAdminPage() {
@@ -150,7 +123,6 @@ export function TrainingStudentsAdminPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="管理｜學員管理"
-        description="列出所有線上／線下課程已報名學員。線下可勾選出席；測驗證明核發請到「測驗邀請」。"
         actions={<ManageTabs active="students" />}
       />
       <StudentsPanel />
@@ -207,9 +179,9 @@ function CoursePolicyPanel() {
   if (policy.isLoading || !policy.data || !current) return <p>載入中…</p>;
   return (
     <Card className="space-y-3">
-      <SectionHeader title="測驗門檻" hint={`一般課題庫 ${bank.data?.length ?? 0} 題。`} />
-      <Field label="預設隨機抽題數" hint="寄 Email 測驗時會帶入此抽題數與及格數；寄送頁仍可再改（1–100）。"><TextInput type="number" value={current.courseQuizDrawCount} onChange={(event) => setForm({ ...current, courseQuizDrawCount: Number(event.target.value) })} /></Field>
-      <Field label="預設及格需答對題數"><TextInput type="number" value={current.courseQuizPassCount} onChange={(event) => setForm({ ...current, courseQuizPassCount: Number(event.target.value) })} /></Field>
+      <SectionHeader title="正式驗證與一般課門檻" hint={`一般課題庫 ${bank.data?.length ?? 0} 題。`} />
+      <Field label="正式驗證抽題數" hint="正式案件依此抽題。一般課程邀請頁仍可再改預設值（1–100）。"><TextInput type="number" value={current.courseQuizDrawCount} onChange={(event) => setForm({ ...current, courseQuizDrawCount: Number(event.target.value) })} /></Field>
+      <Field label="正式驗證及格需答對題數" hint="不可大於抽題數。"><TextInput type="number" value={current.courseQuizPassCount} onChange={(event) => setForm({ ...current, courseQuizPassCount: Number(event.target.value) })} /></Field>
       <Button onClick={async () => {
         try {
           await services.saveCourseTrainingPolicy({ ...current, expectedVersion: policy.data.version });
@@ -266,7 +238,7 @@ function BasicCoursesPanel() {
     <div className="space-y-4">
       <SectionHeader
         title="驗證須知列表"
-        hint="業者完成全部必做影片後，才能建立驗證申請。"
+        hint={undefined}
         actions={<Button onClick={startNew}>＋ 新增驗證須知</Button>}
       />
       {modules.isLoading ? <p>載入中…</p> : null}
@@ -671,7 +643,7 @@ function CompanyPanel() {
     <div className="space-y-4">
       <SectionHeader title="申請列表" hint={list.length ? `共 ${list.length} 筆，待審 ${pending} 筆。` : undefined} />
       {rows.isLoading ? <p>載入中…</p> : null}
-      {!rows.isLoading && list.length === 0 ? <Empty title="沒有專班申請" body="業者送出後會出現在這裡。" /> : null}
+      {!rows.isLoading && list.length === 0 ? <Empty title="沒有專班申請" /> : null}
       {list.length > 0 ? (
         <DataTable columns={["業者", "人數", "希望期間", "方式", "申請人", "狀態", "操作"]}>
           {list.map((item) => (
@@ -825,7 +797,7 @@ function StudentsPanel() {
       />
       {rows.isLoading ? <p>載入學員…</p> : null}
       {!rows.isLoading && filtered.length === 0 ? (
-        <Empty title="還沒有學員資料" body="業者送出學員名單，或訪客透過課程分享連結報名後會出現在這裡。" />
+        <Empty title="還沒有學員資料" />
       ) : null}
       {sorted.length > 0 ? (
         <DataTable columns={[
@@ -864,7 +836,7 @@ function StudentsPanel() {
               <td className="p-3">{row.organizationUnit || "—"}</td>
               <td className="p-3">{row.jobTitle || "—"}</td>
               <td className="p-3">
-                {row.delivery === "OFFLINE" ? (
+                {row.source === "VENDOR" ? (
                   <label className="inline-flex items-center gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -895,7 +867,7 @@ function StudentsPanel() {
                   <span className="text-sm text-[var(--muted)]">—</span>
                 )}
               </td>
-              <td className="p-3 whitespace-nowrap">{row.delivery === "OFFLINE" && row.attended ? `${row.recognizedMinutes} 分鐘` : "—"}</td>
+              <td className="p-3 whitespace-nowrap">{row.attended ? `${row.recognizedMinutes} 分鐘` : "—"}</td>
               <td className="p-3">{formatStudentScore(row)}</td>
               <td className="p-3">{row.certificateNo ?? "—"}</td>
               <td className="p-3 whitespace-nowrap">{row.phone || "—"}</td>
@@ -929,7 +901,6 @@ export function TrainingCourseResourcesAdminPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="資源下載｜課程資源"
-        description="所有課程上課資料集中在這裡。實際上傳仍在基礎課設定或課程管理；業者報名後可在教育訓練「課程資源下載」取得。"
         actions={<ResourceTabs active="courses" />}
       />
       <section className="space-y-2">
@@ -1008,7 +979,6 @@ export function TrainingAuthorizedResourcesAdminPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title="資源下載｜授權資源"
-        description="上傳給業者下載的授權檔案（菜單、規範、標章等）。發布後業者可在教育訓練「授權資源下載」取得。"
         actions={<ResourceTabs active="authorized" />}
       />
       <NoticeText notice={notice} />
@@ -1107,12 +1077,175 @@ export function TrainingAuthorizedResourcesAdminPage() {
   );
 }
 
+type QuizInviteRow = Awaited<ReturnType<ReturnType<typeof useServices>["listQuizMailInvites"]>>[number];
+
+function latestInviteForMember(rows: QuizInviteRow[], paymentId: string, member: ExamRosterMember, roster: ExamRosterMember[], track: "BASIC" | "ADVANCED") {
+  const scoped = rows.filter((row) => row.paymentId === paymentId && row.track === track);
+  return findInvitesForMember(scoped, member, roster).sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+}
+
+function personExamStatus(invite?: QuizInviteRow) {
+  if (!invite) return "未邀請";
+  if (invite.submittedAt) return invite.passed ? "已通過" : "未通過";
+  if (invite.status === "IN_PROGRESS" || invite.status === "ENTERED") return "未考";
+  if (invite.status === "EXPIRED") return "已邀請（已過期）";
+  return "已邀請";
+}
+
 export function QuizMailAdminPage() {
+  const services = useServices();
+  const session = useSession();
+  const [params, setParams] = useSearchParams();
+  const requestedPaymentId = params.get("paymentId") ?? "";
+  const backTo = params.get("returnTo") ? safeReturnTo(params.get("returnTo"), "/admin/work/learning") : "";
+  const [track, setTrack] = useState<"BASIC" | "ADVANCED">("BASIC");
+  const [paymentId, setPaymentId] = useState(requestedPaymentId);
+  const [caseQuery, setCaseQuery] = useState("");
+  const [orgQuery, setOrgQuery] = useState("");
+  const [planQuery, setPlanQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "incomplete" | "passed" | "missing">("all");
+  const queryKey = ["admin-quiz-mail", track] as const;
+  const rows = useQuery({ queryKey, queryFn: () => services.listQuizMailInvites(track) });
+  const paymentDesk = useQuery({ queryKey: ["payment-desk", session.user?.id], queryFn: () => services.paymentDesk(), refetchOnMount: "always" });
+  const applications = useQuery({
+    queryKey: ["workspace-apps", "admin", "quiz-mail", session.user?.id],
+    queryFn: () => loadAllApplications((page, pageSize) => services.applications({ page, pageSize })),
+    refetchOnMount: "always",
+  });
+  const applicationByNo = new Map((applications.data ?? []).map((item) => [item.applicationNo, item]));
+  const paidCases = (paymentDesk.data?.payments ?? []).filter((item) => {
+    if (item.kind !== "VERIFICATION" || item.status !== "PAID") return false;
+    const application = (item.caseNo ? applicationByNo.get(item.caseNo) : undefined)
+      ?? (applications.data ?? []).find((row) => row.id === item.linkedApplicationId);
+    return verificationExamDeskVisible(application?.status);
+  });
+  const caseSummaries = useMemo(() => paidCases.map((item) => {
+    const roster = item.applicantSnapshot?.examRoster ?? [];
+    const required = requiredRosterMembers(roster);
+    const extras = extraRosterMembers(roster);
+    const people = roster.map((member) => {
+      const invite = latestInviteForMember(rows.data ?? [], item.id, member, roster, track);
+      return { member, invite, status: personExamStatus(invite) };
+    });
+    const passedCount = people.filter((person) => required.some((row) => (row.id && row.id === person.member.id) || (!row.id && row.email === person.member.email && row.name === person.member.name)) && person.invite?.passed).length;
+    const allPassed = required.length > 0 && required.every((member) => people.find((person) => (member.id && person.member.id === member.id) || (!member.id && person.member.email === member.email && person.member.name === member.name))?.invite?.passed);
+    return { item, roster, required, extras, people, passedCount, allPassed };
+  }), [paidCases, rows.data, track]);
+  const visibleCases = caseSummaries.filter((summary) => {
+    const caseNo = (summary.item.caseNo || "").toLowerCase();
+    const org = (summary.item.organizationName || "").toLowerCase();
+    const plan = (summary.item.planName || "").toLowerCase();
+    if (caseQuery.trim() && !caseNo.includes(caseQuery.trim().toLowerCase())) return false;
+    if (orgQuery.trim() && !org.includes(orgQuery.trim().toLowerCase())) return false;
+    if (planQuery.trim() && !plan.includes(planQuery.trim().toLowerCase())) return false;
+    if (statusFilter === "missing") return summary.roster.length === 0;
+    if (statusFilter === "passed") return summary.allPassed;
+    if (statusFilter === "incomplete") return !summary.allPassed;
+    return true;
+  });
+  const selectedSummary = visibleCases.find((item) => item.item.id === paymentId)
+    ?? visibleCases.find((item) => item.item.id === requestedPaymentId);
+  const selectedCase = selectedSummary?.item;
+  useEffect(() => {
+    if (requestedPaymentId && paymentId !== requestedPaymentId && paidCases.some((item) => item.id === requestedPaymentId)) {
+      setPaymentId(requestedPaymentId);
+    }
+  }, [paidCases, paymentId, requestedPaymentId]);
+  useEffect(() => {
+    if (!paymentId) return;
+    if (visibleCases.some((item) => item.item.id === paymentId)) return;
+    setPaymentId(visibleCases.length === 1 ? visibleCases[0]!.item.id : "");
+  }, [paymentId, visibleCases]);
+  return (
+    <div className="space-y-4">
+      <AdminPageHeader title="考試驗證" />
+      {backTo ? <Link className="text-sm text-[var(--link)] underline" to={backTo}>返回來源頁</Link> : null}
+      <div className="flex flex-wrap gap-2">
+        <Button variant={track === "BASIC" ? "primary" : "secondary"} onClick={() => setTrack("BASIC")}>基礎課程</Button>
+        <Button variant={track === "ADVANCED" ? "primary" : "secondary"} onClick={() => setTrack("ADVANCED")}>進階課程</Button>
+      </div>
+      <Card className="space-y-3">
+        <div className="grid gap-3 md:grid-cols-4">
+          <Field label="案號">
+            <TextInput value={caseQuery} onChange={(event) => setCaseQuery(event.target.value)} placeholder="MF-2026-" />
+          </Field>
+          <Field label="業者">
+            <TextInput value={orgQuery} onChange={(event) => setOrgQuery(event.target.value)} />
+          </Field>
+          <Field label="方案">
+            <TextInput value={planQuery} onChange={(event) => setPlanQuery(event.target.value)} />
+          </Field>
+          <Field label="狀態">
+            <SelectInput value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}>
+              <option value="all">全部</option>
+              <option value="incomplete">尚未全數通過</option>
+              <option value="passed">應考人員全數通過</option>
+              <option value="missing">缺應考名單</option>
+            </SelectInput>
+          </Field>
+        </div>
+      </Card>
+      {visibleCases.length === 0 ? <Empty title="沒有符合的案件" /> : (
+        <DataTable columns={["案號", "業者", "方案", "應考人數", "通過人數", "狀態"]}>
+          {visibleCases.map((summary) => (
+            <tr key={summary.item.id} className={tableRowClass}>
+              <td className="p-3 whitespace-nowrap">
+                <button type="button" className="text-[var(--link)] underline" onClick={() => {
+                  setPaymentId(summary.item.id);
+                  const next = new URLSearchParams(params);
+                  next.set("paymentId", summary.item.id);
+                  setParams(next, { replace: true });
+                }}>
+                  {summary.item.caseNo || "未編號"}
+                </button>
+              </td>
+              <td className="p-3">{summary.item.organizationName}</td>
+              <td className="p-3">{summary.item.planName}</td>
+              <td className="p-3">{summary.required.length ? `必考 ${summary.required.length}${summary.extras.length ? `／加邀 ${summary.extras.length}` : ""}` : "—"}</td>
+              <td className="p-3">{summary.required.length ? `${summary.passedCount}／${summary.required.length}` : "—"}</td>
+              <td className="p-3">{(() => {
+                const application = (summary.item.caseNo ? applicationByNo.get(summary.item.caseNo) : undefined)
+                  ?? (applications.data ?? []).find((row) => row.id === summary.item.linkedApplicationId);
+                return summary.roster.length === 0 ? "缺應考名單，請人工核對" : summary.allPassed ? "必考全數通過" : "尚未完成";
+              })()}</td>
+            </tr>
+          ))}
+        </DataTable>
+      )}
+      {selectedCase && selectedSummary ? (
+        <Card className="space-y-3">
+          <p className="font-medium">{selectedCase.caseNo || "本案"} · {selectedCase.organizationName} · {selectedCase.planName}</p>
+          {selectedSummary.roster.length === 0 ? (
+            <p className="text-sm text-[var(--danger)]">本案尚未指定應考名單，請人工核對。不能以空名單視為全部通過。</p>
+          ) : (
+            <DataTable columns={["角色", "必考", "姓名", "Email", "狀態", "成績", "邀請時間", "作答時間"]}>
+              {selectedSummary.people.map((person) => (
+                <tr key={person.member.id ?? `${person.member.roleKey ?? "legacy"}-${person.member.name}-${person.member.email}`} className={tableRowClass}>
+                  <td className="p-3">{examRosterRoleLabel(person.member.roleKey, selectedCase.applicantSnapshot?.wizardCardId)}</td>
+                  <td className="p-3">{person.member.required === false || person.member.roleKey === "extra" ? "加邀" : "必考"}</td>
+                  <td className="p-3">{person.member.name}{person.invite?.nameZh ? `（應試填寫：${person.invite.nameZh}${person.invite.nameEn ? ` / ${person.invite.nameEn}` : ""}）` : ""}</td>
+                  <td className="p-3">{person.member.email}</td>
+                  <td className="p-3">{person.status}</td>
+                  <td className="p-3">{person.invite?.submittedAt ? String(person.invite.correctCount) : "—"}</td>
+                  <td className="p-3 whitespace-nowrap">{person.invite ? formatTaipei(person.invite.createdAt) : "—"}</td>
+                  <td className="p-3 whitespace-nowrap">{person.invite?.submittedAt ? formatTaipei(person.invite.submittedAt) : "—"}</td>
+                </tr>
+              ))}
+            </DataTable>
+          )}
+          <p className="text-sm text-[var(--muted)]">必考通過 {selectedSummary.required.length ? `${selectedSummary.passedCount}／${selectedSummary.required.length}` : "0／0"}。加邀不取代必考。</p>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
+export function CourseQuizInviteAdminPage() {
   const services = useServices();
   const client = useQueryClient();
   const [track, setTrack] = useState<"BASIC" | "ADVANCED">("BASIC");
-  const [wizardCardId, setWizardCardId] = useState<string>(TRAINING_CATEGORY_OPTIONS.find((item) => item.id !== "general")?.id ?? "kitchen");
-  const queryKey = ["admin-quiz-mail", track] as const;
+  const [wizardCardId, setWizardCardId] = useState("general");
+  const queryKey = ["admin-course-quiz-mail", track] as const;
   const rows = useQuery({ queryKey, queryFn: () => services.listQuizMailInvites(track) });
   const policy = useQuery({ queryKey: ["training-policy"], queryFn: () => services.trainingPolicy() });
   const [emails, setEmails] = useState("");
@@ -1121,19 +1254,22 @@ export function QuizMailAdminPage() {
   const [message, setMessage] = useState<Notice>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const effectiveDraw = drawCount ?? policy.data?.courseQuizDrawCount ?? 10;
-  const effectivePass = passCount ?? policy.data?.courseQuizPassCount ?? Math.max(1, Math.ceil(effectiveDraw * 0.8));
+  const policyDraw = policy.data?.courseQuizDrawCount ?? 10;
+  const policyPass = policy.data?.courseQuizPassCount ?? Math.max(1, Math.ceil(policyDraw * 0.8));
+  const effectiveDraw = drawCount ?? policyDraw;
+  const effectivePass = passCount ?? policyPass;
   const trackLabel = track === "ADVANCED" ? "進階課程" : "基礎課程";
   const proofLabel = track === "ADVANCED" ? "證書" : "證明";
+  const courseRows = (rows.data ?? []).filter((row) => !row.paymentId);
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="測驗邀請" description="依基礎／進階軌與通識類／九大驗證類別寄出測驗連結。通過後可核發證明或證書並寄到對方 Email。" />
+      <AdminPageHeader title="測驗邀請" />
       <div className="flex flex-wrap gap-2">
         <Button variant={track === "BASIC" ? "primary" : "secondary"} onClick={() => setTrack("BASIC")}>基礎課程</Button>
         <Button variant={track === "ADVANCED" ? "primary" : "secondary"} onClick={() => setTrack("ADVANCED")}>進階課程</Button>
       </div>
       <Card className="space-y-3">
-        <p className="text-sm text-[var(--muted)]">目前：{trackLabel}。輸入學員 Email（每行一個）。</p>
+        <p className="text-sm text-[var(--muted)]">目前：{trackLabel}。</p>
         <Field label="驗證類別" required>
           <SelectInput value={wizardCardId} onChange={(event) => setWizardCardId(event.target.value)}>
             {TRAINING_CATEGORY_OPTIONS.map((card) => (
@@ -1151,18 +1287,28 @@ export function QuizMailAdminPage() {
           <TextInput type="number" min={1} max={100} value={effectivePass} onChange={(event) => setPassCount(Number(event.target.value))} />
         </Field>
         <Button onClick={async () => {
-          const list = emails.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
+          const list = [...new Set(emails.split(/[\n,;]+/).map((item) => item.trim().toLowerCase()).filter(Boolean))];
           if (list.length === 0) {
             setError("請至少填一個 Email");
             return;
           }
+          if (!wizardCardId) {
+            setError("請選擇驗證類別");
+            return;
+          }
           try {
-            const result = await services.sendQuizMailInvites({ emails: list, drawCount: effectiveDraw, passCount: effectivePass, track, wizardCardId });
+            const result = await services.sendQuizMailInvites({
+              emails: list,
+              drawCount: effectiveDraw,
+              passCount: effectivePass,
+              track,
+              wizardCardId,
+            });
             setError(null);
-            const demo = result.items.find((item) => item.demoInviteUrl)?.demoInviteUrl;
-            setMessage(demo ? `已寄出 ${result.sent} 封（${result.drawCount} 題／及格 ${result.passCount}；展示連結：${demo}）` : `已寄出 ${result.sent} 封（${result.drawCount} 題／及格 ${result.passCount}）`);
+            setMessage(`已寄出 ${result.sent} 封（${result.drawCount} 題／及格 ${result.passCount}）`);
             setEmails("");
             await client.invalidateQueries({ queryKey });
+            await client.invalidateQueries({ queryKey: ["admin-quiz-mail", track] });
           } catch (reason) {
             setError(reason instanceof ClientError ? reason.message : "寄送失敗");
           }
@@ -1170,15 +1316,15 @@ export function QuizMailAdminPage() {
         <NoticeText notice={message} />
         {error ? <ErrorText message={error} /> : null}
       </Card>
-      {(rows.data?.length ?? 0) === 0 ? <Empty title="還沒有邀請" body="上方寄出後會出現在這裡。" /> : (
+      {courseRows.length === 0 ? <Empty title="還沒有一般課程邀請" /> : (
         <DataTable columns={["類別", "Email", "姓名", "題數／及格", "狀態", "結果", "是否集合", "建立時間", `核發${proofLabel}`]}>
-          {(rows.data ?? []).map((row) => (
+          {courseRows.map((row) => (
             <tr key={row.id} className={tableRowClass}>
               <td className="p-3">{row.wizardCardId ? (planWizardCardById(row.wizardCardId)?.name ?? row.wizardCardId) : "—"}</td>
               <td className="p-3">{row.recipientEmail}</td>
               <td className="p-3">{row.nameZh || row.nameEn ? `${row.nameZh} / ${row.nameEn}` : "—"}</td>
               <td className="p-3">{row.drawCount}／{row.passCount}</td>
-              <td className="p-3">{row.status}</td>
+              <td className="p-3">{quizMailInviteStatusLabel(row.status)}</td>
               <td className="p-3">{row.submittedAt ? (row.passed ? `通過 ${row.correctCount}` : `未過 ${row.correctCount}`) : "—"}</td>
               <td className="p-3">
                 <label className="inline-flex items-center gap-2 text-sm">
@@ -1202,7 +1348,7 @@ export function QuizMailAdminPage() {
                   {row.assembled ? "已集合" : "未集合"}
                 </label>
               </td>
-              <td className="p-3 whitespace-nowrap">{new Date(row.createdAt).toLocaleString("zh-TW")}</td>
+              <td className="p-3 whitespace-nowrap">{formatTaipei(row.createdAt)}</td>
               <td className="p-3 whitespace-nowrap">
                 {row.certificateIssuedAt ? (
                   <span className="text-sm text-emerald-800">已核發 {row.certificateNo}</span>
@@ -1252,7 +1398,7 @@ export function TrainingPlanCatalogPage() {
   const data = desk.data;
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="專班｜方案" description="建立教育訓練收費方案，並發繳費單給業者（會出現在業者未付款）。" actions={<CompanyHubTabs active="catalog" />} />
+      <AdminPageHeader title="專班｜方案" actions={<CompanyHubTabs active="catalog" />} />
       <Card className="space-y-3">
         <SectionHeader title="建立訓練方案" />
         <div className="grid gap-3 md:grid-cols-3">
@@ -1275,7 +1421,7 @@ export function TrainingPlanCatalogPage() {
         }}>儲存方案</Button>
       </Card>
       <Card className="space-y-3">
-        <SectionHeader title="發繳費單給業者" hint="狀態會進未付款，業者依匯款單上傳單據。" />
+        <SectionHeader title="發繳費單給業者" />
         <div className="grid gap-3 md:grid-cols-2">
           <Field label="業者">
             <SelectInput value={orgId} onChange={(event) => setOrgId(event.target.value)}>
@@ -1314,7 +1460,7 @@ export function TrainingPlanCatalogPage() {
         </DataTable>
       )}
       <SectionHeader title="未付款（已發單）" />
-      {(data?.awaitingPayment.length ?? 0) === 0 ? <Empty title="沒有未付款訓練單" body="發繳費單後會出現在這裡與業者未付款。" /> : (
+      {(data?.awaitingPayment.length ?? 0) === 0 ? <Empty title="沒有未付款訓練單" /> : (
         <DataTable columns={["業者", "方案", "金額", "匯款單號"]}>
           {(data?.awaitingPayment ?? []).map((row) => (
             <tr key={row.id} className={tableRowClass}>
@@ -1341,9 +1487,9 @@ export function TrainingPlanReconcilePage() {
   const data = desk.data;
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="專班｜核帳" description="業者上傳繳費單據後，在此核帳。不發約、不開通驗證服務。" actions={<CompanyHubTabs active="reconcile" />} />
+      <AdminPageHeader title="專班｜核帳" actions={<CompanyHubTabs active="reconcile" />} />
       <SectionHeader title="待核帳（已上傳單據）" />
-      {(data?.awaitingReconciliation.length ?? 0) === 0 ? <Empty title="沒有待核帳" body="業者上傳繳費單據後會出現在這裡。" /> : (
+      {(data?.awaitingReconciliation.length ?? 0) === 0 ? <Empty title="沒有待核帳" /> : (
         <DataTable columns={["業者", "方案", "金額", ""]}>
           {(data?.awaitingReconciliation ?? []).map((row) => (
             <tr key={row.id} className={tableRowClass}>
@@ -1367,7 +1513,7 @@ export function TrainingPlanReconcilePage() {
         </DataTable>
       )}
       <SectionHeader title="最近已核帳" />
-      {(data?.paid.length ?? 0) === 0 ? <Empty title="還沒有已核帳紀錄" body="完成核帳後會列在這裡。" /> : (
+      {(data?.paid.length ?? 0) === 0 ? <Empty title="還沒有已核帳紀錄" /> : (
         <DataTable columns={["業者", "方案", "金額", "核帳時間"]}>
           {(data?.paid ?? []).map((row) => (
             <tr key={row.id} className={tableRowClass}>

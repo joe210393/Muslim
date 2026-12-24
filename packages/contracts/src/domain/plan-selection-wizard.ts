@@ -6,6 +6,7 @@ import { z } from "zod";
 import { PRODUCT_SERVICE_PLAN_NAME } from "../fixtures/service-plans";
 import type { VerificationCategoryCode } from "../schemas/payments";
 import { categoryStaffProfileSchema } from "../schemas/organization";
+import { contractNameIssue, isMeaningfulContractName } from "./meaningful-name";
 
 export const PLAN_WIZARD_MEALS = ["早餐", "午餐", "晚餐", "飲品", "點心"] as const;
 export const PLAN_WIZARD_PRODUCT_COUNTS = ["單項", "兩項", "三項", "四項", "五項", "六項", "七項"] as const;
@@ -37,7 +38,7 @@ export type PlanWizardIdentityKind = z.infer<typeof planWizardIdentityKindSchema
 
 export const PLAN_WIZARD_IDENTITY_OPTIONS = [
   { id: "group" as const, label: "團體專案", fields: [["團體或專案名稱", "text"], ["統一編號", "text"]] as const },
-  { id: "renew" as const, label: "續約案件", fields: [["原證書編號", "text"], ["原證書到期日", "date"]] as const },
+  { id: "renew" as const, label: "續約案件", fields: [["原案件編號", "text"], ["原合約到期日", "date"]] as const },
   { id: "normal" as const, label: "一般案件", fields: [] as const },
 ];
 
@@ -102,8 +103,8 @@ const VENUE: PlanWizardField = {
   k: "venue",
   t: "text",
   l: "驗證場域名稱",
-  ph: "○○○○○(地址)",
-  h: "※合約呈現場域名稱",
+  ph: "例如：示範旅宿一館",
+  h: "※合約呈現場域名稱。請填名稱，不要填地址。",
 };
 const meals: PlanWizardField = { k: "meals", t: "multi", l: "申請餐點種類", o: PLAN_WIZARD_MEALS };
 const seats: PlanWizardField = { k: "size", t: "radio", l: "座位數", o: ["40人以下", "40人以上"] };
@@ -268,9 +269,22 @@ export function customPlanWizardCard(input: {
 }
 
 export const planWizardProductItemSchema = z.object({
-  zh: z.string().trim().min(1, "請填寫中文產品名").max(200),
-  en: z.string().trim().min(1, "請填寫英文產品名").max(200),
+  zh: z.string().trim().min(1, "請填寫中文產品名").max(200).refine(isMeaningfulContractName, "中文產品名不能只填標點或看不見的字元"),
+  en: z.string().trim().min(1, "請填寫英文產品名").max(200).refine(isMeaningfulContractName, "英文產品名不能只填標點或看不見的字元"),
 });
+
+/** 本案應考人員。新案由後端依方案角色寫入；舊案可只有姓名、聯絡方式、Email。同一案件信箱不可重複。 */
+export const examRosterMemberSchema = z.object({
+  id: z.string().uuid().optional(),
+  name: z.string().trim().min(1, "請填寫應考人員姓名").max(100),
+  contact: z.string().trim().max(80).optional().default(""),
+  email: z.string().trim().email("應考人員 Email 格式不正確").max(320),
+  roleKey: z.enum(["supervisor", "liaison", "kitchenManager", "chef", "roomManager", "extra"]).optional(),
+  required: z.boolean().optional(),
+});
+export type ExamRosterMember = z.infer<typeof examRosterMemberSchema>;
+
+export const examRosterSchema = z.array(examRosterMemberSchema).max(5, "每一案件最多指定 5 名應考人員");
 
 export const planWizardDetailsSchema = z.object({
   venue: z.string().trim().max(300).optional().default(""),
@@ -311,6 +325,10 @@ export const selectPlanWizardSchema = z
     identity: planWizardIdentitySchema,
     organization: planWizardOrganizationSchema,
     staff: categoryStaffProfileSchema,
+    /** 舊客戶端可省略。新案由後端依方案角色建立必考清單，不採用前端縮減的陣列。 */
+    examRoster: examRosterSchema.optional().default([]),
+    /** 同一次選方案重試用。寫入後遺失回應時，重送同一代碼只回原案。 */
+    clientRequestId: z.string().uuid().optional(),
     /** 兩份電子證明已上傳（前端用既有上傳 API；後端只驗旗標）。 */
     hasBusinessRegistrationDoc: z.boolean(),
     hasIndustryLicenseDoc: z.boolean(),
@@ -342,8 +360,9 @@ export const selectPlanWizardSchema = z
       }
     } else {
       for (const field of card.fields) {
-        if (field.t === "text" && !(value.details.venue || "").trim()) {
-          ctx.addIssue({ code: "custom", message: `請填寫${field.l}`, path: ["details", "venue"] });
+        if (field.t === "text") {
+          const issue = contractNameIssue(value.details.venue, field.l);
+          if (issue) ctx.addIssue({ code: "custom", message: issue, path: ["details", "venue"] });
         }
         if (field.t === "multi" && field.k === "meals" && value.details.meals.length === 0) {
           ctx.addIssue({ code: "custom", message: `請選擇${field.l}`, path: ["details", "meals"] });
@@ -359,16 +378,21 @@ export const selectPlanWizardSchema = z
         }
       }
     }
+    const venue = (value.details.venue || "").trim();
+    const address = value.organization.address.trim();
+    if (venue && address && venue === address) {
+      ctx.addIssue({ code: "custom", message: "驗證場域名稱不可與單位地址相同，請填場域名稱", path: ["details", "venue"] });
+    }
     if (value.identity.kind === "group") {
       if (!value.identity.groupName.trim()) ctx.addIssue({ code: "custom", message: "請填寫團體或專案名稱", path: ["identity", "groupName"] });
       if (!value.identity.groupTaxId.trim()) ctx.addIssue({ code: "custom", message: "請填寫統一編號", path: ["identity", "groupTaxId"] });
     }
     if (value.identity.kind === "renew") {
-      if (!value.identity.priorCertificateNo.trim()) {
-        ctx.addIssue({ code: "custom", message: "請填寫原證書編號", path: ["identity", "priorCertificateNo"] });
+      if (!value.renewalCaseId && !value.identity.priorCertificateNo.trim()) {
+        ctx.addIssue({ code: "custom", message: "請填寫原案件編號", path: ["identity", "priorCertificateNo"] });
       }
       if (!value.identity.priorCertificateExpiresOn.trim()) {
-        ctx.addIssue({ code: "custom", message: "請填寫原證書到期日", path: ["identity", "priorCertificateExpiresOn"] });
+        ctx.addIssue({ code: "custom", message: "請填寫原合約到期日", path: ["identity", "priorCertificateExpiresOn"] });
       }
       if (value.renewalCaseId) {
         if (!value.orgConfirmed) {
@@ -387,7 +411,7 @@ export const selectPlanWizardSchema = z
     }
   });
 
-export type SelectPlanWizardInput = z.infer<typeof selectPlanWizardSchema>;
+export type SelectPlanWizardInput = z.input<typeof selectPlanWizardSchema>;
 export type PlanWizardDetails = z.infer<typeof planWizardDetailsSchema>;
 export type PlanWizardIdentity = z.infer<typeof planWizardIdentitySchema>;
 
@@ -405,13 +429,13 @@ export function matchWizardServicePlanName(cardId: PlanWizardCardId | string, de
     case "kitchen":
       return "Halal廚房";
     case "rest":
-      return details.size === "40人以上"
-        ? "Halal餐廳（容納量 40 人以上）"
-        : "Halal餐廳（容納量 40 人以下）";
+      if (details.size === "40人以上") return "Halal餐廳（容納量 40 人以上）";
+      if (details.size === "40人以下") return "Halal餐廳（容納量 40 人以下）";
+      return "";
     case "frest":
-      return details.size === "40人以上"
-        ? "穆斯林友善餐廳（容納量 40 人以上）"
-        : "穆斯林友善餐廳（容納量 40 人以下）";
+      if (details.size === "40人以上") return "穆斯林友善餐廳（容納量 40 人以上）";
+      if (details.size === "40人以下") return "穆斯林友善餐廳（容納量 40 人以下）";
+      return "";
     case "hotel":
       if (details.size === "8間以下") return "穆斯林友善旅宿（民宿）";
       if (details.size === "50間以上") return "穆斯林友善旅宿（旅館 50 間以上）";
@@ -444,10 +468,12 @@ export function pickWizardServicePlan<T extends { name: string; wizardCardId?: s
     if (size) {
       const exact = byCard.find((item) => item.sizeMatch === size);
       if (exact) return exact;
+      // 有級距但沒有對應方案時，不得改套其他級距或低價方案。
+      return null;
     }
     const bare = byCard.find((item) => !item.sizeMatch);
     if (bare) return bare;
-    if (!size && byCard[0]) return byCard[0];
+    if (byCard[0]) return byCard[0];
   }
   const fallbackName = matchWizardServicePlanName(cardId, details);
   if (!fallbackName) return null;
@@ -779,8 +805,8 @@ export function validateDetailsAgainstEditableFields(
   const issues: Array<{ path: string; message: string }> = [];
   for (const field of fields) {
     if (field.type === "products") {
-      if (!details.products.length || details.products.some((item) => !item.zh.trim() || !item.en.trim())) {
-        issues.push({ path: "details.products", message: "每項產品的中英文名稱都需填寫" });
+      if (!details.products.length || details.products.some((item) => !isMeaningfulContractName(item.zh) || !isMeaningfulContractName(item.en))) {
+        issues.push({ path: "details.products", message: "每項產品的中英文名稱都需填寫，且不能只填標點" });
       }
       continue;
     }
@@ -789,8 +815,8 @@ export function validateDetailsAgainstEditableFields(
       ? (field.key === "meals" ? details.meals : (details as Record<string, unknown>)[field.key])
       : details.extras?.[field.key];
     if (field.type === "text") {
-      if (!(typeof raw === "string" && raw.trim())) {
-        issues.push({ path: `details.${field.key}`, message: `請填寫${field.label}` });
+      if (!(typeof raw === "string" && isMeaningfulContractName(raw))) {
+        issues.push({ path: `details.${field.key}`, message: contractNameIssue(typeof raw === "string" ? raw : "", field.label) ?? `請填寫${field.label}` });
       }
     } else if (field.type === "multi") {
       if (!Array.isArray(raw) || raw.length === 0) {
@@ -805,6 +831,23 @@ export function validateDetailsAgainstEditableFields(
   return issues;
 }
 
+const LEGACY_VENUE_PLACEHOLDER = "○○○○○(地址)";
+const VENUE_NAME_PLACEHOLDER = "例如：示範旅宿一館";
+const LEGACY_VENUE_HINT = "※合約呈現場域名稱";
+const VENUE_NAME_HINT = "※合約呈現場域名稱。請填名稱，不要填地址。";
+
+function venueDisplayPlaceholder(placeholder: string | undefined) {
+  const value = (placeholder || "").trim();
+  if (!value || value === LEGACY_VENUE_PLACEHOLDER || value.includes("地址")) return VENUE_NAME_PLACEHOLDER;
+  return value;
+}
+
+function venueDisplayHint(hint: string | undefined) {
+  const value = (hint || "").trim();
+  if (!value || value === LEGACY_VENUE_HINT) return VENUE_NAME_HINT;
+  return value;
+}
+
 /** 把可編輯欄位轉成業者精靈顯示用 fields。 */
 export function editableFieldsToWizardView(fields: PlanWizardEditableField[]): Array<{
   k: string;
@@ -816,7 +859,14 @@ export function editableFieldsToWizardView(fields: PlanWizardEditableField[]): A
 }> {
   return fields.map((field) => {
     if (field.type === "text") {
-      return { k: field.key, t: "text" as const, l: field.label, ph: field.placeholder || "", h: field.hint || "" };
+      const isVenue = field.key === "venue";
+      return {
+        k: field.key,
+        t: "text" as const,
+        l: field.label,
+        ph: isVenue ? venueDisplayPlaceholder(field.placeholder) : (field.placeholder || ""),
+        h: isVenue ? venueDisplayHint(field.hint) : (field.hint || ""),
+      };
     }
     if (field.type === "products") {
       return { k: "products", t: "products" as const, l: field.label, h: field.hint || "" };

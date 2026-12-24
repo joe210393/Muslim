@@ -145,6 +145,16 @@ export function buildQuizInviteEmailCsv(emails: string[]): string {
 
 /** 業者線上測驗：每一驗證類別（九大類卡片）最多邀請人數。 */
 export const TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY = 5;
+
+/** 正式驗證考試只在 11 正式通過後開放。FINAL_REVIEW 仍是查核待核定，不能邀請。合約未核定不阻擋考試。 */
+export function verificationExamOpen(applicationStatus: string | null | undefined): boolean {
+  return applicationStatus === "APPROVED";
+}
+
+/** 考試驗證唯讀清單：正式通過後可查；已送核的歷史邀請也要看得到，不代表可以新邀請。 */
+export function verificationExamDeskVisible(applicationStatus: string | null | undefined): boolean {
+  return applicationStatus === "APPROVED" || applicationStatus === "FINAL_REVIEW";
+}
 /** 訓練用「通識類」——不分驗證類別皆適用的課程／題目。 */
 export const TRAINING_GENERAL_CATEGORY_ID = "general";
 
@@ -292,6 +302,22 @@ export function isCourseSessionEnded(input: {
 }): boolean {
   if (input.delivery === "ONLINE" && input.selfPaced) return true;
   return Date.parse(input.endsAt) <= Date.parse(input.nowIso);
+}
+
+/** 實體課：開課前不可出席；開課後可登記出席；結束後才認列時數與完課證明。 */
+export function offlineAttendanceGate(input: {
+  startsAt: string;
+  endsAt: string;
+  nowIso: string;
+}): { canAttend: boolean; canRecognize: boolean; message: string | null } {
+  const now = Date.parse(input.nowIso);
+  if (now < Date.parse(input.startsAt)) {
+    return { canAttend: false, canRecognize: false, message: "課程尚未開始，不能登錄出席" };
+  }
+  if (now < Date.parse(input.endsAt)) {
+    return { canAttend: true, canRecognize: false, message: null };
+  }
+  return { canAttend: true, canRecognize: true, message: null };
 }
 
 export function isUnlimitedCapacity(capacity: number): boolean {

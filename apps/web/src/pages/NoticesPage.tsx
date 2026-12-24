@@ -63,8 +63,7 @@ export function PortalNoticesPage() {
   return (
     <div className="space-y-3">
       <h1 className="text-2xl font-semibold">訊息通知</h1>
-      <p className="text-sm text-[var(--muted)]">補件、案件下一步和續約提醒會出現在這裡。</p>
-      <NoticeList rows={rows.data} loading={rows.isLoading} emptyBody="有新的步驟或續約提醒時，信會出現在這裡。" casePath={(id) => `/portal/applications/${id}`} showRecipient={false} />
+      <NoticeList rows={rows.data} loading={rows.isLoading} emptyBody="目前沒有通知。" casePath={(id) => `/portal/applications/${id}`} showRecipient={false} />
     </div>
   );
 }
@@ -99,7 +98,7 @@ function ApplicantPicker({
     <div className="space-y-3">
       <SectionHeader
         title="收件業者"
-        hint={selected ? `已選擇 ${selected.organizationName ?? selected.displayName} · ${selected.email}` : "先搜尋名稱、統編或 Email。想自己往下找再按「下拉名單」。"}
+        hint={selected ? `已選擇 ${selected.organizationName ?? selected.displayName} · ${selected.email}` : undefined}
         actions={
           <>
             <TextInput className="w-56" placeholder="搜尋名稱、統編或 Email" value={keyword} onChange={(event) => setKeyword(event.target.value)} aria-label="搜尋業者" />
@@ -225,7 +224,7 @@ export function AdminNoticesPage() {
   if (part === "templates") {
     return (
       <div className="space-y-4">
-        <AdminPageHeader title="訊息通知｜自動通知" description="補件、流程下一步、續約提醒的自動信文案。改完按儲存，只影響之後的信；已寄出的不會改。也可切到「寫信給客戶」手動寄信。" actions={noticeTabs} />
+        <AdminPageHeader title="訊息通知｜自動通知" actions={noticeTabs} />
         <Field label="哪一種信">
           <SelectInput value={templateKey} onChange={(event) => setTemplateKey(event.target.value)} aria-label="通知種類">
             {(templates.data ?? DEFAULT_MAIL_TEMPLATES).map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
@@ -246,7 +245,6 @@ export function AdminNoticesPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title={part === "one" ? "訊息通知｜寫信給客戶" : "訊息通知｜全部業者"}
-        description={part === "one" ? "手動寫信給指定業者的登入 Email。寄出後若收件匣沒有，先看垃圾郵件。" : "啟用中的業者每人一封手動信。送出前會再確認。寄出後若收件匣沒有，先看垃圾郵件。"}
         actions={noticeTabs}
       />
       {part === "one" ? (
@@ -275,7 +273,6 @@ export function OrganizationMailPage() {
     <div className="space-y-4">
       <AdminPageHeader
         title={org?.organizationName ?? "業者信件"}
-        description="這一戶收到的手動信、補件、流程通知和續約提醒。"
         actions={<Link className="btn rounded-md px-3 py-2 text-sm no-underline" to="/admin/organizations">回會員管理</Link>}
       />
       <SectionHeader
@@ -283,7 +280,7 @@ export function OrganizationMailPage() {
         hint={rows.data ? `${visible.length} 封` : undefined}
         actions={<TextInput className="w-56" placeholder="搜尋主旨或 Email" value={q} onChange={(event) => setQ(event.target.value)} aria-label="搜尋信件" />}
       />
-      <NoticeList rows={rows.isLoading ? undefined : visible} loading={rows.isLoading} emptyBody="這一家還沒有收到信。" casePath={(id) => `/admin/applications/${id}`} showRecipient />
+      <NoticeList rows={rows.isLoading ? undefined : visible} loading={rows.isLoading} emptyBody="這一家還沒有收到信。" casePath={(id) => `/admin/cases/${id}`} showRecipient />
     </div>
   );
 }

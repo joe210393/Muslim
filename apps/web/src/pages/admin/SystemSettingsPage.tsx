@@ -76,7 +76,6 @@ export function SystemSettingsPage() {
     <div className="space-y-6">
       <AdminPageHeader
         title="設定"
-        description="可隨時重新設定收款銀行、分行、代碼、帳號與戶名。儲存後只影響之後新開的匯款單；已開立的匯款單保留當時快照。附件、客服、郵件與金鑰依權限顯示。"
       />
       <NoticeText notice={notice} />
       {canPayments ? (

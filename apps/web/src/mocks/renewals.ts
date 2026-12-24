@@ -111,14 +111,8 @@ function priorFromPayment(
   };
 }
 
-function mockRenewalUntil(platform: PlatformState, cert: DemoDataset["certifications"][number]): string {
-  const contract = platform.contracts.find((item) => item.applicationId === cert.applicationId && (item.status === "SIGNED" || item.status === "RENEWED" || item.status === "NOT_RENEWED"))
-    ?? platform.contracts.find((item) => item.applicationId === cert.applicationId && item.status !== "VOID");
-  return resolveContractExpiresOn({
-    signedAt: contract?.signedAt ?? null,
-    certificateValidUntil: cert.validUntilDate,
-    plannedExpiresOn: contract?.fill?.expiresOn ?? null,
-  }) ?? cert.validUntilDate;
+function mockRenewalUntil(_platform: PlatformState, cert: DemoDataset["certifications"][number]): string {
+  return cert.validUntilDate;
 }
 
 function present(platform: PlatformState, data: DemoDataset, row: MockRenewalCase, windowDays = CONTRACT_RENEWAL_WINDOW_DAYS): RenewalCaseItem {
@@ -165,6 +159,7 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
 
   for (const cert of certs) {
     const until = mockRenewalUntil(platform, cert);
+    if (!until) continue;
     const remaining = daysUntilDateOnly(until);
     const existing = cases.find((item) => item.certificationId === cert.id);
     const successor = data.applications.find((item) => item.priorApplicationId === cert.applicationId);
@@ -226,8 +221,19 @@ export function listRenewalCases(platform: PlatformState, actor: Actor, data: De
   return cases
     .filter((item) => item.organizationId === organizationId)
     .sort((a, b) => a.certificateValidUntil.localeCompare(b.certificateValidUntil))
-    .map((item) => present(platform, data, item, windowDays))
+    .map((item) => presentForApplicant(platform, present(platform, data, item, windowDays)))
     .filter((item) => !renewalPendingOutsideWindow(item, windowDays) || item.intentStatus === "WILL_RENEW" || Boolean(item.resultingPaymentId) || Boolean(item.completedAt) || item.intentStatus === "DECLINED");
+}
+
+function presentForApplicant(platform: PlatformState, item: RenewalCaseItem): RenewalCaseItem {
+  const until = (item.certificateValidUntil || "").trim();
+  return {
+    ...item,
+    certificationId: null,
+    certificateNo: "",
+    certificateValidUntil: until,
+    daysRemaining: until ? daysUntilDateOnly(until) : 0,
+  };
 }
 
 export function getRenewalCase(platform: PlatformState, actor: Actor, data: DemoDataset, id: string): RenewalCaseItem {
@@ -237,9 +243,9 @@ export function getRenewalCase(platform: PlatformState, actor: Actor, data: Demo
   const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const item = present(platform, data, row, windowDays);
   if (renewalPendingOutsideWindow(item, windowDays)) {
-    throw new ClientError("證書效期已調整，目前不在續約提醒期間", { status: 404, code: "NOT_FOUND" });
+    throw new ClientError("合約效期已調整，目前不在續約提醒期間", { status: 404, code: "NOT_FOUND" });
   }
-  return item;
+  return presentForApplicant(platform, item);
 }
 
 export function decideRenewalIntent(platform: PlatformState, actor: Actor, data: DemoDataset, id: string, input: unknown): RenewalCaseItem {
@@ -254,7 +260,7 @@ export function decideRenewalIntent(platform: PlatformState, actor: Actor, data:
   const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const current = present(platform, data, row, windowDays);
   if (!renewalApplicantCanContinue(current, windowDays) || current.needsStaffConfirm) {
-    throw new ClientError("證書效期已調整，目前不在續約提醒期間，不能決定續約意願", { status: 400, code: "VALIDATION_ERROR" });
+    throw new ClientError("合約效期已調整，目前不在續約提醒期間，不能決定續約意願", { status: 400, code: "VALIDATION_ERROR" });
   }
 
   if (parsed.decision === "will_renew") {
@@ -275,7 +281,7 @@ export function decideRenewalIntent(platform: PlatformState, actor: Actor, data:
   }
   row.version += 1;
   row.updatedAt = new Date().toISOString();
-  return present(platform, data, row);
+  return presentForApplicant(platform, present(platform, data, row));
 }
 
 export function saveRenewalSurvey(platform: PlatformState, actor: Actor, data: DemoDataset, id: string, input: unknown): RenewalCaseItem {
@@ -291,7 +297,7 @@ export function saveRenewalSurvey(platform: PlatformState, actor: Actor, data: D
   const windowDays = ensureOperationSetting(platform).renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const current = present(platform, data, row, windowDays);
   if (!renewalApplicantCanContinue(current, windowDays) || current.needsStaffConfirm) {
-    throw new ClientError("證書效期已調整，目前不在續約提醒期間，不能填寫問卷", { status: 400, code: "VALIDATION_ERROR" });
+    throw new ClientError("合約效期已調整，目前不在續約提醒期間，不能填寫問卷", { status: 400, code: "VALIDATION_ERROR" });
   }
 
   if (parsed.submit) {
@@ -315,7 +321,7 @@ export function saveRenewalSurvey(platform: PlatformState, actor: Actor, data: D
   }
   row.version += 1;
   row.updatedAt = new Date().toISOString();
-  return present(platform, data, row);
+  return presentForApplicant(platform, present(platform, data, row));
 }
 
 export function adminGetRenewalCase(platform: PlatformState, data: DemoDataset, id: string): RenewalCaseItem {

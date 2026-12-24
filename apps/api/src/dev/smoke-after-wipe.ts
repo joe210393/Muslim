@@ -4,6 +4,7 @@
  *   pnpm --filter @mf/api exec tsx src/dev/smoke-after-wipe.ts
  */
 import { mkdir, writeFile } from "node:fs/promises";
+import { demoPdfBytes } from "./demo-pdf";
 import path from "node:path";
 import type { Response } from "express";
 import {
@@ -64,8 +65,7 @@ function errMessage(error: unknown) {
 }
 
 function pdfBytes(label: string) {
-  const body = `%PDF-1.4\n1 0 obj<</Length ${label.length}>>stream\n${label}\nendstream\nendobj\ntrailer<<>>\n%%EOF\n`;
-  return Buffer.from(body.padEnd(220, " "));
+  return demoPdfBytes(label);
 }
 
 async function loginAs(env: ReturnType<typeof getEnv>, email: string) {

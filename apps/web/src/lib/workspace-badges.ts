@@ -1,32 +1,17 @@
 import {
   basicGateModuleIds,
   CONTRACT_RENEWAL_WINDOW_DAYS,
-  renewalCaseListedOnReminder,
   type ApplicationListItem,
   type PaymentItem,
 } from "@mf/contracts";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useServices, useSession } from "../app/session";
 import { deskFocusCounts } from "./desk-counts";
 
+export { invalidateWorkspaceDesk } from "./workspace-desk-sync";
+
 /** remind=false：僅顯示數字（通知類），不加灰底；預設 true 為流程待辦提醒 */
 export type NavBadge = { count: number; tone?: "r" | "a" | "g"; remind?: boolean };
-
-/** 案件／付款／合約狀態變更後，讓側欄數字與案件表立刻重抓。 */
-export async function invalidateWorkspaceDesk(client: QueryClient) {
-  await Promise.all([
-    client.invalidateQueries({ queryKey: ["workspace-apps"] }),
-    client.invalidateQueries({ queryKey: ["applications"] }),
-    client.invalidateQueries({ queryKey: ["admin-applications"] }),
-    client.invalidateQueries({ queryKey: ["summary"] }),
-    client.invalidateQueries({ queryKey: ["my-payments"] }),
-    client.invalidateQueries({ queryKey: ["payment-desk"] }),
-    client.invalidateQueries({ queryKey: ["contracts"] }),
-    client.invalidateQueries({ queryKey: ["admin-contracts"] }),
-    client.invalidateQueries({ queryKey: ["basic-training"] }),
-    client.invalidateQueries({ queryKey: ["renewals"] }),
-  ]);
-}
 
 async function loadAllApplications(
   fetchPage: (page: number, pageSize: number) => Promise<{ items: ApplicationListItem[]; meta: { totalPages: number } }>,
@@ -82,40 +67,47 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
     : isApplicant;
 
   const apps = useQuery({
-    queryKey: ["workspace-apps", area],
+    queryKey: ["workspace-apps", area, session.user?.id],
     queryFn: () => loadAllApplications((page, pageSize) => services.applications({ page, pageSize })),
     enabled: enabled && canApps,
+    refetchOnMount: "always",
   });
   const portalPayments = useQuery({
-    queryKey: ["my-payments"],
+    queryKey: ["my-payments", session.user?.id],
     queryFn: () => services.myPayments(),
     enabled: enabled && area === "portal" && isApplicant,
+    refetchOnMount: "always",
   });
   const portalContracts = useQuery({
-    queryKey: ["contracts", "mine"],
+    queryKey: ["contracts", "mine", session.user?.id],
     queryFn: () => services.myContracts(),
     enabled: enabled && area === "portal" && isApplicant && features.has("contracts.sign"),
+    refetchOnMount: "always",
   });
   const portalRenewals = useQuery({
-    queryKey: ["renewals", "mine"],
+    queryKey: ["renewals", "mine", session.user?.id],
     queryFn: () => services.myRenewals(),
     enabled: enabled && area === "portal" && isApplicant && features.has("contracts.sign"),
+    refetchOnMount: "always",
   });
   const adminRenewals = useQuery({
-    queryKey: ["renewals", "admin"],
+    queryKey: ["renewals", "admin", session.user?.id],
     queryFn: () => services.adminRenewals(),
     enabled: enabled && area === "admin" && canContract,
+    refetchOnMount: "always",
   });
   const paymentDesk = useQuery({
-    queryKey: ["payment-desk"],
+    queryKey: ["payment-desk", session.user?.id],
     queryFn: () => services.paymentDesk(),
     // 確認合約內容也要讀已核帳付款，故含 contracts.issue。
     enabled: enabled && area === "admin" && (canPay || canContract),
+    refetchOnMount: "always",
   });
   const adminContracts = useQuery({
-    queryKey: ["admin-contracts", "all"],
+    queryKey: ["admin-contracts", "all", session.user?.id],
     queryFn: () => services.adminContracts(),
     enabled: enabled && area === "admin" && canContract,
+    refetchOnMount: "always",
   });
   const operation = useQuery({
     queryKey: ["operation-setting"],
@@ -126,25 +118,22 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
     queryKey: ["courses", "public"],
     queryFn: () => services.courses("public"),
     enabled: enabled && area === "portal" && isApplicant,
+    refetchOnMount: "always",
   });
   const serviceUnlocked = portalPayments.data?.serviceUnlocked === true;
   const basic = useQuery({
-    queryKey: ["basic-training"],
+    queryKey: ["basic-training", session.user?.id],
     queryFn: () => services.basicTrainingStatus(),
     // 未開通也可查（API 回未通過）；有付款資料後再打，避免登入當下與付款查詢搶跑。
     enabled: enabled && area === "portal" && isApplicant && portalPayments.isSuccess,
+    refetchOnMount: "always",
   });
-  const quizMail = useQuery({
-    queryKey: ["portal-quiz-mail", "all"],
-    queryFn: () => services.listQuizMailInvites(),
+  const hourProofs = useQuery({
+    queryKey: ["portal-hour-proofs", session.user?.id],
+    queryFn: () => services.listHourProofs(),
     enabled: enabled && area === "portal" && isApplicant && (portalPayments.isSuccess || serviceUnlocked),
+    refetchOnMount: "always",
   });
-  const trainingRequests = useQuery({
-    queryKey: ["admin-company-training"],
-    queryFn: () => services.adminCompanyTrainingRequests(),
-    enabled: enabled && area === "admin" && canTraining,
-  });
-
   const reminderDays = operation.data?.renewalReminderDays ?? CONTRACT_RENEWAL_WINDOW_DAYS;
   const payments = area === "portal"
     ? (portalPayments.data?.payments ?? [])
@@ -165,6 +154,7 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
       : null,
     requireBasic: area === "portal" ? (basic.data?.policy.requireBasicBeforeApply ?? true) : false,
     plans: area === "portal" ? (portalPayments.data?.plans ?? []) : (paymentDesk.data?.plans ?? []),
+    area,
   });
 
   const badges: Record<string, NavBadge> = {};
@@ -174,22 +164,22 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
 
   if (area === "portal") {
     const published = (courses.data ?? []).filter((course) => course.status === "PUBLISHED");
-    const quizPassed = (quizMail.data ?? []).filter((row) => row.passed).length;
+    const hourProofCount = (hourProofs.data ?? []).length;
     put("/portal/cases", counts.all, "g", false);
     put("/portal/payments/unpaid", counts.unpaid, "r");
-    put("/portal/cases?focus=unpaid", counts.unpaid, "r");
-    put("/portal/cases?focus=unsigned", counts.unsigned, "a");
-    put("/portal/cases?focus=draft", counts.draft, "a");
-    put("/portal/cases?focus=supplement", counts.supplement, "r");
-    put("/portal/cases?focus=second-review", counts.portalSecondReview);
-    put("/portal/cases?focus=review-result", counts.reviewResult, "g", false);
-    put("/portal/cases?focus=learning", counts.learning, "a");
-    put("/portal/cases?focus=certified", counts.certified, "g", false);
-    // 續約提醒＝效期窗內且尚未開始／結束旅程；與後台同一套 contractNeedsRenewalReminder。
-    put("/portal/cases?focus=renewal", counts.renewal, "r");
-    put("/portal/renewals", (portalRenewals.data ?? []).filter((item) => renewalCaseListedOnReminder(item, new Date(), reminderDays)).length, "r");
-    put("/portal/cases?focus=void", counts.voided, undefined, false);
-    if (basic.data && !basic.data.passed && !basic.data.requiredComplete) {
+    put("/portal/contracts", counts.unsigned, "a");
+    put("/portal/contracts?tab=pending", counts.unsigned, "a");
+    put("/portal/contracts?tab=pending_seal", counts.pendingSeal, "a");
+    put("/portal/applications", counts.draft, "a");
+    put("/portal/supplements", counts.supplement, "r");
+    put("/portal/work/second-review", counts.portalSecondReview);
+    put("/portal/work/review-result", counts.reviewResult, "g", false);
+    put("/portal/work/learning", counts.learning, "a");
+    put("/portal/work/certified", counts.certified, "g", false);
+    put("/portal/training/quiz", counts.learning, "a");
+    put("/portal/renewals", counts.renewal, "r");
+    put("/portal/work/void", counts.voided, undefined, false);
+    if (serviceUnlocked && basic.data && !basic.data.passed && !basic.data.requiredComplete) {
       const gateIds = new Set(basicGateModuleIds(basic.data.modules));
       const modulesLeft = basic.data.modules.filter((item) => gateIds.has(item.id) && !item.completed).length;
       // 門檻影片都完成時不顯示數字；尚無模組也不假造 1。
@@ -203,29 +193,39 @@ export function useWorkspaceBadges(area: "portal" | "admin"): Record<string, Nav
     put("/portal/training/foundation-offline", published.filter((course) => (course.track ?? "BASIC") === "BASIC" && course.delivery === "OFFLINE").length, undefined, false);
     put("/portal/training/advanced-online", published.filter((course) => course.track === "ADVANCED" && course.delivery === "ONLINE").length, undefined, false);
     put("/portal/training/advanced-offline", published.filter((course) => course.track === "ADVANCED" && course.delivery === "OFFLINE").length, undefined, false);
-    put("/portal/training/certificates", quizPassed, "g", false);
-    put("/portal/training/hours", quizPassed, "g", false);
+    put("/portal/training/certificates", hourProofCount, "g", false);
+    put("/portal/training/hours", hourProofCount, "g", false);
   }
 
   if (area === "admin") {
     if (canReview || canDecide) put("/admin/cases", counts.all, "g");
-    if (canQuote) put("/admin/cases?focus=quoted", counts.quoted);
-    if (canReconcile) put("/admin/cases?focus=payment-review", counts.paymentReview, "a");
+    if (canQuote) put("/admin/payments/quoted", counts.quoted);
+    if (canReconcile) put("/admin/payments/unpaid", counts.unpaid, "r");
+    if (canReconcile) put("/admin/payments/accounting", counts.paymentReview + counts.contractConfirm, "a");
     if (canContract) {
-      put("/admin/contracts/issue", counts.contractConfirm, "a");
-      put("/admin/contracts?tab=prepared", counts.contractTermConfirm, "a");
-      put("/admin/cases?focus=unsigned", counts.unsigned, "a");
-      put("/admin/cases?focus=renewal", counts.renewal, "r");
+      put("/admin/work/unsigned", counts.unsigned, "a");
+      put("/admin/contracts?tab=pending_seal", counts.pendingSeal, "a");
     }
+    const canInitial = features.has("applications.initial_review") || features.has("applications.review") || features.has("applications.decide");
+    const canSite = features.has("applications.site_review") || features.has("applications.review") || features.has("applications.decide");
+    const canLearn = canTraining || canDecide;
+    const canRenewal = canContract || canDecide;
     if (canReview) {
-      put("/admin/cases?focus=submitted", counts.submitted, "a");
-      put("/admin/cases?focus=supplement", counts.supplement);
-      put("/admin/cases?focus=second-review", counts.secondReview, "a");
+      put("/admin/work/unapplied", counts.draft, "a");
     }
-    if (canDecide) put("/admin/cases?focus=certificate-review", counts.certificateReview, "g");
-    if (canTraining) {
-      put("/admin/training/company-requests", (trainingRequests.data ?? []).filter((item) => item.status === "SUBMITTED").length);
+    if (canInitial) {
+      put("/admin/applications", counts.submitted, "a");
+      put("/admin/applications/need-supplement", counts.staffSupplement, "a");
+      put("/admin/work/supplement", counts.staffSupplement, "a");
     }
+    if (canSite) {
+      put("/admin/work/second-review", counts.secondReviewApproval, "a");
+      put("/admin/applications/second-review", counts.secondReviewApproval, "a");
+    }
+    if (canDecide) put("/admin/certificates", counts.certificateReview, "g");
+    if (canRenewal) put("/admin/work/renewal", counts.renewal, "a");
+    if (canTraining) put("/admin/training/quiz-mail", 0);
+    if (canLearn) put("/admin/work/learning", counts.learning, "a");
   }
 
   return badges;

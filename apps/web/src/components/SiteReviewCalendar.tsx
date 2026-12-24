@@ -1,4 +1,4 @@
-import { siteReviewDateSlotFromAt, siteReviewSlotLabels, type ApplicationListItem } from "@mf/contracts";
+import { formatSiteReviewSchedule, siteReviewDateTimeFromAt, type ApplicationListItem } from "@mf/contracts";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Button, Card } from "./ui";
@@ -44,14 +44,14 @@ export function SiteReviewCalendar({ apps }: { apps: ApplicationListItem[] }) {
   const byDate = useMemo(() => {
     const map = new Map<string, DayItem[]>();
     for (const app of apps) {
-      const parsed = siteReviewDateSlotFromAt(app.siteReviewScheduledAt);
+      const parsed = siteReviewDateTimeFromAt(app.siteReviewScheduledAt);
       if (!parsed) continue;
       const list = map.get(parsed.date) ?? [];
       list.push({
         applicationId: app.id,
         applicationNo: app.applicationNo,
         organizationName: app.organizationName,
-        slotLabel: siteReviewSlotLabels[parsed.slot],
+        slotLabel: formatSiteReviewSchedule(app.siteReviewScheduledAt).replace(`${parsed.date} `, ""),
       });
       map.set(parsed.date, list);
     }
@@ -84,7 +84,6 @@ export function SiteReviewCalendar({ apps }: { apps: ApplicationListItem[] }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-[var(--ink)]">複審行事曆</h2>
-          <p className="text-sm text-[var(--muted)]">顯示複審中已預約的廠商（上午／下午）。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="ghost" onClick={() => shiftMonth(-1)}>上個月</Button>
@@ -159,7 +158,7 @@ export function SiteReviewCalendar({ apps }: { apps: ApplicationListItem[] }) {
                   {item.organizationName}
                   <span className="text-[var(--muted)]">（{item.applicationNo}）</span>
                 </span>
-                <Link className="text-[var(--link)] underline" to={`/admin/applications/${item.applicationId}`}>
+                <Link className="text-[var(--link)] underline" to={`/admin/cases/${item.applicationId}`}>
                   打開案件
                 </Link>
               </li>

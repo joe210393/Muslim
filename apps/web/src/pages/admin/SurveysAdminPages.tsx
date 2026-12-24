@@ -111,7 +111,7 @@ export function SurveyQuestionsPage() {
 
   return (
     <div className="space-y-6">
-      <AdminPageHeader title="問卷問題管理" description="維護續約成效問卷的題庫。題目代碼建立後不可更改，刪除前請先自「問卷管理」移除。" />
+      <AdminPageHeader title="問卷問題管理" description="題目代碼建立後不可更改。" />
       <div className="grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
         <div className="space-y-2">
           <Button onClick={() => load(null)}>＋ 新增題目</Button>
@@ -221,7 +221,7 @@ export function SurveyDefinitionPage() {
 
   return (
     <div className="space-y-6">
-      <AdminPageHeader title="問卷管理" description="目前僅「續約成效追蹤」一份問卷。可調整標題、說明與題目順序；業者續約會讀取啟用定義。" />
+      <AdminPageHeader title="問卷管理" />
       <Card className="space-y-4">
         <Field label="標題">
           <TextInput value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -318,7 +318,7 @@ export function SurveyDataPage() {
 
   return (
     <div className="space-y-6">
-      <AdminPageHeader title="問卷數據下載" description="已送出的續約成效答卷。勾選欄位後預覽並下載 CSV。即時圖表請用營運管理「追蹤成效」。答卷只留資料庫，不產 PDF。" />
+      <AdminPageHeader title="問卷數據下載" />
       <Card className="space-y-3">
         <h3 className="font-medium">欄位</h3>
         <div className="flex flex-wrap gap-3 text-sm">
@@ -345,7 +345,7 @@ export function SurveyDataPage() {
           </DataTable>
         </div>
       ) : (
-        <Empty title={preview.isLoading ? "載入中…" : "尚無答卷或未勾選欄位"} body="送出續約問卷後會出現在這裡。" />
+        <Empty title={preview.isLoading ? "載入中…" : "尚無答卷或未勾選欄位"} />
       )}
     </div>
   );
@@ -719,8 +719,7 @@ export function SurveyTrackingPage() {
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        title="追蹤成效"
-        description="數據盤一次攤開所有問卷題目。上方可篩年度；每一格可自選圓餅／長條／表格，以及份數、人數、加總、金額或平均。"
+        title="成效追蹤"
       />
       <Card className="flex flex-wrap items-end gap-4 p-4">
         <Field label="年度">
@@ -731,7 +730,7 @@ export function SurveyTrackingPage() {
             ))}
           </SelectInput>
         </Field>
-        <p className="pb-2 text-xs text-[var(--muted)]">資料每 30 秒自動刷新；金額為消費區間中位數估算。</p>
+        <p className="pb-2 text-xs text-[var(--muted)]">金額為消費區間中位數估算。</p>
       </Card>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="space-y-1 p-4">
@@ -755,7 +754,7 @@ export function SurveyTrackingPage() {
       {failed ? <ErrorText message={failed} /> : null}
       {responses.isLoading || questions.isLoading ? <p className="text-sm text-[var(--muted)]">載入數據盤…</p> : null}
       {!failed && !responses.isLoading && !filtered.length ? (
-        <Empty title="尚無答卷" body="業者送出續約成效問卷後，這裡會一次攤開所有題目成效。" />
+        <Empty title="尚無答卷" />
       ) : null}
       {!failed && filtered.length && boardQuestions.length ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-2">

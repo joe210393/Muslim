@@ -99,11 +99,11 @@ export function Card({ children, className, id }: { children: ReactNode; classNa
   return <section id={id} className={cx("scroll-mt-4 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5", className)}>{children}</section>;
 }
 
-export function Empty({ title, body }: { title: string; body: string }) {
+export function Empty({ title, body }: { title: string; body?: string }) {
   return (
     <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-6 text-sm text-[var(--muted)]">
       <p className="font-medium text-[var(--ink)]">{title}</p>
-      <p className="mt-1 leading-6">{body}</p>
+      {body ? <p className="mt-1 leading-6">{body}</p> : null}
     </div>
   );
 }

@@ -3,9 +3,10 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { createServices } from "../services/create-services";
 import type { Services } from "../services/types";
 import type { PublicUser } from "@mf/contracts";
+import { WorkspaceDeskSync } from "./WorkspaceDeskSync";
 
 const ServicesContext = createContext<Services | null>(null);
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true, refetchOnReconnect: true } } });
 
 export function useServices() {
   const services = useContext(ServicesContext);
@@ -49,7 +50,10 @@ export function Providers({ children }: { children: ReactNode }) {
   if (!services) return <p className="p-6 text-stone-600">系統載入中…</p>;
   return (
     <ServicesContext.Provider value={services}>
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceDeskSync />
+        {children}
+      </QueryClientProvider>
     </ServicesContext.Provider>
   );
 }

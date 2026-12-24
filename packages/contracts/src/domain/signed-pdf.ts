@@ -1,5 +1,5 @@
 import { PDFDocument } from "pdf-lib";
-import { parseBlockRuns, splitContractBody, type ContractBodyPart, type ContractTableRow } from "./official-contract";
+import { ensureContractHtml, parseBlockRuns, splitContractBody, type ContractBodyPart, type ContractTableRow } from "./official-contract";
 import { normalizeSealLayout, type SealLayout } from "./seal-layout";
 import { PDF_PX_PER_PT, compactRuns, type TextAlignValue, type TextRun } from "./rich-text";
 import type { ProductAnnexItem } from "./product-annex";
@@ -31,6 +31,8 @@ export function paintContract(
     signedAtLabel?: string;
     mode?: "unsigned" | "signed";
     sealLayout?: Partial<SealLayout> | null;
+    /** 空白約下載不蓋業主大小章；確認用印後才套印。 */
+    ownerSeals?: boolean;
   },
 ) {
   const sealLayout = normalizeSealLayout(input.sealLayout);
@@ -119,7 +121,7 @@ export function paintContract(
       const isLast = index === lines.length - 1;
       const { x, extra } = placeLine(line, margin, contentWidth, options.align ?? null, isLast);
       drawSegments(line.segs, x, y, extra);
-      if (isLast && options.seal && painter.drawSeal) {
+      if (isLast && options.seal && painter.drawSeal && input.ownerSeals !== false) {
         const stampSize = options.seal === "company" ? 150 : 110;
         painter.drawSeal(margin + Math.min(420, line.width * 0.55), y - stampSize * 0.35, stampSize, options.seal);
       }
@@ -181,6 +183,10 @@ export function paintContract(
       if (part.type === "table") {
         drawTable(part.rows);
         continue;
+      }
+      if (part.type === "text") {
+        const runText = (part.runs ?? []).map((run) => run.text).join("").trim();
+        if (!part.text.trim() && !runText) continue;
       }
       if (part.type === "parties") {
         painter.newPage();
@@ -260,7 +266,7 @@ export function paintContract(
     const endB = drawColumn(partyB, rightX);
     y = Math.max(endA, endB, startY + blockHeight);
 
-    if (painter.drawSeal && partyA.length) {
+    if (painter.drawSeal && partyA.length && input.ownerSeals !== false) {
       // 與範本疊加層同一套座標：甲方欄左上角為原點，X／Y 是欄寬／欄高百分比。
       const companySize = 168;
       const personSize = 118;
@@ -312,7 +318,7 @@ export function paintContract(
   writeText(`合約編號 ${input.contractNo}`, 22);
   y += 10;
 
-  paintParts(splitContractBody(input.body));
+  paintParts(splitContractBody(ensureContractHtml(input.body)));
 
   if (input.mode === "signed" && input.signerName) {
     // 已上傳蓋章 PDF 時不在範本頁再印上傳提示
@@ -321,9 +327,12 @@ export function paintContract(
 
 /** 立約頁日期拆成逐字，供整列等距分布；西元年會轉民國年。 */
 function rocDateGlyphs(raw: string): string[] {
+  const blank = ["中", "華", "民", "國", "　", "年", "　", "月", "　", "日"];
+  if (/signYear|signMonth|signDay|issuedOn/i.test(raw)) return blank;
   const normalized = raw.replace(/\s+/g, "").trim();
   const match = normalized.match(/中華民國([0-9０-９]*)年([0-9０-９]*)月([0-9０-９]*)日/);
   if (!match) {
+    if (/中華民國/.test(normalized)) return blank;
     return Array.from(normalized.replace(/[　\s]/g, ""));
   }
   const toHalf = (value: string) => value.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
@@ -617,11 +626,62 @@ export type PdfTextRun = { text: string; x: number; y: number; size: number };
 const PDF_PAGE_WIDTH = 595.28;
 const PDF_PAGE_HEIGHT = 841.89;
 
+/** 已核發且核發日早於本輪修正的產品附表，下載仍沿用單行舊版面，避免改寫歷史檔外觀。 */
+export const PRODUCT_ANNEX_WRAP_FROM_ISSUED_ON = "2026-12-24";
+
+export function productAnnexWrapsForIssue(issuedOnDate: string | null | undefined) {
+  return !issuedOnDate || issuedOnDate >= PRODUCT_ANNEX_WRAP_FROM_ISSUED_ON;
+}
+
+function annexMeasure(painter: ContractPainter, text: string, size: number) {
+  if (painter.measureText) return painter.measureText(text, size);
+  return [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? size : size * 0.55), 0);
+}
+
+function wrapAnnexCell(painter: ContractPainter, text: string, maxWidth: number, size: number) {
+  const value = text || "—";
+  const lines: string[] = [];
+  let current = "";
+  const pushCurrent = () => {
+    if (!current) return;
+    lines.push(current);
+    current = "";
+  };
+  for (const token of value.split(/(\s+)/)) {
+    if (!token) continue;
+    const next = current + token;
+    if (annexMeasure(painter, next, size) <= maxWidth) {
+      current = next;
+      continue;
+    }
+    if (current.trim()) pushCurrent();
+    else current = "";
+    if (annexMeasure(painter, token.trim() ? token : token, size) <= maxWidth && token.trim()) {
+      current = token.replace(/^\s+/, "");
+      continue;
+    }
+    for (const ch of token) {
+      if (!current && /\s/.test(ch)) continue;
+      const trial = current + ch;
+      if (current && annexMeasure(painter, trial, size) > maxWidth) {
+        lines.push(current);
+        current = ch.trim() ? ch : "";
+      } else {
+        current = trial;
+      }
+    }
+  }
+  pushCurrent();
+  return lines.length ? lines : ["—"];
+}
+
 /** 產品證書附件頁：項次、中文名稱、英文名稱。回傳實際畫過的頁數（含第一頁）。 */
 export function paintProductAnnex(
   painter: ContractPainter,
   input: { certificateNo: string; organizationName: string; items: ProductAnnexItem[] },
+  options?: { wrapCells?: boolean },
 ) {
+  const wrapCells = options?.wrapCells !== false;
   const margin = 108;
   const contentWidth = CONTRACT_PAGE_WIDTH - margin * 2;
   const topY = 128;
@@ -631,6 +691,7 @@ export function paintProductAnnex(
   const size = 22;
   const pad = 12;
   const border = 2;
+  const lineHeight = size + 8;
 
   const ensure = (height: number) => {
     if (y + height <= CONTRACT_PAGE_HEIGHT - margin) return;
@@ -650,14 +711,26 @@ export function paintProductAnnex(
   };
 
   const drawRow = (cells: string[], header: boolean) => {
-    const rowHeight = 52;
+    const cellLines = cells.map((cell, index) => {
+      const width = cols[index] ?? cols[cols.length - 1]!;
+      return wrapCells ? wrapAnnexCell(painter, cell, Math.max(8, width - pad * 2), size) : [cell || "—"];
+    });
+    const rowHeight = wrapCells
+      ? Math.max(52, pad * 2 + Math.max(...cellLines.map((lines) => lines.length), 1) * lineHeight)
+      : 52;
     ensure(rowHeight + 4);
     if (header && painter.fillRect) painter.fillRect(margin, y, contentWidth, rowHeight, "#e7e5e4");
     let x = margin;
-    cells.forEach((cell, index) => {
+    cellLines.forEach((lines, index) => {
       const width = cols[index] ?? cols[cols.length - 1]!;
       painter.strokeRect(x, y, width, rowHeight, border);
-      painter.fillText(cell || "—", x + pad, y + 34, size);
+      if (!wrapCells) {
+        painter.fillText(lines[0] || "—", x + pad, y + 34, size);
+      } else {
+        lines.forEach((line, lineIndex) => {
+          painter.fillText(line, x + pad, y + pad + size + lineIndex * lineHeight, size);
+        });
+      }
       x += width;
     });
     y += rowHeight;
@@ -685,6 +758,93 @@ export async function pngPagesToPdf(
     page.drawImage(image, { x: 0, y: 0, width: PDF_PAGE_WIDTH, height: PDF_PAGE_HEIGHT });
   }
   return pdf.save();
+}
+
+/** 與空白約同一套範本座標，取得最後一頁大小章位置（畫布左上原點）。 */
+export function ownerSealPlacementsFromContract(input: {
+  title: string;
+  contractNo: string;
+  body: string;
+  sealLayout?: Partial<SealLayout> | null;
+}): Array<{ x: number; y: number; size: number; kind: "company" | "person" }> {
+  let pageSeals: Array<{ x: number; y: number; size: number; kind: "company" | "person" }> = [];
+  const painter: ContractPainter = {
+    fillText() {},
+    strokeRect() {},
+    fillRect() {},
+    drawSeal(x, y, size, kind) {
+      pageSeals.push({ x, y, size, kind });
+    },
+    newPage() {
+      pageSeals = [];
+    },
+  };
+  paintContract(painter, {
+    title: input.title,
+    contractNo: input.contractNo,
+    body: input.body,
+    mode: "unsigned",
+    sealLayout: input.sealLayout,
+    ownerSeals: true,
+  });
+  return pageSeals;
+}
+
+/** 把業主大小章套到業者上傳 PDF 的最後一頁。失敗時由呼叫端停留待處理，不可標已簽約。 */
+export async function stampOwnerSealsOnPdf(
+  pdfBytes: Uint8Array,
+  seals: {
+    company?: Uint8Array | null;
+    person?: Uint8Array | null;
+    layout?: Partial<SealLayout> | null;
+  },
+  contract?: {
+    title: string;
+    contractNo: string;
+    body: string;
+  },
+): Promise<Uint8Array> {
+  if (!seals.company?.byteLength || !seals.person?.byteLength) {
+    throw new Error("尚未設定業主大小章，不能產生正式合約");
+  }
+  if (!contract?.body) {
+    throw new Error("缺少合約內容，不能套印大小章");
+  }
+  const pdf = await PDFDocument.load(pdfBytes);
+  const pages = pdf.getPages();
+  const page = pages[pages.length - 1];
+  if (!page) throw new Error("上傳合約沒有可套印的頁面");
+  const { width, height } = page.getSize();
+  const company = await embedSealImage(pdf, seals.company);
+  const person = await embedSealImage(pdf, seals.person);
+  const placements = ownerSealPlacementsFromContract({
+    title: contract.title,
+    contractNo: contract.contractNo,
+    body: contract.body,
+    sealLayout: seals.layout,
+  });
+  if (!placements.some((item) => item.kind === "company") || !placements.some((item) => item.kind === "person")) {
+    throw new Error("找不到甲方欄位，不能套印大小章");
+  }
+  const scaleX = width / CONTRACT_PAGE_WIDTH;
+  const scaleY = height / CONTRACT_PAGE_HEIGHT;
+  for (const item of placements) {
+    const image = item.kind === "company" ? company : person;
+    const size = item.size * scaleX;
+    const x = Math.min(Math.max(0, item.x * scaleX), Math.max(0, width - size));
+    const top = item.y * scaleY;
+    const y = Math.min(Math.max(0, height - top - size), Math.max(0, height - size));
+    page.drawImage(image, { x, y, width: size, height: size });
+  }
+  return pdf.save();
+}
+
+async function embedSealImage(pdf: PDFDocument, bytes: Uint8Array) {
+  try {
+    return await pdf.embedPng(bytes);
+  } catch {
+    return pdf.embedJpg(bytes);
+  }
 }
 
 export type RunSegment = { text: string; px: number };

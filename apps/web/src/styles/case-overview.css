@@ -24,12 +24,12 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  align-items: center;
+  align-items: stretch;
 }
 
 .co-outer {
   width: 100%;
-  max-width: 600px;
+  max-width: 1100px;
   background: var(--bg-wrapper);
   border-radius: 20px;
   overflow: hidden;
@@ -50,6 +50,7 @@
   align-items: center;
   margin-bottom: 18px;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .co-brand {
@@ -85,8 +86,69 @@
 .co-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.co-quick {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.co-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  padding: 2px 14px;
+  font-weight: 700;
+  color: #065f46;
+  background: #fff;
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.co-quick-btn.is-view {
+  background: #dbeafe;
+  color: #1e3a8a;
+  border-color: #dbeafe;
+}
+
+.co-quick-btn.is-notice {
+  background: #fde68a;
+  color: #78350f;
+  border-color: #fde68a;
+}
+
+.co-quick-btn.is-act {
+  background: #bbf7d0;
+  color: #065f46;
+  border-color: #bbf7d0;
+}
+
+.co-quick-btn.is-disabled,
+.co-quick-btn[aria-disabled="true"] {
+  background: #e5e9e7;
+  color: #9aa5a0;
+  border-color: #e5e9e7;
+}
+
+.co-work {
+  padding: 16px 18px 20px;
+  background: var(--bg-card);
+}
+
+.co-quick-btn:focus-visible,
+.co-toggle:focus-visible,
+.co-btn:focus-visible,
+.co-tag:focus-visible,
+.co-dl:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
 }
 
 .co-pill {
@@ -197,8 +259,8 @@
 }
 
 .co-pair {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }
 
@@ -297,8 +359,14 @@
 .co-cap.is-done.s5 { background: #c05621; color: #fff; }
 .co-cap.is-done.s6 { background: #065f46; color: #fff; }
 .co-cap.is-done.s6.is-declined { background: #9b2c2c; color: #fff; }
+.co-capsules.is-eight .co-cap.is-done.s5 { background: #0f766e; color: #fff; }
+.co-capsules.is-eight .co-cap.is-done.s6 { background: #047857; color: #fff; }
+.co-capsules.is-eight .co-cap.is-done.s7 { background: #c05621; color: #fff; }
+.co-capsules.is-eight .co-cap.is-done.s8 { background: #065f46; color: #fff; }
+.co-capsules.is-eight .co-cap.is-done.s8.is-declined { background: #9b2c2c; color: #fff; }
 
-.co-capsules.is-seven .co-cap {
+.co-capsules.is-seven .co-cap,
+.co-capsules.is-eight .co-cap {
   font-size: 11px;
   padding: 8px 1px;
 }
@@ -477,22 +545,25 @@
   font-weight: 500;
 }
 
-@media (max-width: 1023px) {
+@media (max-width: 859px) {
+  .co-capsules.is-eight {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
   .co-list {
-    align-items: center;
+    align-items: stretch;
   }
   .co-outer {
-    max-width: 720px;
+    max-width: 100%;
+  }
+  .co-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
 }
 
-@media (max-width: 767px) {
-  .co-outer {
-    max-width: 600px;
-  }
-}
-
-@media (max-width: 560px) {
+@media (max-width: 480px) {
   .co-summary {
     grid-template-columns: repeat(2, 1fr);
     row-gap: 10px;
@@ -500,9 +571,15 @@
   .co-cell {
     border-right: none;
   }
+  .co-capsules {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .co-cap {
     font-size: 11px;
     padding: 8px 1px;
+    border-right: 1px solid #fff;
+    border-bottom: 1px solid #fff;
   }
   .co-pass {
     display: block;
@@ -518,12 +595,23 @@
   }
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 860px) {
   .co-page .co-list {
     align-items: stretch;
   }
+  .co-list.is-history,
+  .co-list.is-operation {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .co-list.is-history .co-outer,
+  .co-list.is-operation .co-outer {
+    max-width: 1100px;
+    margin-inline: auto;
+  }
   .co-outer {
-    max-width: none;
+    max-width: 1100px;
     border-radius: 16px;
   }
   .co-banner {
@@ -533,13 +621,6 @@
   .co-card {
     margin: -16px 18px 18px;
     padding: 22px 24px;
-  }
-  .co-capsules {
-    border-radius: 8px;
-  }
-  .co-cap {
-    font-size: 14px;
-    padding: 10px 6px;
   }
   .co-pair {
     display: grid;
@@ -553,8 +634,5 @@
   }
   .co-store {
     white-space: normal;
-  }
-  .co-toggle-box {
-    display: none;
   }
 }

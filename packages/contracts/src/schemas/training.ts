@@ -129,13 +129,55 @@ export const courseQuizInviteRedeemSchema = z.object({
   token: z.string().min(20).max(200),
 });
 
+export const examRosterWriteSchema = z.object({
+  examRoster: z.array(z.object({
+    id: z.string().uuid().optional(),
+    name: z.string().trim().min(1).max(100),
+    contact: z.string().trim().max(80).optional().default(""),
+    email: z.string().trim().email().max(320),
+    roleKey: z.enum(["supervisor", "liaison", "kitchenManager", "chef", "roomManager", "extra"]).optional(),
+    required: z.boolean().optional(),
+  })).min(1).max(5),
+});
+
+export const examExtraInviteeSchema = z.object({
+  name: z.string().trim().min(1, "請填寫加邀人員姓名").max(100),
+  contact: z.string().trim().max(80).optional().default(""),
+  email: z.string().trim().email("加邀人員 Email 格式不正確").max(320),
+});
+
 export const quizMailInviteSendSchema = z.object({
-  emails: z.array(z.string().trim().email().max(320)).min(1).max(100),
-  drawCount: courseQuizInviteDrawCountSchema,
+  emails: z.array(z.string().trim().email().max(320)).max(100).optional().default([]),
+  /** 案件剩餘名額內由業者加邀；不得取代必考人員。 */
+  extraInvitees: z.array(examExtraInviteeSchema).max(5).optional().default([]),
+  /** 管理端通識測驗可自訂；業者驗證考試由後端改用 TrainingPolicy，可省略。 */
+  drawCount: courseQuizInviteDrawCountSchema.optional(),
   passCount: z.number().int().min(1).max(100).optional(),
   track: trainingTrackSchema.default("BASIC"),
-  /** 九大驗證類別卡（kitchen／rest…）；業者每類最多 5 人邀請。 */
-  wizardCardId: planWizardCardIdSchema.default("kitchen"),
+  /** 管理端通識／驗證類別；業者線上驗證考試由後端依已核帳方案決定，可省略。舊客戶端若自帶類別，後端仍會核對方案。 */
+  wizardCardId: planWizardCardIdSchema.optional(),
+  /** 驗證考試綁定的方案付款。同單位多案時必填。 */
+  paymentId: z.string().uuid().optional(),
+  /** 驗證考試綁定的申請。可與 paymentId 並用。 */
+  applicationId: z.string().uuid().optional(),
+});
+
+export const quizMailRetakeSendSchema = z.object({
+  paymentId: z.string().uuid(),
+  applicationId: z.string().uuid().optional(),
+  track: trainingTrackSchema.default("BASIC"),
+  rosterMemberIds: z.array(z.string().min(1).max(80)).max(5).optional().default([]),
+  /** 舊案沒有人員識別時，用邀請 id 指定未通過者。 */
+  inviteIds: z.array(z.string().uuid()).max(5).optional().default([]),
+});
+
+export const courseRosterQuizInviteSchema = z.object({
+  emails: z.array(z.string().trim().email().max(320)).max(200).optional().default([]),
+  resend: z.boolean().optional().default(false),
+});
+
+export const courseAttendanceCorrectSchema = z.object({
+  reason: z.string().trim().min(2, "請填寫更正原因").max(200),
 });
 
 export const courseCompletionNomineeSchema = z.object({
@@ -157,6 +199,8 @@ export const courseCompletionNomineeSchema = z.object({
 });
 
 export const courseRosterPersonWriteSchema = z.object({
+  /** 既有學員識別。同信箱不同人必須分開，不可只靠 Email。 */
+  id: z.string().uuid().optional(),
   nameZh: z.string().trim().min(1, "請填姓名").max(100),
   organizationUnit: z.string().trim().min(1, "請填單位").max(200),
   jobTitle: z.string().trim().min(1, "請填職稱").max(100),
@@ -164,6 +208,36 @@ export const courseRosterPersonWriteSchema = z.object({
   email: z.string().trim().email("請填正確 Email").max(320),
   /** 選填；空白時後端以姓名帶入證書英文欄。 */
   nameEn: z.string().trim().max(100).optional().default(""),
+});
+
+export const hourProofListItemSchema = z.object({
+  id: z.string().uuid(),
+  nameZh: z.string(),
+  categoryId: z.string(),
+  categoryName: z.string(),
+  courseId: z.string().uuid(),
+  courseTitle: z.string(),
+  originalName: z.string(),
+});
+
+export const quizProofListItemSchema = z.object({
+  id: z.string().uuid(),
+  nameZh: z.string(),
+  categoryId: z.string(),
+  categoryName: z.string(),
+  originalName: z.string(),
+});
+
+export const completionRosterPrefillSchema = z.object({
+  members: z.array(z.object({
+    nameZh: z.string(),
+    organizationUnit: z.string(),
+    jobTitle: z.string(),
+    phone: z.string(),
+    email: z.string(),
+  })),
+  sourceApplicationId: z.string().uuid().nullable(),
+  reason: z.enum(["matched", "manual", "ambiguous"]),
 });
 
 export const courseCompletionNomineesWriteSchema = z.object({

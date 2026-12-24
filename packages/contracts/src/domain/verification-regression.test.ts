@@ -9,8 +9,10 @@ import {
   refillContractBodyFields,
   applyContractIssuedOnToBody,
   applyContractRemittanceToBody,
+  ensureIssuedContractRemittance,
   applyContractTermDatesToBody,
   basicGateModuleIds,
+  contractOfficialBodyIssue,
   contractPrepareRemittanceIssue,
   contractTermDateIssue,
   isContractHtml,
@@ -168,7 +170,15 @@ describe("續約與合約回歸", () => {
     expect(rendered).toContain("戶名：測試戶名");
     expect(rendered).toContain("帳號：123");
     expect(rendered).not.toContain("{{bankName}}");
+    expect(rendered.replace(/<[^>]+>/g, "")).not.toMatch(/\bissuedOn\b/);
+    expect(rendered).toContain("確認用印日起算一年");
     expect(contractPrepareRemittanceIssue(OFFICIAL_CONTRACT_BODY, remittance)).toBeNull();
+    expect(contractOfficialBodyIssue(OFFICIAL_CONTRACT_BODY)).toBeNull();
+    expect(contractOfficialBodyIssue(OFFICIAL_TRAVEL_CONTRACT_BODY)).toBeNull();
+    expect(contractOfficialBodyIssue(OFFICIAL_PRODUCT_CONTRACT_BODY)).toBeNull();
+    expect(contractOfficialBodyIssue("<p>產檔失敗後重試產生空白合約草稿內容。</p>")).toContain("缺少正式條文");
+    expect(contractOfficialBodyIssue("<p>銀行：土地銀行<br>戶名：來就補多媒體行銷<br>帳號：000147887856456487</p>")).toContain("缺少正式條文");
+    expect(contractOfficialBodyIssue("")).toContain("空白");
   });
 
   it("管理員改收款欄位名稱後，變數仍可帶入", () => {
@@ -195,6 +205,17 @@ describe("續約與合約回歸", () => {
     expect(filled).toContain("銀行：土地銀行");
     expect(filled).toContain("帳號：123");
     expect(filled).not.toContain("164-540260259");
+  });
+
+  it("舊旅行社空白約沒有收款段時，下載前補上當下收款資料", () => {
+    const remittance = { bankName: "土地銀行", branchName: "", bankCode: "", accountNo: "000147887856456487", accountName: "來就補多媒體行銷" };
+    const legacyTravel = "<p>二、輔導、驗證、續約費用：</p><p>（一）驗證費用由專案帳戶支付</p><p>（二）合約期間屆滿後，如雙方有意續約者，則另以書面議定之。</p><p>三、有效期限：</p><p>經甲方驗證合格或屆期續約，其合格效力自核發驗證許可證明書時起一年內有效。</p>";
+    expect(contractPrepareRemittanceIssue(legacyTravel, remittance)).toContain("尚未帶入完整收款資料");
+    const filled = ensureIssuedContractRemittance(legacyTravel, remittance);
+    expect(filled).toContain("銀行：土地銀行");
+    expect(filled).toContain("戶名：來就補多媒體行銷");
+    expect(filled).toContain("帳號：000147887856456487");
+    expect(contractPrepareRemittanceIssue(filled, remittance)).toBeNull();
   });
 
   it("收款資料缺漏或變數無法解析時阻擋正式發約", () => {

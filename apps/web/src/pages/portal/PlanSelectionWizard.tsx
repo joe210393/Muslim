@@ -17,6 +17,7 @@ import {
   planWizardCardNeedsLodgingStaff,
   planWizardIdentityLabel,
   planWizardSummaryLabel,
+  restoreWizardDetailsFromSnapshot,
   selectPlanWizardSchema,
   staffFingerprint,
   validateCategoryStaffForCode,
@@ -29,11 +30,17 @@ import {
   type SelectPlanWizardInput,
   type ServicePlanItem,
   type VerificationCategoryCode,
+  examRosterRoleLabel,
+  extraInviteQuota,
+  requiredExamRolesForCard,
+  isMeaningfulContractName,
+  plannedExpiresOnFromFill,
 } from "@mf/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { useServices } from "../../app/session";
+import { safeReturnTo } from "../../lib/return-to";
+import { useServices, useSession } from "../../app/session";
 import { CategoryStaffFields } from "../../components/CategoryStaffFields";
 import { formatTaipei, organizationMemberNo } from "../../lib/format";
 import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
@@ -149,18 +156,27 @@ function docKind(docs: OrganizationDocument[] | undefined, kind: OrganizationDoc
 
 export function PlanSelectionWizard() {
   const services = useServices();
+  const session = useSession();
   const client = useQueryClient();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const renewalCaseId = searchParams.get("renewalCaseId");
+  const voidPaymentId = searchParams.get("voidPaymentId");
+  const cancelTo = safeReturnTo(searchParams.get("returnTo"), voidPaymentId ? "/portal/work/void" : "/portal");
   const renewMode = Boolean(renewalCaseId);
-  const org = useQuery({ queryKey: ["organization"], queryFn: () => services.organization() });
-  const docs = useQuery({ queryKey: ["organization-documents"], queryFn: () => services.organizationDocuments() });
-  const payments = useQuery({ queryKey: ["my-payments"], queryFn: () => services.myPayments() });
+  const org = useQuery({ queryKey: ["organization", session.user?.id], queryFn: () => services.organization(), refetchOnMount: "always" });
+  const docs = useQuery({ queryKey: ["organization-documents", session.user?.id], queryFn: () => services.organizationDocuments(), refetchOnMount: "always" });
+  const payments = useQuery({ queryKey: ["my-payments", session.user?.id], queryFn: () => services.myPayments(), refetchOnMount: "always" });
   const renewalQuery = useQuery({
-    queryKey: ["renewals", renewalCaseId],
+    queryKey: ["renewals", renewalCaseId, session.user?.id],
     queryFn: () => services.renewalCase(renewalCaseId!),
     enabled: Boolean(renewalCaseId),
+    refetchOnMount: "always",
+  });
+  const originalContractQuery = useQuery({
+    queryKey: ["contract", renewalQuery.data?.contractId],
+    queryFn: () => services.contract(renewalQuery.data!.contractId!),
+    enabled: Boolean(renewalQuery.data?.contractId),
   });
   const wizardCards = useMemo(
     () => buildWizardCards(payments.data?.plans ?? [], payments.data?.wizardCategories ?? []),
@@ -171,6 +187,7 @@ export function PlanSelectionWizard() {
   const [cardId, setCardId] = useState<string | null>(null);
   const [details, setDetails] = useState<DetailsState>(emptyDetails);
   const [identityKind, setIdentityKind] = useState<PlanWizardIdentityKind | null>(null);
+  const clientRequestIdRef = useRef(crypto.randomUUID());
   const [identityExtras, setIdentityExtras] = useState({
     groupName: "",
     groupTaxId: "",
@@ -192,10 +209,11 @@ export function PlanSelectionWizard() {
   const [orgConfirmed, setOrgConfirmed] = useState(false);
   const [staffConfirmed, setStaffConfirmed] = useState(false);
   const [renewPrefillDone, setRenewPrefillDone] = useState(false);
+  const [voidPrefillDone, setVoidPrefillDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ id: string; summary: string; identity: string; at: string; projectFree: boolean } | null>(null);
+  const [result, setResult] = useState<{ caseNo: string; summary: string; identity: string; at: string; projectFree: boolean } | null>(null);
 
   useEffect(() => {
     if (!org.data || renewMode) return;
@@ -219,6 +237,8 @@ export function PlanSelectionWizard() {
       navigate(`/portal/renewals?case=${item.id}&step=survey`, { replace: true });
       return;
     }
+    if (item.contractId && (originalContractQuery.isLoading || originalContractQuery.isFetching)) return;
+    const originalExpiresOn = plannedExpiresOnFromFill(originalContractQuery.data?.fill) || "";
     const prior = item.priorDetails;
     if (prior.wizardCardId) setCardId(prior.wizardCardId);
     setDetails({
@@ -234,8 +254,8 @@ export function PlanSelectionWizard() {
     setIdentityExtras({
       groupName: "",
       groupTaxId: "",
-      priorCertificateNo: item.certificateNo,
-      priorCertificateExpiresOn: item.certificateValidUntil,
+      priorCertificateNo: "",
+      priorCertificateExpiresOn: originalExpiresOn,
     });
     setOrgForm({
       organizationName: prior.organizationName || org.data?.organizationName || "",
@@ -265,7 +285,42 @@ export function PlanSelectionWizard() {
       companyScale: String(chosen.companyScale || prior.companyScale || orgStaff?.companyScale || ""),
     });
     setRenewPrefillDone(true);
-  }, [renewMode, renewalQuery.data, renewPrefillDone, org.data, wizardCards, navigate]);
+  }, [renewMode, renewalQuery.data, renewPrefillDone, org.data, wizardCards, navigate, originalContractQuery.data, originalContractQuery.isLoading, originalContractQuery.isFetching]);
+
+  useEffect(() => {
+    if (!voidPaymentId || renewMode || voidPrefillDone || !payments.data) return;
+    const payment = payments.data.payments.find((item) => item.id === voidPaymentId && item.status === "VOID");
+    if (!payment) {
+      setVoidPrefillDone(true);
+      return;
+    }
+    const snap = payment.applicantSnapshot;
+    const nextCardId = snap?.wizardCardId || null;
+    if (nextCardId) setCardId(nextCardId);
+    if (snap) {
+      const restored = restoreWizardDetailsFromSnapshot(snap);
+      setDetails({
+        venue: restored.venue,
+        meals: restored.meals,
+        size: restored.size,
+        bf: restored.bf,
+        food: restored.food,
+        products: restored.products.length ? restored.products : [{ zh: "", en: "" }],
+        extras: restored.extras,
+      });
+      if (snap.identityKind === "normal" || snap.identityKind === "group" || snap.identityKind === "renew") {
+        setIdentityKind(snap.identityKind);
+      }
+      const extras = snap.identityExtras ?? {};
+      setIdentityExtras({
+        groupName: typeof extras.groupName === "string" ? extras.groupName : "",
+        groupTaxId: typeof extras.groupTaxId === "string" ? extras.groupTaxId : "",
+        priorCertificateNo: typeof extras.priorCertificateNo === "string" ? extras.priorCertificateNo : "",
+        priorCertificateExpiresOn: typeof extras.priorCertificateExpiresOn === "string" ? extras.priorCertificateExpiresOn : "",
+      });
+    }
+    setVoidPrefillDone(true);
+  }, [voidPaymentId, renewMode, voidPrefillDone, payments.data]);
 
   const card = cardId ? (wizardCards.find((item) => item.id === cardId) ?? null) : null;
   const renewalCase: RenewalCaseItem | undefined = renewalQuery.data;
@@ -362,16 +417,17 @@ export function PlanSelectionWizard() {
   function step1Valid() {
     if (!cardId || !identityKind || !card) return false;
     if (card.hasProducts) {
-      if (!details.products.length || details.products.some((item) => !item.zh.trim() || !item.en.trim())) return false;
+      if (!details.products.length || details.products.some((item) => !isMeaningfulContractName(item.zh) || !isMeaningfulContractName(item.en))) return false;
     }
     for (const field of card.fields) {
       const raw = readDetailValue(details, field.k);
-      if (field.t === "text" && !(typeof raw === "string" && raw.trim())) return false;
+      if (field.t === "text" && !(typeof raw === "string" && isMeaningfulContractName(raw))) return false;
       if (field.t === "multi" && (!Array.isArray(raw) || raw.length === 0)) return false;
       if (field.t === "radio" && !(typeof raw === "string" && raw.trim())) return false;
     }
     if (identityKind === "group" && (!identityExtras.groupName.trim() || !identityExtras.groupTaxId.trim())) return false;
-    if (identityKind === "renew" && (!identityExtras.priorCertificateNo.trim() || !identityExtras.priorCertificateExpiresOn.trim())) return false;
+    if (identityKind === "renew" && !identityExtras.priorCertificateExpiresOn.trim()) return false;
+    if (identityKind === "renew" && !renewMode && !identityExtras.priorCertificateNo.trim()) return false;
     return true;
   }
 
@@ -401,9 +457,16 @@ export function PlanSelectionWizard() {
     };
   }
 
+  function step3Issues() {
+    if (!card) return [];
+    return validateCategoryStaffForCode(card.categoryCode, staff, { ...staffExtras(), kitchen: card.id === "kitchen" });
+  }
+
   function step3Valid() {
     if (!card) return false;
-    if (validateCategoryStaffForCode(card.categoryCode, staff, staffExtras()).length > 0) return false;
+    const issues = step3Issues();
+    // 重複信箱要能按送出，才看得到衝突角色；缺欄仍停用。
+    if (issues.some((item) => !item.message.startsWith("此信箱已用於"))) return false;
     if (renewMode && !staffConfirmed) return false;
     return true;
   }
@@ -448,6 +511,7 @@ export function PlanSelectionWizard() {
         taxId: orgForm.taxId.trim(),
       },
       staff,
+      clientRequestId: clientRequestIdRef.current,
       hasBusinessRegistrationDoc: Boolean(docKind(docs.data, OrganizationDocumentKind.BUSINESS_REGISTRATION)),
       hasIndustryLicenseDoc: Boolean(docKind(docs.data, OrganizationDocumentKind.INDUSTRY_LICENSE)),
       renewalCaseId: renewMode && renewalCaseId ? renewalCaseId : undefined,
@@ -461,6 +525,12 @@ export function PlanSelectionWizard() {
       showToast("請完成標示 * 的必填欄位");
       return;
     }
+    const staffIssues = validateCategoryStaffForCode(card.categoryCode, staff, { ...staffExtras(), kitchen: card.id === "kitchen" });
+    if (staffIssues.length) {
+      setError(staffIssues.map((item) => item.message).join("、"));
+      showToast(staffIssues[0]!.message);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -470,7 +540,7 @@ export function PlanSelectionWizard() {
       await client.invalidateQueries({ queryKey: ["renewals"] });
       await invalidateWorkspaceDesk(client);
       setResult({
-        id: saved.id,
+        caseNo: saved.caseNo?.trim() || "—",
         summary: saved.applicantSnapshot?.planSummaryLabel ?? planWizardSummaryLabel(cardId, details),
         identity: saved.applicantSnapshot?.identityLabel ?? planWizardIdentityLabel(identityKind),
         at: formatTaipei(saved.createdAt),
@@ -514,7 +584,7 @@ export function PlanSelectionWizard() {
         return;
       }
       if (!step3Valid()) {
-        const issues = card ? validateCategoryStaffForCode(card.categoryCode, staff, staffExtras()) : [];
+        const issues = card ? validateCategoryStaffForCode(card.categoryCode, staff, { ...staffExtras(), kitchen: card.id === "kitchen" }) : [];
         setError(issues.map((item) => item.message).join("、") || "請完成人員資料");
         showToast("請完成標示 * 的必填欄位");
         return;
@@ -758,19 +828,17 @@ export function PlanSelectionWizard() {
             ) : null}
             {identityKind === "renew" ? (
               <div className="pw-idextra">
+                {renewMode ? null : (
+                  <div>
+                    <label className="pw-req" htmlFor="pw-cert-no"><b>原案件編號</b></label>
+                    <input id="pw-cert-no" className="pw-input" value={identityExtras.priorCertificateNo} onChange={(event) => setIdentityExtras({ ...identityExtras, priorCertificateNo: event.target.value })} />
+                  </div>
+                )}
                 <div>
-                  <label className="pw-req" htmlFor="pw-cert-no"><b>原證書編號</b></label>
-                  <input id="pw-cert-no" className="pw-input" value={identityExtras.priorCertificateNo} readOnly={renewMode} onChange={(event) => setIdentityExtras({ ...identityExtras, priorCertificateNo: event.target.value })} />
-                </div>
-                <div>
-                  <label className="pw-req" htmlFor="pw-cert-exp"><b>原證書到期日</b></label>
+                  <label className="pw-req" htmlFor="pw-cert-exp"><b>原合約到期日</b></label>
                   <input id="pw-cert-exp" type="date" className="pw-input" value={identityExtras.priorCertificateExpiresOn} readOnly={renewMode} onChange={(event) => setIdentityExtras({ ...identityExtras, priorCertificateExpiresOn: event.target.value })} />
                 </div>
-                <p className="pw-note">{renewMode ? "續約旅程已鎖定身分與原證書資料。" : "僅合約／證書即將到期需重新續約時勾選；之後仍走報價與繳費流程。"}</p>
               </div>
-            ) : null}
-            {identityKind === "normal" ? (
-              <p className="pw-note">一般案件送出後等候專員報價，再依匯款單繳費。</p>
             ) : null}
             {renewMode ? (
               <div className="pw-box" style={{ marginTop: 14 }}>
@@ -791,11 +859,7 @@ export function PlanSelectionWizard() {
         {step === 2 ? (
           <section>
             <h2 className="pw-h2">{renewMode ? "確認單位資料" : "填寫單位資料"}</h2>
-            <p className="pw-hint">共 1 個方案,目前第 1 個。每個方案都要填一組單位與人員資料。驗證類別／項目已在上一步選擇。</p>
             <div className="pw-banner">{cardId ? planWizardSummaryLabel(cardId, details, card?.name) : ""}</div>
-            {renewMode && renewalCase ? (
-              <p className="pw-note">已帶入上期單位資料；修改的欄位會標示「已修改」。</p>
-            ) : null}
             <p>
               <button
                 type="button"
@@ -926,7 +990,6 @@ export function PlanSelectionWizard() {
         {step === 3 && card ? (
           <section>
             <h2 className="pw-h2">{renewMode ? "確認人員資料" : "填寫方案人員資料"}</h2>
-            <p className="pw-hint">共 1 個方案,目前第 1 個。每個方案都要填一組人員資料。驗證類別／項目已在上一步選擇。</p>
             <div className="pw-banner">{planWizardSummaryLabel(cardId!, details, card.name)}</div>
             {renewMode && staffChanged ? (
               <div className="pw-banner" style={{ background: "#fff7e6", borderColor: "#f0c36d" }}>
@@ -968,6 +1031,16 @@ export function PlanSelectionWizard() {
               kitchenLabel={card.id === "kitchen" ? "廚房" : "餐廳"}
               wizardLayout
             />
+            <div className="pw-box" style={{ marginTop: 16 }}>
+              <h3>本案必考人員</h3>
+              <ul>
+                {requiredExamRolesForCard(card.id, { kitchen: card.requiresKitchenStaff, lodging: card.requiresLodgingStaff }).map((role) => {
+                  const label = examRosterRoleLabel(role.roleKey, card.id);
+                  return <li key={role.roleKey}>{label}：{(staff[role.nameKey] || "尚未填寫") as string} · {(staff[role.emailKey] || "尚未填寫") as string}</li>;
+                })}
+              </ul>
+              <p className="pw-hint">本案必考 {requiredExamRolesForCard(card.id, { kitchen: card.requiresKitchenStaff, lodging: card.requiresLodgingStaff }).length} 人，尚可加邀 {extraInviteQuota(requiredExamRolesForCard(card.id, { kitchen: card.requiresKitchenStaff, lodging: card.requiresLodgingStaff }).length)} 人，總數上限 5 人。</p>
+            </div>
             {renewMode ? (
               <label className="pw-idc" style={{ marginTop: 12, fontWeight: 400 }}>
                 <input type="checkbox" checked={staffConfirmed} onChange={(event) => setStaffConfirmed(event.target.checked)} />
@@ -989,7 +1062,7 @@ export function PlanSelectionWizard() {
                   : "驗證專員將儘快為您確認報價，敬請於「驗證歷程」檢視案件進度。"}
               </p>
               <div className="pw-recap">
-                案件編號:{result.id.slice(0, 8).toUpperCase()}
+                案件編號:{result.caseNo}
                 <br />
                 申請方案:{result.summary}
                 <br />
@@ -1018,7 +1091,7 @@ export function PlanSelectionWizard() {
               className="pw-ghost"
               disabled={busy}
               onClick={() => {
-                if (confirm("確定取消?已填寫的資料將不會保留。")) navigate("/portal");
+                if (confirm("確定取消?已填寫的資料將不會保留。")) navigate(cancelTo);
               }}
             >
               取消

@@ -2,7 +2,7 @@ import { ContentSlot, EditorialKind, UserRole } from "@mf/db/enums";
 import { categoryIntroEditorialSeeds } from "./verification-categories";
 
 export const PLATFORM_FEATURES = [
-  { key: "applications.initial_review", label: "初審", description: "未核申請、初審補件：開始初審、初審通過／補件；送件自動派給有此權限的承辦" },
+  { key: "applications.initial_review", label: "初審", description: "未核申請、初審補件：開始審查即承接、初審通過／補件" },
   { key: "applications.site_review", label: "複審", description: "未核複審、現場核對：複審通過／補件、現場結果；初審通過後自動派給有此權限的承辦" },
   /** 舊鍵：已拆成初審／複審；保留相容，不在權限管理勾選。有開通者啟動時會補齊兩項新權限。 */
   { key: "applications.review", label: "審查申請（已拆分）", description: "已拆成「初審」「複審」，請改勾兩項新權限" },

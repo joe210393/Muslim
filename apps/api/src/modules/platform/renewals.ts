@@ -7,10 +7,7 @@ import {
   decideRenewalIntentSchema,
   emptyRenewalSurveyAnswers,
   nextRenewalRemindOn,
-  contractFillSnapshotSchema,
   paymentApplicantSnapshotSchema,
-  plannedExpiresOnFromFill,
-  resolveContractExpiresOn,
   restoreWizardDetailsFromSnapshot,
   renewalApplicantCanContinue,
   renewalPendingOutsideWindow,
@@ -18,6 +15,7 @@ import {
   renewalSurveyAnswersSchema,
   renewalSurveyDraftSchema,
   saveRenewalSurveySchema,
+  plannedExpiresOnFromFill,
   type RenewalCaseItem,
   type RenewalPriorDetails,
 } from "@mf/contracts";
@@ -159,6 +157,31 @@ function present(row: {
   };
 }
 
+/** 原合約到期日只讀合約快照，不用證書到期日填補。 */
+export async function originalContractExpiresOn(contractId: string | null | undefined): Promise<string | null> {
+  if (!contractId) return null;
+  const contract = await prisma.contractRecord.findUnique({
+    where: { id: contractId },
+    select: { fillSnapshot: true },
+  });
+  if (!contract?.fillSnapshot || typeof contract.fillSnapshot !== "object" || Array.isArray(contract.fillSnapshot)) {
+    return null;
+  }
+  return plannedExpiresOnFromFill(contract.fillSnapshot as { expiresOn?: string | null });
+}
+
+/** 業者續約依證書起迄；缺證書效期不改用合約日期填補。 */
+async function presentForApplicant(item: RenewalCaseItem): Promise<RenewalCaseItem> {
+  const until = (item.certificateValidUntil || "").trim();
+  return {
+    ...item,
+    certificationId: null,
+    certificateNo: "",
+    certificateValidUntil: until,
+    daysRemaining: until ? daysUntilDateOnly(until) : 0,
+  };
+}
+
 type LinkedPayment = {
   id: string;
   planName: string;
@@ -195,24 +218,9 @@ async function resolvedRenewalUntil(input: {
   contractId?: string | null;
   certificateValidUntil?: string | null;
 }): Promise<string | null> {
-  const contract = input.contractId
-    ? await prisma.contractRecord.findUnique({
-      where: { id: input.contractId },
-      select: { signedAt: true, fillSnapshot: true, applicationId: true },
-    })
-    : input.applicationId
-      ? await prisma.contractRecord.findFirst({
-        where: { applicationId: input.applicationId, status: { in: ["SIGNED", "RENEWED", "NOT_RENEWED"] } },
-        orderBy: { updatedAt: "desc" },
-        select: { signedAt: true, fillSnapshot: true, applicationId: true },
-      })
-      : null;
-  const fill = contractFillSnapshotSchema.safeParse(contract?.fillSnapshot);
-  return resolveContractExpiresOn({
-    signedAt: contract?.signedAt?.toISOString() ?? null,
-    certificateValidUntil: input.certificateValidUntil ?? null,
-    plannedExpiresOn: fill.success ? plannedExpiresOnFromFill(fill.data) : null,
-  });
+  const certUntil = (input.certificateValidUntil || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(certUntil)) return certUntil;
+  return null;
 }
 
 async function refreshRenewalCertificate(id: string) {
@@ -230,7 +238,8 @@ async function refreshRenewalCertificate(id: string) {
     applicationId: cert.applicationId,
     contractId: row.contractId,
     certificateValidUntil: cert.validUntilDate,
-  })) ?? cert.validUntilDate;
+  }));
+  if (!until) return row;
   return prisma.renewalCase.update({
     where: { id: row.id },
     data: {
@@ -245,7 +254,7 @@ async function refreshRenewalCertificate(id: string) {
 
 function assertRenewalStage(item: RenewalCaseItem, windowDays: number, action: string) {
   if (!renewalApplicantCanContinue(item, windowDays)) {
-    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `證書效期已調整，目前不在續約提醒期間，不能${action}`);
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, `合約效期已調整，目前不在續約提醒期間，不能${action}`);
   }
 }
 
@@ -304,7 +313,8 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
       applicationId: cert.applicationId,
       contractId: cert.application.contracts[0]?.id ?? null,
       certificateValidUntil: cert.validUntilDate,
-    })) ?? cert.validUntilDate;
+    }));
+    if (!until) continue;
     const remaining = daysUntilDateOnly(until);
     const existing = await prisma.renewalCase.findUnique({ where: { certificationId: cert.id } });
     const successor = await prisma.application.findFirst({
@@ -380,7 +390,7 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
     include: { organization: { select: { organizationName: true } } },
     orderBy: { certificateValidUntil: "asc" },
   });
-  return rows
+  const visible = rows
     .map((row) => present({
       ...row,
       needsManualConfirm: !row.priorPaymentId,
@@ -389,6 +399,7 @@ export async function listRenewalCases(actor: SessionActor): Promise<RenewalCase
         && !row.completedAt,
     }, windowDays))
     .filter((item) => !renewalPendingOutsideWindow(item, windowDays) || item.intentStatus === "WILL_RENEW" || Boolean(item.resultingPaymentId) || Boolean(item.completedAt) || item.intentStatus === "DECLINED");
+  return Promise.all(visible.map(presentForApplicant));
 }
 
 export async function getRenewalCase(actor: SessionActor, id: string): Promise<RenewalCaseItem> {
@@ -404,9 +415,9 @@ export async function getRenewalCase(actor: SessionActor, id: string): Promise<R
   const windowDays = await reminderDays();
   const item = present({ ...refreshed, needsManualConfirm: !refreshed.priorPaymentId }, windowDays);
   if (renewalPendingOutsideWindow(item, windowDays)) {
-    throw new ApiError(404, ErrorCodes.NOT_FOUND, "證書效期已調整，目前不在續約提醒期間");
+    throw new ApiError(404, ErrorCodes.NOT_FOUND, "合約效期已調整，目前不在續約提醒期間");
   }
-  return item;
+  return presentForApplicant(item);
 }
 
 export async function decideRenewalIntent(actor: SessionActor, id: string, input: unknown): Promise<RenewalCaseItem> {
@@ -476,7 +487,7 @@ export async function decideRenewalIntent(actor: SessionActor, id: string, input
       safeChanges: { decision: parsed.decision, intentStatus, nextRemindOn, declineReason },
     },
   });
-  return present(updated);
+  return presentForApplicant(present(updated));
 }
 
 export async function saveRenewalSurvey(actor: SessionActor, id: string, input: unknown): Promise<RenewalCaseItem> {
@@ -502,7 +513,7 @@ export async function saveRenewalSurvey(actor: SessionActor, id: string, input: 
   const windowDays = await reminderDays();
   const current = present(refreshed, windowDays);
   if (!renewalApplicantCanContinue(current, windowDays)) {
-    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "證書效期已調整，目前不在續約提醒期間，不能填寫問卷");
+    throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "合約效期已調整，目前不在續約提醒期間，不能填寫問卷");
   }
 
   let surveyAnswers = renewalSurveyDraftSchema.parse(parsed.answers);
@@ -541,7 +552,7 @@ export async function saveRenewalSurvey(actor: SessionActor, id: string, input: 
     });
   }
 
-  return present(updated);
+  return presentForApplicant(present(updated));
 }
 
 /** 承辦／管理員讀取續約案問卷（依付款快照 renewalCaseId 或組織＋證號）。 */

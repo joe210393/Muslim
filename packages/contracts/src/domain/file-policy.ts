@@ -32,6 +32,22 @@ export function formatByteLimit(bytes: number): string {
   return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
 }
 
+/** PDF 需有頁面物件，避免只有檔頭的測試殘檔被當成可開啟單據。 */
+export function pdfHasPageObject(bytes: Uint8Array): boolean {
+  if (detectFileSignature(bytes) !== "application/pdf") return false;
+  const text = new TextDecoder("latin1").decode(bytes);
+  return /\/Type\s*\/Page(?!s)\b/.test(text) && text.includes("%%EOF");
+}
+
+/** 可開啟 PDF：明文頁面，或物件串流／影像型正式檔。拒絕只有檔頭的殘檔。 */
+export function pdfLooksOpenable(bytes: Uint8Array): boolean {
+  if (pdfHasPageObject(bytes)) return true;
+  if (detectFileSignature(bytes) !== "application/pdf") return false;
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!text.includes("%%EOF") || bytes.byteLength < 400) return false;
+  return text.includes("/ObjStm") || text.includes("/XObject") || /\/Type\s*\/Pages\b/.test(text);
+}
+
 export function detectFileSignature(bytes: Uint8Array): AllowedMimeType | null {
   if (bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
     return "application/pdf";

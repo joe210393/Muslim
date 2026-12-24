@@ -3,11 +3,17 @@ import {
   ErrorCodes,
   contractChecksForCategory,
   detectFileSignature,
+  pdfLooksOpenable,
   extensionForMime,
   hasAnyContractCheck,
   productVerificationIssues,
   isInTaipeiMonth,
-  isServiceUnlocked,
+  paymentNoticeDedupeKey,
+  paymentAccountingReadyToNotify,
+  paymentPipelineUnlocked,
+  paymentPipelineUnlockInput,
+  paymentStaysInAccountingQueue,
+  paymentAccountingNoticeSchema,
   issueTrainingPaymentSchema,
   normalizeCategoryStaffMap,
   paymentActionSchema,
@@ -20,6 +26,8 @@ import {
   paymentRecordWriteSchema,
   paymentReviewSchema,
   taipeiDateString,
+  taipeiYear,
+  formatApplicationNo,
   planIsVisibleToUser,
   redactCatalogPriceText,
   remittanceSlipNo,
@@ -29,6 +37,7 @@ import {
   type PlanKindValue,
   paymentApplicantSnapshotSchema,
   identitySkipsPayment,
+  initialWizardPaymentAmount,
   isPlanWizardPresetCardId,
   normalizePlanWizardConfig,
   pickWizardServicePlan,
@@ -40,6 +49,7 @@ import {
   selectPlansSchema,
   selectPlanWizardSchema,
   verificationChecksFromWizard,
+  buildRequiredExamRoster,
   servicePlanUpdateSchema,
   servicePlanWriteSchema,
   sha256Hex,
@@ -65,7 +75,7 @@ export {
   updateWizardCategory,
 } from "./wizard-categories";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import type { Env } from "../../config/env";
+import { getEnv, type Env } from "../../config/env";
 import { ApiError } from "../../lib/errors";
 import type { SessionActor } from "../../middleware/auth";
 import type { StorageAdapter } from "../../storage/storage";
@@ -158,6 +168,7 @@ type PaymentRow = {
   assignedOfficerId?: string | null;
   assignedOfficer?: { id: string; displayName: string } | null;
   createdAt: Date;
+  caseNo?: string | null;
 };
 
 const paymentInclude = {
@@ -173,7 +184,15 @@ function presentApplicantSnapshot(value: unknown): PaymentApplicantSnapshot | nu
 
 function paymentItem(
   row: PaymentRow,
-  opts?: { contractPrepared?: boolean; linkedApplicationId?: string | null },
+  opts?: {
+    contractPrepared?: boolean;
+    linkedApplicationId?: string | null;
+    linkedApplicationStatus?: string | null;
+    contractStatus?: string | null;
+    noticeStatus?: PaymentItem["noticeStatus"];
+    noticeRequired?: boolean;
+    noticeBody?: string | null;
+  },
 ): PaymentItem {
   return {
     id: row.id,
@@ -202,12 +221,28 @@ function paymentItem(
     assignedOfficerName: row.assignedOfficer?.displayName ?? null,
     contractPrepared: Boolean(opts?.contractPrepared),
     linkedApplicationId: opts?.linkedApplicationId ?? null,
+    caseNo: row.caseNo ?? null,
+    contractStatus: opts?.contractStatus ?? null,
+    pipelineUnlocked: paymentPipelineUnlocked(paymentPipelineUnlockInput({
+      status: row.status,
+      contractStatus: opts?.contractStatus ?? null,
+      noticeStatus: opts?.noticeStatus ?? null,
+      noticeRequired: opts?.noticeRequired === true,
+    }, opts?.contractStatus ?? null, opts?.linkedApplicationStatus ?? null)),
+    noticeStatus: opts?.noticeStatus ?? null,
+    noticeRequired: opts?.noticeRequired === true,
+    noticeBody: opts?.noticeBody ?? null,
   };
 }
 
 type PaymentContractLink = {
   preparedIds: Set<string>;
   linkedAppByPayment: Map<string, string>;
+  linkedAppStatusByPayment: Map<string, string>;
+  statusByPayment: Map<string, string>;
+  noticeByPayment: Map<string, NonNullable<PaymentItem["noticeStatus"]>>;
+  noticeBodyByPayment: Map<string, string>;
+  noticeRequiredIds: Set<string>;
 };
 
 async function paymentContractLinks(organizationId?: string | null): Promise<PaymentContractLink> {
@@ -221,17 +256,95 @@ async function paymentContractLinks(organizationId?: string | null): Promise<Pay
   });
   const preparedIds = new Set<string>();
   const linkedAppByPayment = new Map<string, string>();
+  const statusByPayment = new Map<string, string>();
   for (const row of rows) {
     if (!row.paymentId) continue;
-    if (row.status === "PREPARED") preparedIds.add(row.paymentId);
+    preparedIds.add(row.paymentId);
+    if (!statusByPayment.has(row.paymentId)) statusByPayment.set(row.paymentId, row.status);
     if (row.applicationId && !linkedAppByPayment.has(row.paymentId)) {
       linkedAppByPayment.set(row.paymentId, row.applicationId);
     }
   }
-  return { preparedIds, linkedAppByPayment };
+  const linkedAppStatusByPayment = new Map<string, string>();
+  const linkedAppIds = [...new Set(linkedAppByPayment.values())];
+  if (linkedAppIds.length) {
+    const apps = await prisma.application.findMany({
+      where: { id: { in: linkedAppIds } },
+      select: { id: true, status: true },
+    });
+    const statusByApp = new Map(apps.map((item) => [item.id, item.status]));
+    for (const [paymentId, applicationId] of linkedAppByPayment) {
+      const status = statusByApp.get(applicationId);
+      if (status) linkedAppStatusByPayment.set(paymentId, status);
+    }
+  }
+  const paymentIds = [...statusByPayment.keys()];
+  const noticeByPayment = new Map<string, NonNullable<PaymentItem["noticeStatus"]>>();
+  const noticeBodyByPayment = new Map<string, string>();
+  if (paymentIds.length) {
+    const jobs = await prisma.notificationJob.findMany({
+      where: { dedupeKey: { in: paymentIds.map((id) => paymentNoticeDedupeKey(id)) } },
+      select: { dedupeKey: true, status: true, body: true },
+    });
+    for (const job of jobs) {
+      const paymentId = job.dedupeKey.slice("payment-accounting-notice:".length);
+      noticeByPayment.set(paymentId, job.status);
+      if (job.body.trim()) noticeBodyByPayment.set(paymentId, job.body);
+    }
+  }
+  const noticeRequiredIds = new Set<string>();
+  const confirmLogs = await prisma.auditLog.findMany({
+    where: { action: "CONTRACT_CASE_CONFIRM" },
+    select: { safeChanges: true },
+  });
+  for (const log of confirmLogs) {
+    const paymentId = log.safeChanges && typeof log.safeChanges === "object" && "paymentId" in log.safeChanges
+      ? String((log.safeChanges as { paymentId?: unknown }).paymentId ?? "")
+      : "";
+    if (paymentId) noticeRequiredIds.add(paymentId);
+  }
+  return { preparedIds, linkedAppByPayment, linkedAppStatusByPayment, statusByPayment, noticeByPayment, noticeBodyByPayment, noticeRequiredIds };
+}
+
+function paymentLinkOpts(links: PaymentContractLink, paymentId: string) {
+  return {
+    contractPrepared: links.preparedIds.has(paymentId),
+    linkedApplicationId: links.linkedAppByPayment.get(paymentId) ?? null,
+    linkedApplicationStatus: links.linkedAppStatusByPayment.get(paymentId) ?? null,
+    contractStatus: links.statusByPayment.get(paymentId) ?? null,
+    noticeStatus: links.noticeByPayment.get(paymentId) ?? null,
+    noticeRequired: links.noticeRequiredIds.has(paymentId),
+    noticeBody: links.noticeBodyByPayment.get(paymentId) ?? null,
+  };
 }
 
 type TxClient = Prisma.TransactionClient;
+
+async function nextCaseNo(tx: TxClient): Promise<string> {
+  const rows = await tx.$queryRawUnsafe<Array<{ nextval: number }>>(`SELECT nextval('application_no_seq')::int AS nextval`);
+  const sequence = rows[0]?.nextval;
+  if (!sequence) throw new Error("無法取得案件編號");
+  return formatApplicationNo(taipeiYear(), sequence);
+}
+
+/** 只在獨立驗收庫補歷史缺號，不改 mf_dev，也不重編既有編號。 */
+async function backfillMissingCaseNosOnAcceptDb() {
+  const url = process.env.DATABASE_URL ?? "";
+  if (!url.includes("mf_chatgpt_accept")) return;
+  const missing = await prisma.paymentRecord.findMany({
+    where: { kind: PlanKind.VERIFICATION, caseNo: null },
+    select: { id: true },
+    orderBy: { createdAt: "asc" },
+  });
+  for (const row of missing) {
+    await prisma.$transaction(async (tx) => {
+      const current = await tx.paymentRecord.findUnique({ where: { id: row.id }, select: { caseNo: true } });
+      if (!current || current.caseNo) return;
+      const caseNo = await nextCaseNo(tx);
+      await tx.paymentRecord.update({ where: { id: row.id }, data: { caseNo } });
+    });
+  }
+}
 
 /** 啟用中、可接驗證流程的承辦（有確認合約或初審）；排除純會計。1 人全給該人，多人 round-robin。 */
 export async function pickNextCaseOfficer(tx: TxClient | typeof prisma): Promise<{ id: string; displayName: string }> {
@@ -376,12 +489,37 @@ async function replaceViewers(planId: string, visibleUserIds: string[]) {
   }
 }
 
+export async function paymentIsPipelineUnlocked(paymentId: string) {
+  const payment = await prisma.paymentRecord.findUnique({
+    where: { id: paymentId },
+    include: { contracts: { where: { status: { not: "VOID" } }, select: { status: true, applicationId: true } } },
+  });
+  if (!payment) return false;
+  const links = await paymentContractLinks(payment.organizationId);
+  const contract = payment.contracts[0] ?? null;
+  const applicationId = links.linkedAppByPayment.get(payment.id) ?? contract?.applicationId ?? null;
+  const application = applicationId
+    ? await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true } })
+    : payment.caseNo
+      ? await prisma.application.findFirst({ where: { applicationNo: payment.caseNo }, select: { status: true } })
+      : null;
+  return paymentPipelineUnlocked(paymentPipelineUnlockInput({
+    status: payment.status,
+    contractStatus: contract?.status ?? links.statusByPayment.get(payment.id) ?? null,
+    noticeStatus: links.noticeByPayment.get(payment.id) ?? null,
+    noticeRequired: links.noticeRequiredIds.has(payment.id),
+  }, contract?.status ?? null, application?.status ?? null));
+}
+
 export async function organizationServiceUnlocked(organizationId: string) {
   const rows = await prisma.paymentRecord.findMany({
     where: { organizationId, status: "PAID", kind: PlanKind.VERIFICATION },
-    select: { status: true },
+    select: { id: true },
   });
-  return isServiceUnlocked(rows.map((row) => row.status));
+  for (const row of rows) {
+    if (await paymentIsPipelineUnlocked(row.id)) return true;
+  }
+  return false;
 }
 
 export async function assertServiceUnlocked(actor: SessionActor, message = "請先完成方案付款與核帳後，才能使用此功能") {
@@ -394,6 +532,7 @@ export async function paymentDesk(actor: SessionActor): Promise<PaymentDesk> {
   // 案件表／確認合約需讀付款列；初審／複審／報價／核帳／發約任一。
   await assertAnyFeature(actor, CASE_DESK_READ_FEATURES);
   await expireOverduePayments();
+  await backfillMissingCaseNosOnAcceptDb();
   const [plans, payments, organizations, applicantUsers, wizardCategories] = await Promise.all([
     loadPlans(),
     prisma.paymentRecord.findMany({ orderBy: { createdAt: "desc" }, include: paymentInclude }),
@@ -418,10 +557,7 @@ export async function paymentDesk(actor: SessionActor): Promise<PaymentDesk> {
     })
     : [];
   const links = await paymentContractLinks();
-  const withLinks = (row: (typeof payments)[number]) => paymentItem(row, {
-    contractPrepared: links.preparedIds.has(row.id),
-    linkedApplicationId: links.linkedAppByPayment.get(row.id) ?? null,
-  });
+  const withLinks = (row: (typeof payments)[number]) => paymentItem(row, paymentLinkOpts(links, row.id));
   return {
     monthLabel: taipeiMonthTitle(),
     dealCount: month.length,
@@ -430,7 +566,12 @@ export async function paymentDesk(actor: SessionActor): Promise<PaymentDesk> {
     payments: paid.map(withLinks),
     awaitingQuote: verificationPayments.filter((row) => row.status === "QUOTED").map(withLinks),
     awaitingPayment: verificationPayments.filter((row) => paymentAwaitsReceipt(row.status)).map(withLinks),
-    awaitingReconciliation: verificationPayments.filter((row) => row.status === "PAID_PENDING").map(withLinks),
+    awaitingReconciliation: verificationPayments.filter((row) => paymentStaysInAccountingQueue({
+      paymentStatus: row.status,
+      contractStatus: links.statusByPayment.get(row.id) ?? null,
+      noticeStatus: links.noticeByPayment.get(row.id) ?? null,
+      noticeRequired: links.noticeRequiredIds.has(row.id),
+    })).map(withLinks),
     recentVoid: verificationPayments.filter((row) => row.status === "VOID").map(withLinks),
     plans: verificationPlans.map(planItem),
     wizardCategories,
@@ -630,6 +771,7 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
   for (const issue of validateCategoryStaffForCode(plan.categoryCode, parsed.staff, {
     requireKitchen: planConfig?.staffExtras.includes("kitchen") || planWizardCardNeedsKitchenStaff(parsed.cardId) || undefined,
     requireLodging: planConfig?.staffExtras.includes("lodging") || planWizardCardNeedsLodgingStaff(parsed.cardId) || undefined,
+    kitchen: parsed.cardId === "kitchen",
   })) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, issue.message, [issue]);
   }
@@ -647,6 +789,13 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
   const organizationId = actor.organizationId;
   const organization = await prisma.organization.findUnique({ where: { id: organizationId } });
   if (!organization) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者");
+  if (parsed.clientRequestId) {
+    const replay = await prisma.paymentRecord.findFirst({
+      where: { organizationId, clientRequestId: parsed.clientRequestId },
+      include: paymentInclude,
+    });
+    if (replay) return paymentItem(replay);
+  }
   // 續約必須能再選同一方案（上期多半仍是 PAID／進行中）；非續約才擋重複申請。
   if (parsed.identity.kind !== "renew") {
     const open = await prisma.paymentRecord.findFirst({
@@ -693,6 +842,12 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
     if (renewal.needsStaffConfirm) {
       throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "證書效期已調整，請等待承辦確認後再建立續約付款單");
     }
+    const { originalContractExpiresOn } = await import("../platform/renewals");
+    const originalExpiresOn = await originalContractExpiresOn(renewal.contractId);
+    if (!originalExpiresOn) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "找不到原合約到期日");
+    }
+    identityExtras.priorCertificateExpiresOn = originalExpiresOn;
     const diff = renewalDiffForSubmit(renewal.priorDetails, parsed.cardId, parsed.details, summary);
     renewalMeta = {
       renewalCaseId: renewal.id,
@@ -702,7 +857,9 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
     };
   }
 
-  const row = await prisma.$transaction(async (tx) => {
+  let row;
+  try {
+    row = await prisma.$transaction(async (tx) => {
     await tx.organization.update({
       where: { id: organization.id },
       data: {
@@ -737,6 +894,12 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
       wizardCardId: parsed.cardId,
       planSummaryLabel: summary,
       venueName: parsed.details.venue || undefined,
+      examRoster: buildRequiredExamRoster(parsed.staff, parsed.cardId, () => crypto.randomUUID(), {
+        kitchen: Boolean(planConfig?.staffExtras.includes("kitchen") || planWizardCardNeedsKitchenStaff(parsed.cardId)),
+        lodging: Boolean(planConfig?.staffExtras.includes("lodging") || planWizardCardNeedsLodgingStaff(parsed.cardId)),
+      }),
+      examRosterSource: "staff-roles",
+      clientRequestId: parsed.clientRequestId,
       meals: parsed.details.meals,
       sizeLabel: parsed.details.size || parsed.details.bf || parsed.details.food || undefined,
       size: parsed.details.size || undefined,
@@ -755,6 +918,7 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
         ? "續約有異動，需承辦重新報價；已送出等候管理員報價"
         : "續約案件，已送出等候管理員報價";
     // 專案：系統免繳直接 PAID 開通；個人／續約仍進未核案件等報價。
+    const caseNo = plan.kind === PlanKind.VERIFICATION ? await nextCaseNo(tx) : null;
     const created = await tx.paymentRecord.create({
       data: projectFree
         ? {
@@ -774,13 +938,20 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
           paidAt: now,
           paymentMethod: "PROJECT",
           applicantSnapshot,
+          caseNo,
+          clientRequestId: parsed.clientRequestId ?? null,
         }
         : {
           organizationId: organization.id,
           organizationName: orgPatch.organizationName,
           planId: plan.id,
           planName: plan.name,
-          amount: plan.amount,
+          amount: initialWizardPaymentAmount({
+            categoryCode: plan.categoryCode,
+            planAmount: plan.amount,
+            verificationChecks,
+            productItems: parsed.details.products,
+          }),
           kind: plan.kind,
           status: "QUOTED",
           recordedById: actor.id,
@@ -790,6 +961,8 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
           merchantTradeNo: null,
           paidAt: null,
           applicantSnapshot,
+          caseNo,
+          clientRequestId: parsed.clientRequestId ?? null,
         },
       include: paymentInclude,
     });
@@ -822,7 +995,21 @@ export async function selectPlanWizard(actor: SessionActor, input: unknown) {
       },
     });
     return tx.paymentRecord.findUniqueOrThrow({ where: { id: created.id }, include: paymentInclude });
-  });
+    });
+  } catch (error) {
+    if (parsed.clientRequestId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const replay = await prisma.paymentRecord.findFirst({
+        where: { organizationId, clientRequestId: parsed.clientRequestId },
+        include: paymentInclude,
+      });
+      if (replay) return paymentItem(replay);
+    }
+    throw error;
+  }
+  if (row.status === "PAID") {
+    const { tryAutoIssueBlankContract } = await import("../platform/contracts");
+    await tryAutoIssueBlankContract(actor.id, row.id);
+  }
   return paymentItem(row);
 }
 
@@ -913,6 +1100,7 @@ export async function selectPlans(actor: SessionActor, input: unknown) {
         staff: item.staff,
         verificationChecks: item.verificationChecks,
       };
+      const caseNo = plan.kind === PlanKind.VERIFICATION ? await nextCaseNo(tx) : null;
       const row = await tx.paymentRecord.create({
         data: free
           ? {
@@ -930,13 +1118,18 @@ export async function selectPlans(actor: SessionActor, input: unknown) {
             paidAt: now,
             paymentMethod: "FREE",
             applicantSnapshot,
+            caseNo,
           }
           : {
             organizationId: organization.id,
             organizationName: organization.organizationName,
             planId: plan.id,
             planName: plan.name,
-            amount: plan.amount,
+            amount: initialWizardPaymentAmount({
+              categoryCode: item.categoryCode,
+              planAmount: plan.amount,
+              verificationChecks: item.verificationChecks,
+            }),
             kind: plan.kind,
             status: "QUOTED",
             recordedById: actor.id,
@@ -946,6 +1139,7 @@ export async function selectPlans(actor: SessionActor, input: unknown) {
             merchantTradeNo: null,
             paidAt: null,
             applicantSnapshot,
+            caseNo,
           },
         include: paymentInclude,
       });
@@ -972,6 +1166,10 @@ export async function selectPlans(actor: SessionActor, input: unknown) {
     }
     return created;
   });
+  const { tryAutoIssueBlankContract } = await import("../platform/contracts");
+  for (const row of saved) {
+    if (row.status === "PAID") await tryAutoIssueBlankContract(actor.id, row.id);
+  }
   return saved.map((row) => paymentItem(row));
 }
 
@@ -1002,6 +1200,9 @@ export async function uploadPaymentReceipt(
   const bytes = new Uint8Array(file.buffer);
   const mime = detectFileSignature(bytes);
   if (!mime || !RECEIPT_TYPES.has(mime)) throw new ApiError(400, ErrorCodes.UNSUPPORTED_FILE_TYPE, "繳費單據只接受 PDF、JPEG 或 PNG");
+  if (mime === "application/pdf" && !pdfLooksOpenable(bytes)) {
+    throw new ApiError(400, ErrorCodes.UNSUPPORTED_FILE_TYPE, "繳費單據 PDF 無法開啟，請重新上傳有效檔案");
+  }
   const fileId = randomUUID();
   const storageKey = `payment-receipts/${row.id}/${fileId}.${extensionForMime(mime)}`;
   await storage.save(storageKey, bytes);
@@ -1134,6 +1335,10 @@ export async function reviewPayment(actor: SessionActor, input: unknown) {
     });
     return tx.paymentRecord.findUniqueOrThrow({ where: { id: row.id }, include: paymentInclude });
   });
+  if (saved.status === "PAID") {
+    const { tryAutoIssueBlankContract } = await import("../platform/contracts");
+    await tryAutoIssueBlankContract(actor.id, saved.id);
+  }
   return paymentItem(saved);
 }
 
@@ -1149,7 +1354,7 @@ export async function extendPaymentDue(actor: SessionActor, input: unknown) {
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到付款紀錄");
   if (row.kind === PlanKind.TRAINING) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "教育訓練繳費請到教育訓練核帳");
   if (!paymentAwaitsReceipt(row.status) || parsed.expectedStatus !== row.status) {
-    throw new ApiError(400, ErrorCodes.INVALID_TRANSITION, "只有未付款或待補繳費證明的匯款單可以展延期限");
+    throw new ApiError(400, ErrorCodes.INVALID_TRANSITION, "只有未付款的匯款單可以展延期限");
   }
   if (!isLaterPaymentDueOn(parsed.dueOn, row.dueAt, today)) {
     throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "展延日必須晚於目前繳費期限");
@@ -1194,7 +1399,20 @@ export async function confirmReconciliation(actor: SessionActor, input: unknown)
   const row = await prisma.paymentRecord.findUnique({ where: { id: parsed.paymentId } });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到付款紀錄");
   if (row.kind === PlanKind.TRAINING) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "教育訓練繳費請到教育訓練核帳");
+  if (row.status === "RECEIPT_RETURNED") {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "付款證明已退回，不能核帳或繼續發約");
+  }
+  if (row.status === "PAID") {
+    const { tryAutoIssueBlankContract } = await import("../platform/contracts");
+    await tryAutoIssueBlankContract(actor.id, row.id);
+    const links = await paymentContractLinks(row.organizationId);
+    const current = await prisma.paymentRecord.findUniqueOrThrow({ where: { id: row.id }, include: paymentInclude });
+    return paymentItem(current, paymentLinkOpts(links, current.id));
+  }
   if (row.status !== "PAID_PENDING") throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "這筆不是未核付款");
+  if (parsed.expectedStatus && parsed.expectedStatus !== "PAID_PENDING") {
+    throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "這筆已被處理，請重新整理");
+  }
   const note = parsed.note?.trim();
   const saved = await prisma.$transaction(async (tx) => {
     const officer = await pickNextCaseOfficer(tx);
@@ -1208,7 +1426,11 @@ export async function confirmReconciliation(actor: SessionActor, input: unknown)
         ...(note ? { note: note.slice(0, 200) } : {}),
       },
     });
-    if (changed.count !== 1) throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "這筆已被處理，請重新整理");
+    if (changed.count !== 1) {
+      const latest = await tx.paymentRecord.findUnique({ where: { id: row.id }, include: paymentInclude });
+      if (latest?.status === "PAID") return latest;
+      throw new ApiError(409, ErrorCodes.VERSION_CONFLICT, "這筆已被處理，請重新整理");
+    }
     await tx.auditLog.create({
       data: {
         actorId: actor.id,
@@ -1227,7 +1449,134 @@ export async function confirmReconciliation(actor: SessionActor, input: unknown)
     });
     return tx.paymentRecord.findUniqueOrThrow({ where: { id: row.id }, include: paymentInclude });
   });
-  return paymentItem(saved);
+  const { tryAutoIssueBlankContract } = await import("../platform/contracts");
+  await tryAutoIssueBlankContract(actor.id, saved.id);
+  const links = await paymentContractLinks(saved.organizationId);
+  return paymentItem(saved, paymentLinkOpts(links, saved.id));
+}
+
+async function presentAccountingPayment(paymentId: string, organizationId: string) {
+  const links = await paymentContractLinks(organizationId);
+  const current = await prisma.paymentRecord.findUniqueOrThrow({ where: { id: paymentId }, include: paymentInclude });
+  return paymentItem(current, paymentLinkOpts(links, current.id));
+}
+
+/** 03 本案暫存合約草稿。 */
+export async function saveAccountingContractDraft(actor: SessionActor, paymentId: string, input: unknown) {
+  const { saveCaseContractDraft } = await import("../platform/contracts");
+  return saveCaseContractDraft(actor, paymentId, input);
+}
+
+/** 03 本案確認合約。成功後仍留在未核付款，待通知發送成功才開 04／06／驗證須知；不寄通知。 */
+export async function confirmAccountingContract(actor: SessionActor, paymentId: string, input: unknown) {
+  const { confirmCaseBlankContract } = await import("../platform/contracts");
+  await confirmCaseBlankContract(actor, paymentId, input);
+  const payment = await prisma.paymentRecord.findUnique({ where: { id: paymentId }, select: { organizationId: true } });
+  if (!payment) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到付款紀錄");
+  return presentAccountingPayment(paymentId, payment.organizationId);
+}
+
+/**
+ * 03 最後一步：寄本案核帳發約通知。
+ * 同一付款去重；已 SENT／MOCKED 不重寄。寄送失敗可重試，成功後才開 04／06／驗證須知。
+ */
+export async function sendAccountingNotice(actor: SessionActor, paymentId: string, input: unknown) {
+  await assertFeature(actor, "payments.reconcile");
+  const parsed = paymentAccountingNoticeSchema.parse(input);
+  const payment = await prisma.paymentRecord.findUnique({
+    where: { id: paymentId },
+    include: { organization: true },
+  });
+  if (!payment) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到付款紀錄");
+  if (payment.kind === PlanKind.TRAINING) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "教育訓練繳費請到教育訓練核帳");
+  if (payment.status === "RECEIPT_RETURNED") {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "付款證明已退回，不能繼續發約");
+  }
+  if (payment.status !== "PAID") {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "請先完成核帳，再發送通知");
+  }
+  const contract = await prisma.contractRecord.findFirst({
+    where: { paymentId: payment.id, status: { not: "VOID" } },
+    select: { id: true, status: true, applicationId: true, bodySnapshot: true, fillSnapshot: true, templateId: true, paymentId: true },
+  });
+  if (!paymentAccountingReadyToNotify({ paymentStatus: payment.status, contractStatus: contract?.status ?? null })) {
+    throw new ApiError(409, ErrorCodes.INVALID_TRANSITION, "請先確認本案合約，再發送通知");
+  }
+  const { contractOfficialBodyIssue, contractIssueContentIssue, contractFillSnapshotSchema } = await import("@mf/contracts");
+  const bodyIssue = contractOfficialBodyIssue(contract?.bodySnapshot ?? "");
+  if (bodyIssue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, bodyIssue);
+  const snap = paymentApplicantSnapshotSchema.safeParse(payment.applicantSnapshot);
+  const applicant = await prisma.user.findFirst({
+    where: { organizationId: payment.organizationId, role: UserRole.APPLICANT, isActive: true },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, email: true },
+  });
+  const recipientEmail = (snap.success ? snap.data.contactEmail : "")?.trim() || applicant?.email || payment.organization.contactEmail || "";
+  if (!recipientEmail) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "找不到本案通知收件信箱");
+  const dedupeKey = paymentNoticeDedupeKey(payment.id);
+  const existing = await prisma.notificationJob.findUnique({ where: { dedupeKey } });
+  if (existing?.status === "SENT" || existing?.status === "MOCKED") {
+    return presentAccountingPayment(payment.id, payment.organizationId);
+  }
+  if (contract) {
+    const template = await prisma.contractTemplate.findUnique({ where: { id: contract.templateId }, select: { code: true } });
+    const fill = contractFillSnapshotSchema.safeParse(contract.fillSnapshot);
+    const contentIssue = contractIssueContentIssue({
+      templateCode: template?.code,
+      bodyHtml: contract.bodySnapshot,
+      fill: fill.success ? fill.data : null,
+      items: snap.success ? snap.data.productItems : [],
+    });
+    if (contentIssue) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, contentIssue);
+  }
+  const subject = parsed.subject?.trim() || "本案已完成核帳與合約確認";
+  const job = existing
+    ? await prisma.notificationJob.update({
+      where: { id: existing.id },
+      data: {
+        subject,
+        body: parsed.body,
+        recipientEmail,
+        recipientUserId: applicant?.id ?? existing.recipientUserId,
+        status: "PENDING",
+        lastErrorCode: null,
+      },
+    })
+    : await prisma.notificationJob.create({
+      data: {
+        dedupeKey,
+        type: "CASE_PROGRESS",
+        subject,
+        body: parsed.body,
+        recipientEmail,
+        recipientUserId: applicant?.id ?? null,
+        applicationId: contract?.applicationId ?? null,
+        status: "PENDING",
+      },
+    });
+  const { deliverNotification } = await import("../notifications/mailer");
+  try {
+    await deliverNotification(getEnv(), job.id);
+  } catch (error) {
+    const interrupted = await prisma.notificationJob.findUnique({ where: { id: job.id }, select: { status: true } });
+    if (interrupted?.status !== "SENT" && interrupted?.status !== "MOCKED") throw error;
+    throw new ApiError(502, ErrorCodes.INVALID_TRANSITION, "通知已寄出，但回應中斷，請重新整理確認");
+  }
+  const latest = await prisma.notificationJob.findUnique({ where: { id: job.id }, select: { status: true } });
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "PAYMENT_ACCOUNTING_NOTICE",
+      entityType: "PaymentRecord",
+      entityId: payment.id,
+      requestId: crypto.randomUUID(),
+      safeChanges: { paymentId: payment.id, noticeStatus: latest?.status ?? "PENDING" },
+    },
+  });
+  if (latest?.status !== "SENT" && latest?.status !== "MOCKED") {
+    throw new ApiError(502, ErrorCodes.INVALID_TRANSITION, "通知尚未寄出，請稍後重試");
+  }
+  return presentAccountingPayment(payment.id, payment.organizationId);
 }
 
 export async function recordPayment(actor: SessionActor, input: PaymentRecordWrite) {
@@ -1247,21 +1596,25 @@ export async function recordPayment(actor: SessionActor, input: PaymentRecordWri
   if (!plan) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到方案");
   if (!organization) throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到業者");
   if (alreadySelected) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "此業者已選過這個方案，不能重複登錄");
-  const saved = await prisma.paymentRecord.create({
-    data: {
-      organizationId: organization.id,
-      organizationName: organization.organizationName,
-      planId: plan.id,
-      planName: plan.name,
-      amount: plan.amount,
-      kind: plan.kind,
-      status: "PAID_PENDING",
-      paidAt: new Date(),
-      quoteConfirmedAt: new Date(),
-      recordedById: actor.id,
-      note: parsed.note || "人工登錄未核付款",
-    },
-    include: paymentInclude,
+  const saved = await prisma.$transaction(async (tx) => {
+    const caseNo = plan.kind === PlanKind.VERIFICATION ? await nextCaseNo(tx) : null;
+    return tx.paymentRecord.create({
+      data: {
+        organizationId: organization.id,
+        organizationName: organization.organizationName,
+        planId: plan.id,
+        planName: plan.name,
+        amount: plan.amount,
+        kind: plan.kind,
+        status: "PAID_PENDING",
+        paidAt: new Date(),
+        quoteConfirmedAt: new Date(),
+        recordedById: actor.id,
+        note: parsed.note || "人工登錄未核付款",
+        caseNo,
+      },
+      include: paymentInclude,
+    });
   });
   await prisma.auditLog.create({
     data: {
@@ -1279,6 +1632,7 @@ export async function recordPayment(actor: SessionActor, input: PaymentRecordWri
 export async function myPayments(actor: SessionActor) {
   if (!actor.organizationId) throw new ApiError(403, ErrorCodes.FORBIDDEN, "這個帳號沒有所屬業者");
   await expireOverduePayments();
+  await backfillMissingCaseNosOnAcceptDb();
   const [payments, plans, remittance, wizardCategories] = await Promise.all([
     prisma.paymentRecord.findMany({ where: { organizationId: actor.organizationId }, orderBy: { createdAt: "desc" }, include: paymentInclude }),
     prisma.servicePlan.findMany({
@@ -1291,10 +1645,7 @@ export async function myPayments(actor: SessionActor) {
   ]);
   const links = await paymentContractLinks(actor.organizationId);
   const items = payments.map((row) => {
-    const item = paymentItem(row, {
-      contractPrepared: links.preparedIds.has(row.id),
-      linkedApplicationId: links.linkedAppByPayment.get(row.id) ?? null,
-    });
+    const item = paymentItem(row, paymentLinkOpts(links, row.id));
     // 業者在核定前看不到目錄價；實際金額於管理員核准報價後才揭露。
     if (item.status === "QUOTED") return { ...item, amount: 0 };
     return item;
@@ -1312,7 +1663,7 @@ export async function myPayments(actor: SessionActor) {
     payments: items,
     plans: visiblePlans,
     wizardCategories,
-    serviceUnlocked: isServiceUnlocked(items.filter((item) => item.kind === "VERIFICATION").map((item) => item.status)),
+    serviceUnlocked: items.some((item) => item.kind === "VERIFICATION" && item.pipelineUnlocked === true),
     activeOrder,
     remittance,
   };

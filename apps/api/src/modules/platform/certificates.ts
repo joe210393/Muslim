@@ -15,6 +15,7 @@ import {
   needsProductAnnex,
   parseProductAnnex,
   productAnnexFromFormData,
+  productAnnexWrapsForIssue,
   sha256Hex,
   validateCertificationDates,
   type CertificateTemplateKey,
@@ -260,7 +261,6 @@ export async function composeCertificateBody(applicationId: string, input: { cer
 }
 
 async function resolveProductAnnex(row: {
-  id: string;
   templateKey: string | null;
   productAnnex: unknown;
   application: { formData: unknown; category: { code: string } };
@@ -268,12 +268,16 @@ async function resolveProductAnnex(row: {
   if (!needsProductAnnex(row.templateKey, row.application.category.code)) return null;
   const saved = parseProductAnnex(row.productAnnex);
   if (saved) return saved;
-  const snapshot = productAnnexFromFormData(jsonRecord(row.application.formData));
-  await prisma.certification.update({
-    where: { id: row.id },
-    data: { productAnnex: snapshot },
-  });
-  return snapshot;
+  // 下載只讀既有快照；缺快照時用當時表單組 PDF，不回寫歷史證書。
+  return productAnnexFromFormData(jsonRecord(row.application.formData));
+}
+
+function assertCanDownloadIssuedCertificate(actor: SessionActor, organizationId: string) {
+  // 正式單位驗證證書只給後台。業者不可預覽、取檔或下載，含舊網址。
+  const staff = actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER;
+  if (staff) return;
+  void organizationId;
+  throw new ApiError(404, ErrorCodes.NOT_FOUND, "找不到證書");
 }
 
 export async function certificationDocument(actor: SessionActor, storage: StorageAdapter, repoRoot: string, applicationId: string) {
@@ -282,13 +286,11 @@ export async function certificationDocument(actor: SessionActor, storage: Storag
     include: { application: { include: { organization: true, category: true } } },
   });
   if (!row) throw new ApiError(404, ErrorCodes.NOT_FOUND, "尚未發證或沒有證書內容");
-  const staff = actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER;
-  if (!staff && row.application.organizationId !== actor.organizationId) {
-    throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有權限下載此證書");
-  }
+  assertCanDownloadIssuedCertificate(actor, row.application.organizationId);
   let body = row.bodyHtml ?? "";
   let templateKey = row.templateKey;
-  if (needsOfficialBody(body)) {
+  // 已存內文一律沿用，下載不覆寫歷史證書。只有完全空白時才在記憶體組成 PDF。
+  if (!body.trim()) {
     const composed = await composeCertificateBody(applicationId, {
       certificateNo: row.certificateNo,
       issuedOnDate: row.issuedOnDate,
@@ -297,10 +299,6 @@ export async function certificationDocument(actor: SessionActor, storage: Storag
     });
     body = composed.bodyHtml;
     templateKey = composed.templateKey;
-    await prisma.certification.update({
-      where: { id: row.id },
-      data: { bodyHtml: body, templateKey },
-    });
   }
   const template = templateKey ? await prisma.certificateTemplate.findUnique({ where: { key: templateKey } }) : null;
   const def = templateKey ? findCertificateTemplateDef(templateKey) : null;
@@ -309,7 +307,6 @@ export async function certificationDocument(actor: SessionActor, storage: Storag
     readStoredImage(storage, template?.signatureFileId ?? null).then((bytes) => bytes ?? readPublicImage(repoRoot, DEFAULT_AUDITOR_SIGNATURE_PATH)),
   ]);
   const annex = await resolveProductAnnex({
-    id: row.id,
     templateKey,
     productAnnex: row.productAnnex,
     application: row.application,
@@ -325,11 +322,12 @@ export async function certificationDocument(actor: SessionActor, storage: Storag
           items: annex.items,
         }
       : null,
+    wrapAnnex: productAnnexWrapsForIssue(row.issuedOnDate),
   });
   return { bytes, name: `${row.certificateNo}.pdf` };
 }
 
-export function assertCertificationDates(issuedOnDate: string, validUntilDate: string) {
-  const issues = validateCertificationDates(issuedOnDate, validUntilDate);
+export function assertCertificationDates(issuedOnDate: string, validUntilDate: string, startsOnDate?: string | null) {
+  const issues = validateCertificationDates(issuedOnDate, validUntilDate, startsOnDate);
   if (issues.length) fieldFailure(issues);
 }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { taipeiDaysUntil } from "./certification";
-import { CONTRACT_RENEWAL_WINDOW_DAYS, isContractOrCertificateRenewalDue } from "./official-contract";
+import { CONTRACT_RENEWAL_WINDOW_DAYS, isCertificateRenewalDue } from "./official-contract";
 
 /** 與 PlanWizardDetails 對齊的續約比對子集（避免循環依賴）。 */
 type RenewalCompareDetails = {
@@ -34,6 +34,12 @@ export const renewalIntentStatusLabels: Record<RenewalIntentStatus, string> = {
 
 export const renewalSurveyStatusSchema = z.enum(["NONE", "DRAFT", "SUBMITTED"]);
 export type RenewalSurveyStatus = z.infer<typeof renewalSurveyStatusSchema>;
+
+export const renewalSurveyStatusLabels: Record<RenewalSurveyStatus, string> = {
+  NONE: "尚未填寫",
+  DRAFT: "草稿",
+  SUBMITTED: "已送出",
+};
 
 /** 舊案續約結果：尚未開始／進行中／已完成續約／未完成續約。 */
 export const renewalOutcomeSchema = z.enum(["NONE", "IN_PROGRESS", "COMPLETED", "DECLINED"]);
@@ -331,11 +337,9 @@ export function contractNeedsRenewalReminder(
   now = new Date(),
   reminderDays = CONTRACT_RENEWAL_WINDOW_DAYS,
 ): boolean {
-  if (!isContractOrCertificateRenewalDue({
+  if (!isCertificateRenewalDue({
     status: contract.status,
-    signedAt: contract.signedAt,
     certificateValidUntil: contract.certificateValidUntil,
-    expiresOn: contract.expiresOn,
   }, now, reminderDays)) {
     return false;
   }

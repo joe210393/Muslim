@@ -1,6 +1,7 @@
 import { ApplicationAction, ApplicationStatus, AttendanceStatus, EnrollmentStatus, UserRole } from "@mf/db/enums";
 import { describe, expect, it } from "vitest";
-import { validateDraft, validateSubmit } from "./application-validation";
+import { storeProductIssues, travelItineraryIssues, validateDraft, validateSubmit } from "./application-validation";
+import { adminApplicationStatusLabel } from "./status-labels";
 import { resolveTransition } from "./application-workflow";
 import { customerNotice } from "./application-mail";
 import { checkFieldReviews, reviewTargets } from "./field-reviews";
@@ -14,7 +15,7 @@ import {
 } from "./certification";
 import { renewalCaseClosed, renewalCaseListedOnReminder, renewalCaseNeedsReminder, resolveRenewalOutcome } from "./renewal-journey";
 import { formDataFromVerificationChecks } from "./contract-fields";
-import { consecutiveContractTerm, isContractOrCertificateRenewalDue, isContractRenewalDue, resolveContractExpiresOn } from "./official-contract";
+import { consecutiveContractTerm, isCertificateRenewalDue, isContractOrCertificateRenewalDue, isContractRenewalDue, resolveContractExpiresOn } from "./official-contract";
 import { cat01DefinitionV1, officialCategoryDefinition } from "../fixtures/categories";
 import { buildDemoDataset } from "../fixtures/demo-dataset";
 import { sanitizeCsvCell, toCsv } from "./csv";
@@ -252,7 +253,31 @@ describe("狀態轉移", () => {
       isSiteReviewer: false,
       hasAssignee: true,
     });
-    expect(resubmit.ok && resubmit.toStatus).toBe(ApplicationStatus.SECOND_REVIEW);
+    expect(resubmit.ok && resubmit.toStatus).toBe(ApplicationStatus.SUPPLEMENT_REVIEW);
+    expect(resubmit.ok && resubmit.nextResumeStatus).toBe(ApplicationStatus.SECOND_REVIEW);
+    const accepted = resolveTransition({
+      action: ApplicationAction.ACCEPT_SUPPLEMENT,
+      status: ApplicationStatus.SUPPLEMENT_REVIEW,
+      resumeStatus: ApplicationStatus.SECOND_REVIEW,
+      role: UserRole.CASE_OFFICER,
+      isAssignee: false,
+      isSiteReviewer: true,
+      hasAssignee: true,
+    });
+    expect(accepted.ok && accepted.toStatus).toBe(ApplicationStatus.SECOND_REVIEW);
+  });
+
+  it("初審補件核可後進入複審，不退回初審", () => {
+    const accepted = resolveTransition({
+      action: ApplicationAction.ACCEPT_SUPPLEMENT,
+      status: ApplicationStatus.SUPPLEMENT_REVIEW,
+      resumeStatus: ApplicationStatus.INITIAL_REVIEW,
+      role: UserRole.CASE_OFFICER,
+      isAssignee: true,
+      isSiteReviewer: false,
+      hasAssignee: true,
+    });
+    expect(accepted.ok && accepted.toStatus).toBe(ApplicationStatus.SECOND_REVIEW);
   });
 
   it("管理員可對補件中案件退件結案", () => {
@@ -301,7 +326,7 @@ describe("狀態轉移", () => {
     expect(applicant.ok).toBe(false);
   });
 
-  it("初審承辦不是複審人員時不能複審通過", () => {
+  it("有複審階段的承辦可送複審通過，實際寫入仍由 API 檢查複審權限", () => {
     const result = resolveTransition({
       action: ApplicationAction.PASS_SECOND,
       status: ApplicationStatus.SECOND_REVIEW,
@@ -311,7 +336,20 @@ describe("狀態轉移", () => {
       isSiteReviewer: false,
       hasAssignee: true,
     });
-    expect(result.ok).toBe(false);
+    expect(result.ok && result.toStatus).toBe(ApplicationStatus.FINAL_REVIEW);
+  });
+
+  it("未承接案件可由承辦開始初審", () => {
+    const result = resolveTransition({
+      action: ApplicationAction.START_REVIEW,
+      status: ApplicationStatus.SUBMITTED,
+      resumeStatus: null,
+      role: UserRole.CASE_OFFICER,
+      isAssignee: false,
+      isSiteReviewer: false,
+      hasAssignee: false,
+    });
+    expect(result.ok && result.toStatus).toBe(ApplicationStatus.INITIAL_REVIEW);
   });
 });
 
@@ -458,6 +496,18 @@ describe("證書與 CSV", () => {
       certificateValidUntil: "2027-01-29",
       plannedExpiresOn: "2027-02-10",
     }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(true);
+    expect(isCertificateRenewalDue({
+      status: "SIGNED",
+      certificateValidUntil: "2027-02-13",
+    }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(true);
+    expect(isCertificateRenewalDue({
+      status: "SIGNED",
+      certificateValidUntil: "2027-02-14",
+    }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(false);
+    expect(isCertificateRenewalDue({
+      status: "SIGNED",
+      certificateValidUntil: null,
+    }, new Date("2026-12-15T00:00:00.000Z"), 60)).toBe(false);
   });
 
   it("續約證書起算須在前案效期之後", () => {
@@ -758,9 +808,64 @@ describe("示範資料", () => {
   });
 });
 
+describe("商店五項與旅行社兩條路線", () => {
+  const staff = {
+    certificateNameEn: "Demo Store",
+    certificateAddressEn: "1 Demo Road",
+    certificatePhone: "02-12345678",
+    ownerName: "負責人",
+    companyScale: "小型",
+    supervisorName: "主管",
+    supervisorTitle: "經理",
+    supervisorPhone: "0912000001",
+    supervisorEmail: "lead@example.test",
+    liaisonName: "窗口",
+    liaisonTitle: "專員",
+    liaisonPhone: "0912000002",
+    liaisonEmail: "desk@example.test",
+  };
+
+  it("商店草稿可少於五項，送件要五項且空行不計", () => {
+    const definition = officialCategoryDefinition("CAT_04");
+    const one = { ...filled, formData: { ...staff, productDetail: "驗收米果" } };
+    expect(validateDraft(one, definition).some((issue) => issue.path === "formData.productDetail")).toBe(false);
+    expect(validateSubmit(one, definition, []).some((issue) => issue.message.includes("至少填寫 5 項"))).toBe(true);
+    expect(storeProductIssues("驗收米果\n\n  \n茶餅").length).toBe(1);
+    expect(storeProductIssues(" 米果 \n茶餅\n餅乾\n果汁\n豆乳").length).toBe(0);
+    expect(validateSubmit({
+      ...filled,
+      formData: { ...staff, productDetail: "米果\n茶餅\n餅乾\n果汁\n豆乳" },
+    }, definition, []).some((issue) => issue.path === "formData.productDetail")).toBe(false);
+  });
+
+  it("旅行社須兩條各有中英文，同一路線分行不算兩條", () => {
+    expect(travelItineraryIssues("宜蘭到羅東").some((issue) => issue.message.includes("中文和英文"))).toBe(true);
+    expect(travelItineraryIssues("宜蘭到羅東 Yilan to Luodong").some((issue) => issue.message.includes("兩條"))).toBe(true);
+    expect(travelItineraryIssues("宜蘭到羅東\n礁溪到頭城").some((issue) => issue.message.includes("中文和英文"))).toBe(true);
+    expect(travelItineraryIssues("宜蘭到羅東\nYilan to Luodong").some((issue) => issue.message.includes("兩條"))).toBe(true);
+    expect(travelItineraryIssues("宜蘭到羅東 Yilan to Luodong\n\n礁溪到頭城 Jiaoxi to Toucheng")).toEqual([]);
+    expect(travelItineraryIssues("宜蘭到羅東\nYilan to Luodong\n礁溪到頭城\nJiaoxi to Toucheng")).toEqual([]);
+    const definition = officialCategoryDefinition("CAT_05");
+    const issues = validateSubmit({
+      ...filled,
+      formData: { ...staff, itineraryDetail: "宜蘭到羅東" },
+    }, definition, []);
+    expect(issues.filter((issue) => issue.path === "formData.itineraryDetail")).toHaveLength(1);
+  });
+
+  it("管理端複審顯示未核複審，共用標籤仍保留未複審", () => {
+    expect(applicationStatusLabels.SECOND_REVIEW.label).toBe("未複審");
+    expect(adminApplicationStatusLabel("SECOND_REVIEW").label).toBe("未核複審");
+    expect(adminApplicationStatusLabel("FINAL_REVIEW").label).toBe("未核複審");
+    expect(adminApplicationStatusLabel("SECOND_REVIEW").tone).toBe(adminApplicationStatusLabel("FINAL_REVIEW").tone);
+    expect(adminApplicationStatusLabel("SUBMITTED").label).toBe("未初審");
+  });
+});
+
 describe("補件勾選", () => {
   it("申請類別不能要求補件", () => {
     const targets = reviewTargets(cat01DefinitionV1);
+    expect(targets.some((item) => item.key === "applicationDescription" || item.label === "申請說明")).toBe(false);
     const blocked = checkFieldReviews(ApplicationAction.REQUEST_SUPPLEMENT, targets, [
       { key: "category", needsSupplement: true, publicComment: "請改類別", internalNote: "" },
     ]);
@@ -770,5 +875,28 @@ describe("補件勾選", () => {
       { key: "organizationName", needsSupplement: true, publicComment: "請補單位名稱", internalNote: "" },
     ]);
     expect(allowed.ok).toBe(true);
+  });
+
+  it("歷史申請說明審查鍵不擋複審，未知鍵仍拒絕", () => {
+    const targets = reviewTargets(cat01DefinitionV1);
+    const historical = checkFieldReviews(ApplicationAction.PASS_SECOND, targets, [
+      { key: "applicationDescription", needsSupplement: false, publicComment: "", internalNote: "" },
+      { key: "organizationName", needsSupplement: false, publicComment: "", internalNote: "" },
+    ]);
+    expect(historical.ok).toBe(true);
+    const unknown = checkFieldReviews(ApplicationAction.PASS_SECOND, targets, [
+      { key: "meal_kitchen_01", needsSupplement: false, publicComment: "", internalNote: "" },
+    ]);
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) expect(unknown.message).toBe("有不屬於這份表單的審查項目");
+    const leftoverOnly = checkFieldReviews(ApplicationAction.REQUEST_SUPPLEMENT, targets, [
+      { key: "applicationDescription", needsSupplement: true, publicComment: "請補說明", internalNote: "" },
+    ]);
+    expect(leftoverOnly.ok).toBe(false);
+    if (!leftoverOnly.ok) expect(leftoverOnly.message).toBe("請勾選要補件的項目");
+    const siteRound = checkFieldReviews(ApplicationAction.REQUEST_SUPPLEMENT, targets, [
+      { key: "applicationDescription", needsSupplement: false, publicComment: "", internalNote: "內部" },
+    ], { siteReviewSupplement: true });
+    expect(siteRound.ok).toBe(true);
   });
 });

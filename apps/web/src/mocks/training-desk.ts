@@ -340,30 +340,14 @@ export function assertCanApply(
 ) {
   if (!actor.organizationId) return;
   if (platform?.payments) {
-    const paid = platform.payments.filter(
-      (item) => item.organizationId === actor.organizationId && item.status === "PAID" && (item.kind ?? "VERIFICATION") === "VERIFICATION",
+    const unlocked = platform.payments.filter(
+      (item) => item.organizationId === actor.organizationId
+        && item.status === "PAID"
+        && (item.kind ?? "VERIFICATION") === "VERIFICATION"
+        && (item as { pipelineUnlocked?: boolean }).pipelineUnlocked === true,
     );
-    if (!paid.length) throw new ClientError("請先完成方案付款與核帳後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
-    // 必須是「該筆已核帳付款」對到的 PREPARED 合約；不可 paymentId 空或跨案湊合。
-    const preparedOk = paid.some((pay) =>
-      Boolean(pay.id)
-      && (platform.contracts ?? []).some(
-        (item) =>
-          item.organizationId === actor.organizationId
-          && item.status === "PREPARED"
-          && item.paymentId === pay.id,
-      ),
-    );
-    if (!preparedOk) {
-      throw new ClientError("請待承辦確認合約內容後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
-    }
+    if (!unlocked.length) throw new ClientError("請先完成方案付款、核帳與通知發送後，才能建立驗證申請", { status: 403, code: "FORBIDDEN" });
   }
-  // 建立／送件要求 PAID＋PREPARED；業者端簽約須等核定後確認效期並發出。
-  const policy = policyOf(data);
-  const status = basicStatus(data, actor);
-  const passed = Boolean(status.requiredComplete);
-  const gate = canStartVerificationApplication({ requireBasicBeforeApply: policy.requireBasicBeforeApply, basicPassed: passed });
-  if (!gate.ok) throw new ClientError(gate.message, { status: 403, code: "BASIC_TRAINING_REQUIRED" });
 }
 
 export function trainingDesk(data: Data, actor: Actor, canManageTraining: boolean) {

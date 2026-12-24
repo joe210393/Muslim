@@ -35,6 +35,10 @@ export const loginRequestSchema = z.object({
   password: z.string().min(1).max(72),
 });
 
+export const demoSwitchRequestSchema = z.object({
+  email: z.string().trim().email().max(320),
+});
+
 export const forgotPasswordRequestSchema = z.object({
   email: z.string().trim().email(),
 });
@@ -86,6 +90,7 @@ export const csrfResponseSchema = z.object({
 
 export type RegisterRequest = z.infer<typeof registerRequestSchema>;
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
+export type DemoSwitchRequest = z.infer<typeof demoSwitchRequestSchema>;
 export type ForgotPasswordRequest = z.infer<typeof forgotPasswordRequestSchema>;
 export type ResetPasswordRequest = z.infer<typeof resetPasswordRequestSchema>;
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;

@@ -36,8 +36,9 @@ import {
   quizMailInviteSendSchema,
   quizMailStartSchema,
   quizMailSubmitSchema,
-  isCourseSessionEnded,
+  evaluateCertificateEligibility,
   maxCompletionNomineesForDelivery,
+  TRAINING_GENERAL_CATEGORY_ID,
   TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY,
   quizPassedByCount,
   scoreBasicQuiz,
@@ -50,7 +51,9 @@ import {
   canViewApplication,
   commentRequirement,
   customerNotice,
-  siteReviewAtFromDateSlot,
+  siteResultPublishedToApplicant,
+  formatSiteReviewSchedule,
+  resolveSiteReviewAt,
   DEFAULT_MAIL_TEMPLATES,
   renewalNotice,
   isMailTemplateKey,
@@ -63,7 +66,6 @@ import {
   contractCertificateTermMismatch,
   contractFillSnapshotSchema,
   contractTermDateIssue,
-  issuePreparedContractSchema,
   refillContractBodyFields,
   taipeiDateString,
   resolveRenewalOutcome,
@@ -71,6 +73,9 @@ import {
   daysUntilDateOnly,
   CONTRACT_RENEWAL_WINDOW_DAYS,
   checkFieldReviews,
+  isSiteReviewSupplementRound,
+  siteReviewSupplementPublicComment,
+  SECOND_REVIEW_FORMS,
   reviewTargets,
   ATTACHMENT_MIME_TYPES,
   detectAttachmentSignature,
@@ -97,10 +102,19 @@ import {
   normalizeCategoryStaffMap,
   normalizeMuslimTeam,
   organizationDocumentLabelSchema,
+  organizationPatchSchema,
   validateCategoryStaffForCode,
   attachmentIsVisible,
   parseCategoryDefinition,
   siteCheckAcknowledged,
+  siteCheckItemSigned,
+  SECOND_REVIEW_META_KEYS,
+  applyInspectionDateWrite,
+  applySiteReviewItemWrites,
+  isOfficialSecondReviewItemKey,
+  isSecondReviewMetaKey,
+  selectSecondReviewForms,
+  usesLegacyAttachmentSiteChecks,
   remainingSeats,
   resolveTransition,
   sha256Hex,
@@ -110,6 +124,17 @@ import {
   validateCourseDraft,
   validateDraft,
   validateSubmit,
+  canonicalApplicationContent,
+  extraInviteQuota,
+  extraRosterMembers,
+  findInvitesForMember,
+  requiredRosterMembers,
+  duplicateRosterEmailIssues,
+  syncRequiredRosterFromStaff,
+  planWizardCardNeedsKitchenStaff,
+  planWizardCardNeedsLodgingStaff,
+  normalizeRosterEmail,
+  quizMailRetakeSendSchema,
   certificationValidity,
   consecutiveValidityFromEnd,
   renewalCertificateStartIssue,
@@ -129,8 +154,8 @@ import {
   DEFAULT_CONTRACT_TITLE,
   ensureContractHtml,
   upgradeOfficialContractRemittance,
-  applyContractTermDatesToBody,
-  applyContractRemittanceToBody,
+  prepareBlankIssuedContractBody,
+  ensureIssuedContractRemittance,
   buildCertificateFillValues,
   fillCertificateHtml,
   findCertificateTemplateDef,
@@ -138,13 +163,16 @@ import {
   needsProductAnnex,
   parseProductAnnex,
   productAnnexFromFormData,
+  productAnnexWrapsForIssue,
   parseCsv,
   rowsToObjects,
-  isServiceUnlocked,
+  officialExamBlockReason,
+  applicantVisiblePublicComment,
   type CertificateTemplateKey,
   type DemoDataset,
 } from "@mf/contracts";
 import { ClientError, type Services } from "../services/types";
+import { signatureHasContinuousInk } from "../lib/signature-ink";
 import {
   accessSettings,
   adminContracts,
@@ -154,7 +182,11 @@ import {
   contractOf,
   createInitialPlatform,
   assertMockServiceUnlocked,
+  mockOrganizationPipelineUnlocked,
   confirmReconciliation,
+  saveAccountingContractDraft,
+  confirmAccountingContract,
+  sendAccountingNotice,
   confirmTrainingReconciliation,
   createPlan,
   createWizardCategory,
@@ -223,6 +255,7 @@ import {
   updateIntegration,
   uploadEntryImage,
   uploadSiteImage,
+  presentPayment,
   type PlatformState,
 } from "./platform";
 import { assertCanApply, ensureTrainingData, trainingDesk } from "./training-desk";
@@ -270,7 +303,7 @@ function ensureSiteReview(state: State) {
       app.status === ApplicationStatus.FINAL_REVIEW ||
       app.status === ApplicationStatus.APPROVED ||
       app.status === ApplicationStatus.REJECTED ||
-      (app.status === ApplicationStatus.NEED_SUPPLEMENT && app.resumeStatus !== ApplicationStatus.INITIAL_REVIEW && app.resumeStatus !== null);
+      ((app.status === ApplicationStatus.NEED_SUPPLEMENT || app.status === ApplicationStatus.SUPPLEMENT_REVIEW) && app.resumeStatus !== ApplicationStatus.INITIAL_REVIEW && app.resumeStatus !== null);
     if (pastInitial && !app.siteReviewerId && app.assignedToId) app.siteReviewerId = app.assignedToId;
     if (pastInitial && app.siteReviewerId && !app.siteReviewScheduledAt) {
       app.siteReviewScheduledAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
@@ -606,9 +639,54 @@ function mockRenewalPrior(state: State, app: DemoDataset["applications"][number]
   };
 }
 
+function mockCertificateEligibility(state: State, app: DemoDataset["applications"][number]) {
+  const org = state.data.organizations.find((item) => item.id === app.organizationId);
+  const payment = (state.platform.payments ?? []).find((row) => row.caseNo === app.applicationNo);
+  const docs = state.platform.organizationDocuments ?? [];
+  const invites = state.data.quizMailInvites ?? [];
+  return evaluateCertificateEligibility({
+    roster: payment?.applicantSnapshot?.examRoster ?? [],
+    records: invites
+      .filter((row) => row.paymentId === payment?.id || row.applicationId === app.id)
+      .map((row) => ({
+        email: row.recipientEmail,
+        nameZh: row.nameZh,
+        passed: row.passed,
+        paymentId: row.paymentId,
+        applicationId: row.applicationId,
+        wizardCardId: row.wizardCardId,
+        rosterMemberId: row.rosterMemberId,
+        roleKey: row.roleKey,
+      })),
+    paymentId: payment?.id ?? null,
+    applicationId: app.id,
+    wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? null,
+    organization: org ?? {},
+    promoPhotoCount: docs.filter((row) => row.organizationId === app.organizationId && row.kind === "PROMO_PHOTO").length,
+    hasBusinessRegistration: docs.some((row) => row.organizationId === app.organizationId && row.kind === "BUSINESS_REGISTRATION"),
+    hasIndustryLicense: docs.some((row) => row.organizationId === app.organizationId && row.kind === "INDUSTRY_LICENSE"),
+  });
+}
+
+function assertMockDraftUnlocked(
+  state: State,
+  actor: DemoDataset["users"][number],
+  app: { id: string; applicationNo: string; status: string; sourceSystem?: string | null },
+  message = "請等本案通知發送成功後，才能填寫或送出驗證申請",
+) {
+  if (actor.role !== UserRole.APPLICANT) return;
+  if (app.status !== "DRAFT" || app.sourceSystem === "renewal") return;
+  const presented = (state.platform.payments ?? []).map((row) => presentPayment(row, state.platform, state.data));
+  const payment = presented.find((row) => row.linkedApplicationId === app.id || row.caseNo === app.applicationNo);
+  if (payment && payment.pipelineUnlocked !== true) {
+    throw new ClientError(message, { status: 403, code: "FORBIDDEN" });
+  }
+}
+
 function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]) {
   const app = state.data.applications.find((item) => item.id === id);
   if (!app || !canViewApplication(viewer, app)) throw new ClientError("找不到案件", { status: 404, code: "NOT_FOUND" });
+  assertMockDraftUnlocked(state, viewer, app, "請等本案通知發送成功後，才能查看驗證申請");
   const org = state.data.organizations.find((item) => item.id === app.organizationId);
   const category = state.data.categories.find((item) => item.id === app.categoryId);
   const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId);
@@ -621,7 +699,7 @@ function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]
   }
   const staff = viewer.role !== UserRole.APPLICANT;
   const attachments = state.data.attachments
-    .filter((item) => item.applicationId === app.id && !item.removedAt && (staff || !item.capturedOnSite))
+    .filter((item) => item.applicationId === app.id && !item.removedAt && (staff || !item.capturedOnSite || siteResultPublishedToApplicant(app.status)))
     .map((item) => {
       const file = state.data.files.find((entry) => entry.id === item.fileId)!;
       return { id: item.id, requirementKey: item.requirementKey, fileId: item.fileId, originalName: file.originalName, mimeType: file.mimeType, sizeBytes: file.sizeBytes, capturedOnSite: Boolean(item.capturedOnSite), createdAt: item.createdAt };
@@ -637,17 +715,18 @@ function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]
     status: app.status,
     resumeStatus: app.resumeStatus ?? null,
     assignedToId: app.assignedToId,
-    assignedToName: assignee?.displayName ?? null,
+    assignedToName: assignee?.displayName ?? (state.data.events.find((event) => event.applicationId === app.id && event.action === "START_REVIEW") ? state.data.users.find((user) => user.id === state.data.events.find((event) => event.applicationId === app.id && event.action === "START_REVIEW")?.actorId)?.displayName ?? null : null),
     siteReviewerId: staff ? app.siteReviewerId ?? null : null,
-    siteReviewerName: staff ? siteReviewer?.displayName ?? null : null,
+    siteReviewerName: siteReviewer?.displayName ?? null,
     siteReviewScheduledAt: app.siteReviewScheduledAt ?? null,
-    certificateNo: state.data.certifications.find((item) => item.applicationId === app.id)?.certificateNo ?? null,
+    certificateNo: staff ? (state.data.certifications.find((item) => item.applicationId === app.id)?.certificateNo ?? null) : null,
+    certificateIssued: Boolean(state.data.certifications.find((item) => item.applicationId === app.id)),
     issuedOnDate: state.data.certifications.find((item) => item.applicationId === app.id)?.issuedOnDate ?? null,
     startsOnDate: state.data.certifications.find((item) => item.applicationId === app.id)?.startsOnDate
-      ?? state.data.certifications.find((item) => item.applicationId === app.id)?.issuedOnDate
-      ?? null,
+        ?? state.data.certifications.find((item) => item.applicationId === app.id)?.issuedOnDate
+        ?? null,
     validUntilDate: state.data.certifications.find((item) => item.applicationId === app.id)?.validUntilDate ?? null,
-    templateKey: state.data.certifications.find((item) => item.applicationId === app.id)?.templateKey ?? null,
+    templateKey: staff ? (state.data.certifications.find((item) => item.applicationId === app.id)?.templateKey ?? null) : null,
     ...mockApplicationContractFields(state, app, viewer),
     version: app.version,
     submittedAt: app.submittedAt,
@@ -706,7 +785,27 @@ function toDetail(state: State, id: string, viewer: DemoDataset["users"][number]
     consecutiveValidity: mockRenewalPrior(state, app)?.consecutiveValidity ?? null,
     attachments,
     fieldReviews: (app.fieldReviews ?? []).map((item) => ({ ...item, internalNote: viewer.role === UserRole.APPLICANT ? "" : item.internalNote })),
-    siteChecks: app.siteChecks ?? [],
+    siteChecks: viewer.role === UserRole.APPLICANT && !siteResultPublishedToApplicant(app.status) ? [] : (app.siteChecks ?? []),
+    verificationChecks: (state.platform.payments ?? []).find((row) => row.caseNo === app.applicationNo)?.applicantSnapshot?.verificationChecks ?? {},
+    ...(() => {
+      const eligibility = mockCertificateEligibility(state, app);
+      const afterPass = app.status === ApplicationStatus.APPROVED;
+      const certified = Boolean(state.data.certifications.find((item) => item.applicationId === app.id));
+      const signed = (state.platform.contracts ?? []).some((item) => item.applicationId === app.id && (item.status === "SIGNED" || item.status === "RENEWED"));
+      const reported = Boolean(app.learningReportedAt);
+      const blockers = [...eligibility.blockers];
+      if (afterPass && !certified && !reported) blockers.push("尚未回報學習完成");
+      if (afterPass && !certified && !signed) blockers.push("本案合約尚未核定用印");
+      return {
+        learningComplete: afterPass ? eligibility.learningComplete : undefined,
+        learningReportedAt: app.learningReportedAt ?? null,
+        certificateEligible: afterPass && !certified && signed && reported && eligibility.learningComplete,
+        learningBlockers: afterPass && !certified ? blockers : [],
+        examRequired: eligibility.examRequired,
+        examPassed: eligibility.examPassed,
+        examPassedNames: eligibility.examPassedNames,
+      };
+    })(),
   };
 }
 
@@ -821,6 +920,57 @@ function resolveMockQuizMailScope(state: State, actor: DemoDataset["users"][numb
   }
   if (!hasFeature(state.platform, actor.id, "training.manage")) throw new ClientError("這個帳號目前沒有此功能", { status: 403 });
   return { purpose: "OFFLINE" as const, organizationId: null as string | null };
+}
+
+function mockQuestionCategory(wizardCardId?: string | null) {
+  return wizardCardId?.trim() || TRAINING_GENERAL_CATEGORY_ID;
+}
+
+function mockIsVerificationExam(wizardCardId?: string | null) {
+  const id = wizardCardId?.trim() ?? "";
+  return Boolean(id) && id !== TRAINING_GENERAL_CATEGORY_ID;
+}
+
+function mockExamBank(
+  questions: Array<{ isActive?: boolean; wizardCardId?: string | null; track?: string | null }>,
+  exam: { wizardCardId: string; track: string },
+) {
+  return questions.filter((item) => {
+    if (item.isActive === false) return false;
+    const questionTrack = item.track || "BASIC";
+    if (questionTrack !== exam.track && questionTrack !== "BASIC") return false;
+    const card = mockQuestionCategory(item.wizardCardId);
+    if (mockIsVerificationExam(exam.wizardCardId)) return card === exam.wizardCardId;
+    return card === TRAINING_GENERAL_CATEGORY_ID;
+  });
+}
+
+function mockPaidExamCases(state: State, organizationId: string) {
+  const cases: Array<{ paymentId: string; applicationId: string | null; wizardCardId: string; caseNo: string | null; applicationStatus: string | null; contractStatus: string | null }> = [];
+  for (const payment of state.platform.payments ?? []) {
+    if (payment.organizationId !== organizationId) continue;
+    if ((payment.kind ?? "VERIFICATION") !== "VERIFICATION" || payment.status !== "PAID") continue;
+    const plan = (state.platform.plans ?? []).find((item) => item.id === payment.planId);
+    const card = payment.applicantSnapshot?.wizardCardId?.trim() || plan?.wizardCardId?.trim() || "";
+    if (!mockIsVerificationExam(card)) continue;
+    const contract = (state.platform.contracts ?? []).find((item) => item.paymentId === payment.id && item.status !== "VOID");
+    const application = (state.data.applications ?? []).find((item) => item.id === contract?.applicationId || item.applicationNo === payment.caseNo);
+    cases.push({
+      paymentId: payment.id,
+      applicationId: application?.id ?? contract?.applicationId ?? null,
+      wizardCardId: card,
+      caseNo: payment.caseNo ?? null,
+      applicationStatus: application?.status ?? null,
+      contractStatus: contract?.status ?? null,
+    });
+  }
+  return cases;
+}
+
+function mockPolicyExamCounts(policy: { courseQuizDrawCount?: number; courseQuizPassCount?: number }) {
+  const drawCount = policy.courseQuizDrawCount ?? 5;
+  const passCount = Math.max(1, Math.min(drawCount, policy.courseQuizPassCount ?? 4));
+  return { drawCount, passCount };
 }
 
 async function beginMockCourseQuiz(
@@ -1297,6 +1447,8 @@ export async function createMockServices(): Promise<Services> {
         companyScale: "",
         muslimTeam: emptyMuslimTeam(),
         categoryStaff: {},
+        promoIntroZh: null,
+        promoIntroEn: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -1349,6 +1501,8 @@ export async function createMockServices(): Promise<Services> {
         companyScale: org.companyScale ?? null,
         muslimTeam: normalizeMuslimTeam(org.muslimTeam),
         categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
+        promoIntroZh: org.promoIntroZh ?? null,
+        promoIntroEn: org.promoIntroEn ?? null,
         updatedAt: org.updatedAt,
       };
     },
@@ -1356,18 +1510,60 @@ export async function createMockServices(): Promise<Services> {
       const actor = requireActor(state);
       const org = state.data.organizations.find((item) => item.id === actor.organizationId);
       if (!org || actor.role !== UserRole.APPLICANT) throw new ClientError("不能修改業者資料", { status: 403 });
-      if (patch.muslimTeam) muslimTeamSchema.parse(patch.muslimTeam);
-      Object.assign(org, patch, {
-        ...(patch.muslimTeam ? { muslimTeam: patch.muslimTeam } : {}),
-        ...(patch.categoryStaff ? { categoryStaff: patch.categoryStaff } : {}),
+      const parsed = organizationPatchSchema.parse(patch);
+      if (parsed.muslimTeam) muslimTeamSchema.parse(parsed.muslimTeam);
+      if (parsed.categoryStaff) {
+        for (const [code, profile] of Object.entries(parsed.categoryStaff)) {
+          const issues = validateCategoryStaffForCode(code, profile, { kitchen: code === "CAT_01K" });
+          if (issues.length) throw new ClientError(issues.map((item) => item.message).join("、"));
+        }
+      }
+      Object.assign(org, parsed, {
+        ...(parsed.muslimTeam ? { muslimTeam: parsed.muslimTeam } : {}),
+        ...(parsed.categoryStaff ? { categoryStaff: parsed.categoryStaff } : {}),
         updatedAt: new Date().toISOString(),
       });
+      if (parsed.categoryStaff && actor.organizationId) {
+        const staffMap = normalizeCategoryStaffMap(org.categoryStaff);
+        for (const payment of state.platform.payments ?? []) {
+          if (payment.organizationId !== actor.organizationId) continue;
+          if (payment.applicantSnapshot?.examRosterSource !== "staff-roles") continue;
+          const application = state.data.applications.find((item) => item.applicationNo === payment.caseNo);
+          if (application && state.data.certifications.some((row) => row.applicationId === application.id)) continue;
+          const cardId = payment.applicantSnapshot.wizardCardId ?? null;
+          const staff = categoryStaffLookupKeys(payment.applicantSnapshot.categoryCode ?? "").map((key) => staffMap[key]).find(Boolean);
+          if (!staff) continue;
+          const current = payment.applicantSnapshot.examRoster ?? [];
+          const extras = extraRosterMembers(current);
+          const required = syncRequiredRosterFromStaff(current, staff, cardId, {
+            kitchen: planWizardCardNeedsKitchenStaff(cardId ?? ""),
+            lodging: planWizardCardNeedsLodgingStaff(cardId ?? ""),
+          });
+          const next = [...required, ...extras];
+          const duplicates = duplicateRosterEmailIssues(next, cardId);
+          if (duplicates.length) throw new ClientError(duplicates[0]!.message);
+          const changedIds = required.filter((member) => {
+            const prior = requiredRosterMembers(current).find((row) => row.id && row.id === member.id);
+            return Boolean(prior && member.id && normalizeRosterEmail(prior.email) !== normalizeRosterEmail(member.email));
+          }).map((member) => member.id!);
+          payment.applicantSnapshot = { ...payment.applicantSnapshot, examRoster: next };
+          if (changedIds.length) {
+            for (const invite of state.data.quizMailInvites ?? []) {
+              if (invite.paymentId === payment.id && invite.rosterMemberId && changedIds.includes(invite.rosterMemberId) && !invite.submittedAt) {
+                invite.expiresAt = new Date().toISOString();
+              }
+            }
+          }
+        }
+      }
       await save();
       return {
         ...org,
         companyScale: org.companyScale ?? null,
         muslimTeam: normalizeMuslimTeam(org.muslimTeam),
         categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
+        promoIntroZh: org.promoIntroZh ?? null,
+        promoIntroEn: org.promoIntroEn ?? null,
       };
     },
     async organizationDocuments() {
@@ -1395,13 +1591,13 @@ export async function createMockServices(): Promise<Services> {
       const actor = requireActor(state);
       if (actor.role !== UserRole.APPLICANT || !actor.organizationId) throw new ClientError("只有業者可以上傳單位檔案", { status: 403 });
       const parsedLabel = organizationDocumentLabelSchema.parse(label);
-      const resolvedKind = (kind ?? kindFromOrganizationDocumentLabel(parsedLabel)) as "BUSINESS_REGISTRATION" | "INDUSTRY_LICENSE" | "OTHER";
+      const resolvedKind = (kind ?? kindFromOrganizationDocumentLabel(parsedLabel)) as "BUSINESS_REGISTRATION" | "INDUSTRY_LICENSE" | "OTHER" | "PROMO_PHOTO";
       const resolvedLabel =
         resolvedKind === "BUSINESS_REGISTRATION" || resolvedKind === "INDUSTRY_LICENSE"
           ? labelForOrganizationDocumentKind(resolvedKind)
           : parsedLabel;
       const mine = (state.platform.organizationDocuments ?? []).filter((item) => item.organizationId === actor.organizationId);
-      if (mine.length >= 20) throw new ClientError("單位檔案最多 20 份");
+      if (mine.length >= 32) throw new ClientError("單位檔案最多 32 份");
       const bytes = new Uint8Array(await file.arrayBuffer());
       const signature = detectAttachmentSignature(bytes);
       if (!signature || !isAttachmentMimeType(file.type) || signature !== file.type || signature.startsWith("video/")) {
@@ -1457,13 +1653,21 @@ export async function createMockServices(): Promise<Services> {
     async applications(query = {}) {
       const actor = requireActor(state);
       let rows = state.data.applications.filter((app) => canViewApplication(actor, app));
-      if (query.status) rows = rows.filter((app) => app.status === query.status);
+      if (query.status === "NEED_SUPPLEMENT" && actor.role !== "APPLICANT") {
+        rows = rows.filter((app) => app.status === "SUPPLEMENT_REVIEW");
+      } else if (query.status === "SUBMITTED" && actor.role !== "APPLICANT") {
+        rows = rows.filter((app) => app.status === "SUBMITTED" || app.status === "INITIAL_REVIEW");
+      } else if (query.status === "SECOND_REVIEW" && actor.role !== "APPLICANT") {
+        rows = rows.filter((app) => app.status === "SECOND_REVIEW" || app.status === "FINAL_REVIEW");
+      } else if (query.status) {
+        rows = rows.filter((app) => app.status === query.status);
+      }
       if (query.categoryId) rows = rows.filter((app) => app.categoryId === query.categoryId);
       if (query.certification) {
         const certified = new Set(state.data.certifications.map((item) => item.applicationId));
         rows = rows.filter((app) => certified.has(app.id) === (query.certification === "issued"));
         if (query.certification === "pending") {
-          rows = rows.filter((app) => state.platform.contracts.some((item) => item.applicationId === app.id && (item.status === "SIGNED" || item.status === "RENEWED")));
+          rows = rows.filter((app) => Boolean(app.learningReportedAt) && mockCertificateEligibility(state, app).learningComplete === true);
         }
       }
       if (query.q) {
@@ -1543,12 +1747,18 @@ export async function createMockServices(): Promise<Services> {
       return { version, definition: parsed };
     },
     async application(id) {
-      return toDetail(state, id, requireActor(state));
+      const actor = requireActor(state);
+      const app = state.data.applications.find((item) => item.id === id);
+      if (app) assertMockDraftUnlocked(state, actor, app);
+      return toDetail(state, id, actor);
     },
-    async createApplication(categoryId, staffInput) {
+    async createApplication(categoryId, staffInput, paymentId) {
       const actor = requireActor(state);
       if (actor.role !== UserRole.APPLICANT || !actor.organizationId) throw new ClientError("只有業者可以建立申請", { status: 403 });
-      assertCanApply(state.data, actor, state.platform);
+      assertCanApply(state.data, actor, {
+        ...state.platform,
+        payments: (state.platform.payments ?? []).map((row) => presentPayment(row, state.platform, state.data)),
+      });
       const org = state.data.organizations.find((item) => item.id === actor.organizationId)!;
       const category = state.data.categories.find((item) => item.id === categoryId);
       const versions = state.data.formVersions.filter((item) => item.categoryId === categoryId).sort((a, b) => b.version - a.version);
@@ -1589,15 +1799,17 @@ export async function createMockServices(): Promise<Services> {
           expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil, plannedExpiresOn: row.fill?.expiresOn ?? null }),
           hasSignature: Boolean(row.signatureFileId),
           hasFace: Boolean(row.faceFileId),
-          hasPdf: Boolean(row.pdfFileId),
+          hasPdf: Boolean(row.pdfFileId || row.officialPdfFileId),
           contentRevision: row.contentRevision ?? 1,
           downloadedContentRevision: row.downloadedContentRevision ?? 0,
         };
       });
-      const platformPayments = (state.platform.payments ?? []) as PaymentItem[];
+      const platformPayments = (state.platform.payments ?? []).map((row) => presentPayment(row, state.platform, state.data));
       const planById = new Map(state.platform.plans.map((plan) => [plan.id, plan]));
       const matchingPaid = [...platformPayments]
         .filter((row) => row.organizationId === org.id && row.status === "PAID" && (row.kind ?? "VERIFICATION") === "VERIFICATION")
+        .filter((row) => row.pipelineUnlocked === true)
+        .filter((row) => !paymentId || row.id === paymentId)
         .sort((a, b) => String(b.createdAt ?? b.paidAt ?? "").localeCompare(String(a.createdAt ?? a.paidAt ?? "")))
         .find((row) => {
           const plan = planById.get(row.planId);
@@ -1610,17 +1822,15 @@ export async function createMockServices(): Promise<Services> {
           const matchesCategory = resolved === category.code
             || (category.wizardCardId != null && cardId === category.wizardCardId);
           if (!matchesCategory) return false;
-          const prepared = contracts.find((item) => item.paymentId === row.id && item.status === "PREPARED");
-          if (!prepared) return false;
           return !paymentHasActiveApplication(row.id, org.id, contracts, orgApps, platformPayments, planById);
         }) ?? null;
       if (!matchingPaid) {
         throw new ClientError(
-          "此類別沒有可新建的方案（需已核帳、承辦已確認合約內容，且尚未建立案件）。",
+          "此類別沒有可新建的方案（需通知成功發送後，且尚未建立案件）。",
           { status: 400, code: "VALIDATION_ERROR" },
         );
       }
-      const preparedContract = contracts.find((item) => item.paymentId === matchingPaid.id && item.status === "PREPARED") ?? null;
+      const preparedContract = contracts.find((item) => item.paymentId === matchingPaid.id && item.status !== "VOID") ?? null;
       const fromPayment = formDataFromVerificationChecks(
         category.code,
         matchingPaid.applicantSnapshot?.verificationChecks ?? {},
@@ -1653,8 +1863,11 @@ export async function createMockServices(): Promise<Services> {
         org.updatedAt = new Date().toISOString();
       }
       const now = new Date().toISOString();
-      const applicationNo = formatApplicationNo(taipeiYear(), state.sequence);
-      state.sequence += 1;
+      const applicationNo = matchingPaid.caseNo ?? formatApplicationNo(taipeiYear(), state.sequence);
+      if (!matchingPaid.caseNo) {
+        matchingPaid.caseNo = applicationNo;
+        state.sequence += 1;
+      }
       const createdId = crypto.randomUUID();
       const venueName = matchingPaid.applicantSnapshot?.venueName?.trim() || "";
       const renewalCaseId = matchingPaid.applicantSnapshot?.renewalCaseId;
@@ -1674,7 +1887,7 @@ export async function createMockServices(): Promise<Services> {
         categoryFormVersionId: latest.id,
         status: ApplicationStatus.DRAFT,
         resumeStatus: null,
-        assignedToId: matchingPaid.assignedOfficerId ?? null,
+        assignedToId: null,
         siteReviewerId: null,
         siteReviewScheduledAt: null,
         siteChecks: [],
@@ -1717,6 +1930,7 @@ export async function createMockServices(): Promise<Services> {
       const app = state.data.applications.find((item) => item.id === id);
       if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
       if (app.status !== ApplicationStatus.DRAFT) throw new ClientError("只有草稿可以刪除", { status: 409, code: "INVALID_TRANSITION" });
+      assertMockDraftUnlocked(state, actor, app);
       const fileIds = new Set(state.data.attachments.filter((item) => item.applicationId === id).map((item) => item.fileId));
       // 與 API 相同：先鬆綁合約，避免列表仍看到殘留綁定
       for (const row of state.platform.contracts) {
@@ -1736,6 +1950,7 @@ export async function createMockServices(): Promise<Services> {
       const app = state.data.applications.find((item) => item.id === id);
       if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
       if (!canEditApplicationContent(actor, app)) throw new ClientError("目前狀態不能修改申請內容", { status: 403 });
+      assertMockDraftUnlocked(state, actor, app);
       if (app.version !== patch.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
       if (patch.categoryId && patch.categoryId !== app.categoryId) {
         throw new ClientError("申請類別依選方案綁定，不能變更");
@@ -1743,7 +1958,7 @@ export async function createMockServices(): Promise<Services> {
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId)!;
       const next = { ...content(app), ...patch, formData: patch.formData ?? app.formData };
       const stored = content(app);
-      const contentChanged = JSON.stringify({ ...stored, declarationAccepted: undefined }) !== JSON.stringify({ ...next, declarationAccepted: undefined });
+      const contentChanged = canonicalApplicationContent({ ...stored, formData: stored.formData as Record<string, unknown> }) !== canonicalApplicationContent({ ...next, formData: next.formData as Record<string, unknown> });
       if (contentChanged) next.declarationAccepted = false;
       const issues = validateDraft(next, parseCategoryDefinition(version.definition));
       if (issues.length) throw new ClientError("資料尚未通過驗證", { fieldErrors: issues });
@@ -1763,13 +1978,29 @@ export async function createMockServices(): Promise<Services> {
       app.version += 1;
       app.updatedAt = new Date().toISOString();
       await save();
-      return { version: app.version, updatedAt: app.updatedAt };
+      return { version: app.version, updatedAt: app.updatedAt, declarationAccepted: app.declarationAccepted };
     },
     async submit(id, expectedVersion, requestId) {
       return transition(id, expectedVersion, requestId, ApplicationAction.SUBMIT);
     },
     async resubmit(id, expectedVersion, requestId) {
       return transition(id, expectedVersion, requestId, ApplicationAction.RESUBMIT);
+    },
+    async reportLearning(id, expectedVersion, _requestId) {
+      const actor = requireActor(state);
+      if (actor.role !== UserRole.APPLICANT) throw new ClientError("只有業者可以回報學習完成", { status: 403 });
+      const app = state.data.applications.find((item) => item.id === id);
+      if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
+      if (app.status !== ApplicationStatus.APPROVED) throw new ClientError("查核正式通過後才能回報學習完成", { status: 409, code: "INVALID_TRANSITION" });
+      if (app.learningReportedAt) return toDetail(state, id, actor);
+      if (app.version !== expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+      const eligibility = mockCertificateEligibility(state, app);
+      if (!eligibility.learningComplete) throw new ClientError(eligibility.blockers[0] ?? "尚未完成必要資料或測驗，不能回報", { status: 400 });
+      app.learningReportedAt = new Date().toISOString();
+      app.version += 1;
+      app.updatedAt = app.learningReportedAt;
+      await save();
+      return toDetail(state, id, actor);
     },
     async assign(id, assignedToId, expectedVersion, requestId) {
       const actor = requireActor(state);
@@ -1794,14 +2025,26 @@ export async function createMockServices(): Promise<Services> {
       if (existing) return toDetail(state, id, actor);
       const app = state.data.applications.find((item) => item.id === id);
       if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
+      if (input.action === "START_REVIEW" && app.status === ApplicationStatus.INITIAL_REVIEW && (actor.role === UserRole.ADMIN || app.assignedToId === actor.id)) {
+        return toDetail(state, id, actor);
+      }
+      if (input.action === "START_REVIEW" && app.assignedToId && app.assignedToId !== actor.id) {
+        const owner = state.data.users.find((user) => user.id === app.assignedToId);
+        throw new ClientError(`本案已由 ${owner?.displayName ?? "其他承辦"} 承接`, { status: 409, code: "VERSION_CONFLICT" });
+      }
       const decision = resolveTransition({ action: input.action as ApplicationAction, status: app.status, resumeStatus: app.resumeStatus, role: actor.role, isAssignee: app.assignedToId === actor.id, isSiteReviewer: app.siteReviewerId === actor.id, hasAssignee: Boolean(app.assignedToId) });
       if (!decision.ok) throw new ClientError(decision.message, { code: "INVALID_TRANSITION" });
       if (app.version !== input.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId);
       const reviews = input.fieldReviews ?? app.fieldReviews ?? [];
-      const checked = checkFieldReviews(input.action as ApplicationAction, reviewTargets(parseCategoryDefinition(version?.definition ?? { schemaVersion: 1, fields: [], attachmentRequirements: [], helpText: "" })), reviews);
+      const siteReviewSupplement = input.action === "REQUEST_SUPPLEMENT" && isSiteReviewSupplementRound(app.status, app.resumeStatus);
+      const definitionForReview = parseCategoryDefinition(version?.definition ?? { schemaVersion: 1, fields: [], attachmentRequirements: [], helpText: "" });
+      const checked = checkFieldReviews(input.action as ApplicationAction, reviewTargets(definitionForReview), reviews, { siteReviewSupplement });
       if (!checked.ok) throw new ClientError(checked.message, { status: 400 });
-      const publicComment = checked.publicComment ?? input.publicComment;
+      const officialLabels = new Map(SECOND_REVIEW_FORMS.flatMap((form) => form.items.map((item) => [item.id, item.label] as const)));
+      const publicComment = siteReviewSupplement
+        ? siteReviewSupplementPublicComment(input.publicComment, app.siteChecks ?? [], (key) => officialLabels.get(key) ?? definitionForReview.attachmentRequirements.find((item) => item.key === key)?.label ?? key)
+        : (checked.publicComment ?? input.publicComment);
       const requirement = commentRequirement(input.action as ApplicationAction);
       const hasInternal = Boolean(input.internalNote?.trim() || reviews.some((item) => item.internalNote.trim()));
       if (requirement === "public" && !publicComment?.trim()) throw new ClientError("請填寫公開意見");
@@ -1813,6 +2056,43 @@ export async function createMockServices(): Promise<Services> {
           (item) => item.group !== "checklist" && attachmentIsVisible(item, formData),
         );
         const checks = app.siteChecks ?? [];
+        if (!usesLegacyAttachmentSiteChecks(checks)) {
+          const category = state.data.categories.find((item) => item.id === app.categoryId);
+          const payment = (state.platform.payments ?? []).find((row) => row.caseNo === app.applicationNo);
+          const selected = selectSecondReviewForms({
+            categoryCode: category?.code,
+            wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? category?.wizardCardId,
+            formData: content(app).formData,
+            verificationChecks: payment?.applicantSnapshot?.verificationChecks,
+          });
+          if (input.action === "PASS_SECOND") {
+            const missing = selected.forms.flatMap((form) => form.items).some((item) => {
+              const check = checks.find((row) => row.key === item.id);
+              return check?.result !== "pass" && check?.result !== "fail";
+            });
+            if (missing) throw new ClientError("複審通過前，每一項檢查都要選擇合格或不合格");
+            const unsigned = selected.forms.flatMap((form) => form.items).filter((item) => !siteCheckItemSigned(checks.find((row) => row.key === item.id)));
+            if (unsigned.length) throw new ClientError(`複審通過前，請完成逐項簽名：${unsigned.map((item) => `${item.order}. ${item.label}`).join("、")}`);
+            for (const item of selected.forms.flatMap((form) => form.items)) {
+              const check = checks.find((row) => row.key === item.id);
+              if (check?.signatureDataUrl && !(await signatureHasContinuousInk(check.signatureDataUrl))) {
+                throw new ClientError(`複審通過前，請完成逐項簽名：${item.order}. ${item.label}`);
+              }
+            }
+            const orgSign = checks.find((row) => row.key === SECOND_REVIEW_META_KEYS.organizationSignature);
+            const inspectorSign = checks.find((row) => row.key === SECOND_REVIEW_META_KEYS.inspectorSignature);
+            if (!siteCheckAcknowledged(orgSign) || !siteCheckAcknowledged(inspectorSign)
+              || !(await signatureHasContinuousInk(orgSign?.signatureDataUrl ?? ""))
+              || !(await signatureHasContinuousInk(inspectorSign?.signatureDataUrl ?? ""))) {
+              throw new ClientError("複審通過前，請完成受檢單位與執行單位簽名");
+            }
+          }
+          if (input.action === "REQUEST_SUPPLEMENT" && app.status === "SECOND_REVIEW") {
+            if (!checks.some((row) => isOfficialSecondReviewItemKey(row.key) && row.result === "fail")) {
+              throw new ClientError("請先把不合格的檢查項目標出來");
+            }
+          }
+        } else {
         if (input.action === "PASS_SECOND") {
           const missing = checkable.filter((item) => {
             const check = checks.find((row) => row.key === item.key);
@@ -1820,19 +2100,20 @@ export async function createMockServices(): Promise<Services> {
           });
           if (missing.length > 0) throw new ClientError("複審通過前，每項附件都要標通過，並請業者簽名表示已告知");
         }
-        if (input.action === "REQUEST_SUPPLEMENT") {
+        if (input.action === "REQUEST_SUPPLEMENT" && app.status === "SECOND_REVIEW") {
           const failed = checks.filter((row) => row.result === "fail");
           if (failed.length === 0) throw new ClientError("請先把沒通過的附件標出來");
           if (failed.some((row) => !siteCheckAcknowledged(row))) throw new ClientError("沒通過的項目都要請業者簽名，表示已告知結果");
+        }
         }
       }
       let assignmentNote: string | null = null;
       if (input.action === "PASS_INITIAL") {
         if (!input.siteReviewDate) throw new ClientError("請選擇複審日期");
-        if (!input.siteReviewSlot) throw new ClientError("請選擇上午或下午");
+        if (!input.siteReviewTime && !input.siteReviewSlot) throw new ClientError("請選擇複審時間");
         let scheduledIso: string;
         try {
-          scheduledIso = siteReviewAtFromDateSlot(input.siteReviewDate, input.siteReviewSlot);
+          scheduledIso = resolveSiteReviewAt(input.siteReviewDate, input.siteReviewTime, input.siteReviewSlot);
         } catch (error) {
           throw new ClientError(error instanceof Error ? error.message : "複審時間格式不正確");
         }
@@ -1847,7 +2128,7 @@ export async function createMockServices(): Promise<Services> {
         if (!reviewer) throw new ClientError(input.siteReviewerId ? "複審人員須為有「複審」權限的承辦人" : "目前沒有可分派的複審承辦，請先在權限管理開通「複審」");
         app.siteReviewerId = reviewer.id;
         app.siteReviewScheduledAt = scheduledIso;
-        assignmentNote = `已分派複審：${reviewer.displayName}（預約 ${input.siteReviewDate} ${input.siteReviewSlot === "MORNING" ? "上午" : "下午"}）`;
+        assignmentNote = `已分派複審：${reviewer.displayName}（預約 ${formatSiteReviewSchedule(scheduledIso)}）`;
       }
       const now = new Date().toISOString();
       const visibleComment = [publicComment?.trim(), assignmentNote].filter(Boolean).join("\n");
@@ -1859,60 +2140,12 @@ export async function createMockServices(): Promise<Services> {
         : reviews;
       app.status = decision.toStatus;
       app.resumeStatus = decision.nextResumeStatus;
+      if (input.action === "START_REVIEW" && !app.assignedToId) app.assignedToId = actor.id;
       if (input.action === "REQUEST_SUPPLEMENT") app.declarationAccepted = false;
       app.version += 1;
       app.updatedAt = now;
       if (decision.toStatus === ApplicationStatus.APPROVED || decision.toStatus === ApplicationStatus.REJECTED) app.decidedAt = now;
-      if (input.action === "PASS_SECOND") {
-        const { contractFillSnapshotSchema, dayAfterDateOnly, refillContractBodyFields, taipeiDateLabel, certificateDefaultUntil } = await import("@mf/contracts");
-        const startsOn = mockRenewalPrior(state, app)?.consecutiveValidity.issuedOnDate ?? dayAfterDateOnly(taipeiDateLabel());
-        const months = state.platform.operationSetting?.certificateTermMonths ?? 12;
-        const { matchContractForExactLink } = await import("@mf/contracts");
-        const contract = matchContractForExactLink(
-          state.platform.contracts.filter((row) =>
-            (row.status === "PREPARED" || row.status === "ISSUED")
-            && row.organizationId === app.organizationId
-          ),
-          { applicationId: id, paymentId: state.platform.contracts.find((row) => row.applicationId === id)?.paymentId ?? null },
-        );
-        if (contract?.fill && startsOn) {
-          const parsed = contractFillSnapshotSchema.safeParse(contract.fill);
-          if (parsed.success) {
-            if (!(parsed.data.startsOn && parsed.data.expiresOn)) {
-              const startsOnValue = parsed.data.startsOn || startsOn;
-              const fill = {
-                ...parsed.data,
-                issuedOn: parsed.data.issuedOn || "",
-                startsOn: startsOnValue,
-                expiresOn: parsed.data.expiresOn || certificateDefaultUntil(startsOnValue, months),
-              };
-              const org = state.data.organizations.find((item) => item.id === app.organizationId);
-              contract.fill = fill;
-              if (contract.status !== "ISSUED") {
-                contract.body = refillContractBodyFields(contract.body, {
-                  organizationName: org?.organizationName ?? "",
-                  taxId: org?.taxId ?? "",
-                  contractNo: contract.contractNo,
-                  ...fill,
-                });
-              }
-              contract.body = applyContractTermDatesToBody(contract.body, fill);
-              contract.applicationId = contract.applicationId ?? id;
-              contract.version += 1;
-              state.data.auditLogs.unshift({
-                id: crypto.randomUUID(),
-                actorId: actor.id,
-                action: "CONTRACT_START_AFTER_SECOND_REVIEW",
-                entityType: "ContractRecord",
-                entityId: contract.id,
-                requestId: input.requestId,
-                safeChanges: { issuedOn: startsOn, applicationId: id },
-                createdAt: now,
-              });
-            }
-          }
-        }
-      }
+      // 合約正式效期改在確認用印時起算，複審通過不再寫入起迄日。
       if (decision.toStatus === ApplicationStatus.APPROVED) {
         const { matchContractForExactLink } = await import("@mf/contracts");
         const prepared = matchContractForExactLink(
@@ -1951,7 +2184,7 @@ export async function createMockServices(): Promise<Services> {
         || app.assignedToId === actor.id
         || (app.status === ApplicationStatus.SECOND_REVIEW && app.siteReviewerId === actor.id);
       if (!canMark) throw new ClientError("只有指派承辦、指定複審或管理員可以寫審查意見", { status: 403 });
-      if (app.status !== ApplicationStatus.INITIAL_REVIEW && app.status !== ApplicationStatus.SECOND_REVIEW && app.status !== ApplicationStatus.FINAL_REVIEW) {
+      if (app.status !== ApplicationStatus.INITIAL_REVIEW && app.status !== ApplicationStatus.SECOND_REVIEW && app.status !== ApplicationStatus.FINAL_REVIEW && app.status !== ApplicationStatus.SUPPLEMENT_REVIEW) {
         throw new ClientError("目前階段不能勾選補件", { status: 409 });
       }
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId);
@@ -1983,13 +2216,16 @@ export async function createMockServices(): Promise<Services> {
       const app = state.data.applications.find((item) => item.id === id);
       if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
       if (app.status !== ApplicationStatus.SECOND_REVIEW) throw new ClientError("目前不是現場複審", { code: "INVALID_TRANSITION" });
-      if (actor.role !== UserRole.ADMIN && app.siteReviewerId !== actor.id) throw new ClientError("只有指定的複審人員或管理員可以登錄現場結果", { status: 403 });
+      if (actor.role !== UserRole.ADMIN && !(hasFeature(state.platform, actor.id, "applications.site_review") || hasFeature(state.platform, actor.id, "applications.review") || hasFeature(state.platform, actor.id, "applications.decide"))) {
+        throw new ClientError("這個帳號沒有複審權限", { status: 403 });
+      }
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId);
       const requirement = parseCategoryDefinition(version?.definition ?? { schemaVersion: 1, fields: [], attachmentRequirements: [], helpText: "" }).attachmentRequirements.find((item) => item.key === input.requirementKey);
       if (!requirement || requirement.group === "checklist") throw new ClientError("這個項目不能標通過或沒通過");
       if (app.version !== input.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
       if (!input.acknowledgerName?.trim()) throw new ClientError("請填業者簽名姓名");
       if (!input.signatureDataUrl?.startsWith("data:image/png;base64,")) throw new ClientError("請業者完成手寫簽名");
+      if (!(await signatureHasContinuousInk(input.signatureDataUrl))) throw new ClientError("請業者完成手寫簽名");
       app.siteChecks = [
         ...(app.siteChecks ?? []).filter((item) => item.key !== input.requirementKey),
         {
@@ -2011,6 +2247,85 @@ export async function createMockServices(): Promise<Services> {
       await save();
       return toDetail(state, id, actor);
     },
+    async saveSiteReviewForm(id, input) {
+      const actor = requireActor(state);
+      if (!(hasFeature(state.platform, actor.id, "applications.site_review") || hasFeature(state.platform, actor.id, "applications.review") || hasFeature(state.platform, actor.id, "applications.decide"))) {
+        throw new ClientError("這個帳號目前沒有此功能", { status: 403 });
+      }
+      const app = state.data.applications.find((item) => item.id === id);
+      if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
+      if (app.status !== ApplicationStatus.SECOND_REVIEW) throw new ClientError("目前不是現場複審", { code: "INVALID_TRANSITION" });
+      if (actor.role !== UserRole.ADMIN && !(hasFeature(state.platform, actor.id, "applications.site_review") || hasFeature(state.platform, actor.id, "applications.review") || hasFeature(state.platform, actor.id, "applications.decide"))) {
+        throw new ClientError("這個帳號沒有複審權限", { status: 403 });
+      }
+      const previous = app.siteChecks ?? [];
+      if (usesLegacyAttachmentSiteChecks(previous)) throw new ClientError("這筆歷史複審仍使用舊附件檢查，不能改寫成新檢查表", { status: 409 });
+      const category = state.data.categories.find((item) => item.id === app.categoryId);
+      const payment = (state.platform.payments ?? []).find((row) => row.caseNo === app.applicationNo);
+      const selected = selectSecondReviewForms({
+        categoryCode: category?.code,
+        wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? category?.wizardCardId,
+        formData: content(app).formData,
+        verificationChecks: payment?.applicantSnapshot?.verificationChecks,
+      });
+      const allowed = new Set(selected.forms.flatMap((form) => form.items.map((item) => item.id)));
+      for (const item of input.items) {
+        if (!allowed.has(item.key)) throw new ClientError("這個檢查項目不屬於本案檢查表");
+        if (item.itemSignatureDataUrl && !(await signatureHasContinuousInk(item.itemSignatureDataUrl))) {
+          throw new ClientError("請完成手寫簽名");
+        }
+      }
+      const now = new Date().toISOString();
+      const savedItems = applySiteReviewItemWrites(previous, input.items, { id: actor.id, displayName: actor.displayName }, now);
+      if (savedItems.conflicts.length) {
+        throw new ClientError(`同一檢查項目已被其他人更新，請重新載入後再核對：${savedItems.conflicts.join("、")}`, { status: 409, code: "VERSION_CONFLICT" });
+      }
+      const savedDate = applyInspectionDateWrite(savedItems.rows, input.inspectionDate, { id: actor.id, displayName: actor.displayName }, now);
+      let next = savedDate.rows;
+      const materialChanged = savedItems.materialChanged || savedDate.materialChanged;
+      const signing = Boolean(input.organizationSignature || input.inspectorSignature);
+      if (materialChanged && !signing) {
+        next = next.map((row) => {
+          if (row.key !== SECOND_REVIEW_META_KEYS.organizationSignature && row.key !== SECOND_REVIEW_META_KEYS.inspectorSignature) return row;
+          if (!row.signatureDataUrl && !row.acknowledgedAt) return row;
+          return {
+            ...row,
+            result: undefined,
+            acknowledgedAt: undefined,
+            signatureDataUrl: undefined,
+            previousSignatures: [
+              ...(row.previousSignatures ?? []),
+              { acknowledgerName: row.acknowledgerName, signatureDataUrl: row.signatureDataUrl, acknowledgedAt: row.acknowledgedAt, invalidatedAt: now },
+            ],
+          };
+        });
+      }
+      const stamp = async (key: string, signature?: { acknowledgerName: string; signatureDataUrl: string }) => {
+        if (!signature) return;
+        if (!(await signatureHasContinuousInk(signature.signatureDataUrl))) throw new ClientError("請完成手寫簽名");
+        const existing = next.find((row) => row.key === key);
+        next = next.filter((row) => row.key !== key);
+        next.push({
+          key,
+          result: "pass",
+          acknowledgerName: signature.acknowledgerName,
+          acknowledgedAt: now,
+          signatureDataUrl: signature.signatureDataUrl,
+          previousSignatures: existing?.previousSignatures,
+          itemVersion: (existing?.itemVersion ?? 0) + 1,
+          updatedAt: now,
+          updatedById: actor.id,
+          updatedByName: actor.displayName,
+        });
+      };
+      await stamp(SECOND_REVIEW_META_KEYS.organizationSignature, input.organizationSignature);
+      await stamp(SECOND_REVIEW_META_KEYS.inspectorSignature, input.inspectorSignature);
+      app.siteChecks = next;
+      app.version += 1;
+      app.updatedAt = new Date().toISOString();
+      await save();
+      return toDetail(state, id, actor);
+    },
     async updateSiteReviewSchedule(id, input) {
       const actor = requireActor(state);
       if (!(hasFeature(state.platform, actor.id, "applications.site_review") || hasFeature(state.platform, actor.id, "applications.review") || hasFeature(state.platform, actor.id, "applications.decide"))) {
@@ -2019,15 +2334,27 @@ export async function createMockServices(): Promise<Services> {
       const app = state.data.applications.find((item) => item.id === id);
       if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
       if (app.status !== ApplicationStatus.SECOND_REVIEW) throw new ClientError("只有複審中可以調整複審時間", { code: "INVALID_TRANSITION" });
-      if (actor.role !== UserRole.ADMIN && app.siteReviewerId !== actor.id) throw new ClientError("只有指定的複審人員或管理員可以調整複審時間", { status: 403 });
+      if (actor.role !== UserRole.ADMIN && !(hasFeature(state.platform, actor.id, "applications.site_review") || hasFeature(state.platform, actor.id, "applications.review") || hasFeature(state.platform, actor.id, "applications.decide"))) {
+        throw new ClientError("這個帳號沒有複審權限", { status: 403 });
+      }
       if (app.version !== input.expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
       try {
-        app.siteReviewScheduledAt = siteReviewAtFromDateSlot(input.siteReviewDate, input.siteReviewSlot);
+        app.siteReviewScheduledAt = resolveSiteReviewAt(input.siteReviewDate, input.siteReviewTime, input.siteReviewSlot);
       } catch (error) {
         throw new ClientError(error instanceof Error ? error.message : "複審時間格式不正確");
       }
       app.version += 1;
       app.updatedAt = new Date().toISOString();
+      state.data.auditLogs.unshift({
+        id: crypto.randomUUID(),
+        actorId: actor.id,
+        action: "SITE_REVIEW_SCHEDULE_UPDATE",
+        entityType: "Application",
+        entityId: id,
+        requestId: crypto.randomUUID(),
+        safeChanges: { siteReviewScheduledAt: app.siteReviewScheduledAt },
+        createdAt: app.updatedAt,
+      });
       await save();
       return toDetail(state, id, actor);
     },
@@ -2039,10 +2366,14 @@ export async function createMockServices(): Promise<Services> {
       const app = state.data.applications.find((item) => item.id === applicationId);
       if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
       if (app.status !== ApplicationStatus.SECOND_REVIEW) throw new ClientError("目前不是現場複審", { code: "INVALID_TRANSITION" });
-      if (actor.role !== UserRole.ADMIN && app.siteReviewerId !== actor.id) throw new ClientError("只有指定的複審人員或管理員可以上傳現場照片", { status: 403 });
+      if (actor.role !== UserRole.ADMIN && !(hasFeature(state.platform, actor.id, "applications.site_review") || hasFeature(state.platform, actor.id, "applications.review") || hasFeature(state.platform, actor.id, "applications.decide"))) {
+        throw new ClientError("這個帳號沒有複審權限", { status: 403 });
+      }
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId);
       const requirement = parseCategoryDefinition(version?.definition ?? { schemaVersion: 1, fields: [], attachmentRequirements: [], helpText: "" }).attachmentRequirements.find((item) => item.key === requirementKey);
-      if (!requirement || requirement.group === "checklist") throw new ClientError("只能在送件附件項目上補現場拍攝");
+      if ((!requirement || requirement.group === "checklist") && !["hotel", "meal_kitchen", "environment", "experience", "shop", "food", "travel"].includes(requirementKey) && !requirementKey.startsWith("s:")) {
+        throw new ClientError("只能在送件附件項目、本案檢查表或逐項佐證上傳");
+      }
       const limits = attachmentLimits(state);
       if (file.size > limits.maxFileBytes) throw new ClientError(`檔案超過 ${formatByteLimit(limits.maxFileBytes)}`, { code: "FILE_TOO_LARGE" });
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -2061,18 +2392,34 @@ export async function createMockServices(): Promise<Services> {
     async events(id) {
       const actor = requireActor(state);
       toDetail(state, id, actor);
-      return state.data.events
+      const mapped = state.data.events
         .filter((event) => event.applicationId === id)
         .map((event) => ({
           id: event.id,
           action: event.action,
-          publicComment: event.publicComment,
+          publicComment: actor.role === UserRole.APPLICANT ? (applicantVisiblePublicComment(event.publicComment) || null) : event.publicComment,
           internalNote: actor.role === UserRole.APPLICANT ? null : event.internalNote,
           actorName: state.data.users.find((user) => user.id === event.actorId)?.displayName ?? "系統",
           createdAt: event.createdAt,
           fromStatus: event.fromStatus,
           toStatus: event.toStatus,
         }));
+      const scheduleEvents = state.data.auditLogs
+        .filter((row) => row.action === "SITE_REVIEW_SCHEDULE_UPDATE" && row.entityId === id)
+        .map((row) => {
+          const changes = row.safeChanges && typeof row.safeChanges === "object" ? row.safeChanges as { siteReviewScheduledAt?: string | null } : {};
+          return {
+            id: row.id,
+            action: "SITE_REVIEW_SCHEDULE_UPDATE",
+            publicComment: `預約改為 ${formatSiteReviewSchedule(changes.siteReviewScheduledAt)}`,
+            internalNote: null,
+            actorName: state.data.users.find((user) => user.id === row.actorId)?.displayName ?? "系統",
+            createdAt: row.createdAt,
+            fromStatus: "SECOND_REVIEW",
+            toStatus: "SECOND_REVIEW",
+          };
+        });
+      return [...mapped, ...scheduleEvents].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     },
     async submissions(id) {
       const actor = requireActor(state);
@@ -2085,6 +2432,7 @@ export async function createMockServices(): Promise<Services> {
       const actor = requireActor(state);
       const app = state.data.applications.find((item) => item.id === applicationId);
       if (!app || !canEditApplicationContent(actor, app)) throw new ClientError("找不到可編輯的案件", { status: 404 });
+      assertMockDraftUnlocked(state, actor, app);
       const version = state.data.formVersions.find((item) => item.id === app.categoryFormVersionId)!;
       const definition = parseCategoryDefinition(version.definition);
       const requirement = definition.attachmentRequirements.find((item) => item.key === requirementKey);
@@ -2113,6 +2461,7 @@ export async function createMockServices(): Promise<Services> {
       const actor = requireActor(state);
       const app = state.data.applications.find((item) => item.id === applicationId);
       if (!app || !canEditApplicationContent(actor, app)) throw new ClientError("找不到可編輯的案件", { status: 404 });
+      assertMockDraftUnlocked(state, actor, app);
       const attachment = state.data.attachments.find((item) => item.id === attachmentId && item.applicationId === applicationId && !item.removedAt);
       if (!attachment) throw new ClientError("找不到附件", { status: 404 });
       if (attachment.capturedOnSite) throw new ClientError("不能移除現場拍攝的照片", { status: 403 });
@@ -2146,7 +2495,7 @@ export async function createMockServices(): Promise<Services> {
         initialReview: count(ApplicationStatus.INITIAL_REVIEW),
         secondReview: count(ApplicationStatus.SECOND_REVIEW),
         finalReview: count(ApplicationStatus.FINAL_REVIEW),
-        needSupplement: count(ApplicationStatus.NEED_SUPPLEMENT),
+        needSupplement: count(ApplicationStatus.SUPPLEMENT_REVIEW),
         approved: count(ApplicationStatus.APPROVED),
         rejected: count(ApplicationStatus.REJECTED),
         upcomingCourses: upcoming.length,
@@ -2433,8 +2782,14 @@ export async function createMockServices(): Promise<Services> {
     },
     async certifications() {
       const actor = requireActor(state);
+      if (actor.role === UserRole.APPLICANT) {
+        if (!actor.organizationId) throw new ClientError("這個帳號沒有所屬業者", { status: 403, code: "FORBIDDEN" });
+        return state.data.certifications
+          .filter((item) => state.data.applications.find((app) => app.id === item.applicationId)?.organizationId === actor.organizationId)
+          .map((item) => presentCertification(state, item));
+      }
       return state.data.certifications
-        .filter((item) => state.data.applications.find((app) => app.id === item.applicationId)?.organizationId === actor.organizationId || actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER)
+        .filter((item) => actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER)
         .map((item) => presentCertification(state, item));
     },
     async saveCertification(applicationId, input) {
@@ -2444,22 +2799,22 @@ export async function createMockServices(): Promise<Services> {
       if (!app || app.status !== ApplicationStatus.APPROVED) throw new ClientError("只有已核定案件可以登錄證書", { code: "INVALID_TRANSITION" });
       const signedContract = state.platform.contracts.find((item) => item.applicationId === applicationId && (item.status === "SIGNED" || item.status === "RENEWED"));
       if (!signedContract) throw new ClientError("請先完成簽約確認後再核發證書", { status: 409, code: "INVALID_TRANSITION" });
-      const fill = contractFillSnapshotSchema.safeParse(signedContract.fill);
-      const startsOnDate = fill.success ? plannedStartsOnFromFill(fill.data) : null;
-      const validUntilDate = fill.success ? plannedExpiresOnFromFill(fill.data) : null;
       const currentCert = state.data.certifications.find((item) => item.applicationId === applicationId);
+      const takenNo = state.data.certifications.find((item) => item.certificateNo === input.certificateNo && item.applicationId !== applicationId);
+      if (takenNo) throw new ClientError("此證書編號已使用，請更換編號。", { status: 409, code: "VERSION_CONFLICT" });
+      if (!currentCert) {
+        const eligibility = mockCertificateEligibility(state, app);
+        if (!eligibility.learningComplete) throw new ClientError(eligibility.blockers[0] ?? "尚未完成考試或單位資料，不能發證", { status: 409, code: "INVALID_TRANSITION" });
+        if (!app.learningReportedAt) throw new ClientError("業者尚未回報學習完成，不能發證", { status: 409, code: "INVALID_TRANSITION" });
+      }
       if (currentCert) {
         const storedStartsOn = currentCert.startsOnDate || currentCert.issuedOnDate;
         if (input.startsOnDate && input.startsOnDate !== storedStartsOn) throw new ClientError("已核發證書的生效日期不可直接修改", { status: 409, code: "VALIDATION_ERROR" });
         if (input.validUntilDate && input.validUntilDate !== currentCert.validUntilDate) throw new ClientError("已核發證書的到期日期不可直接修改", { status: 409, code: "VALIDATION_ERROR" });
-      } else {
-        if (!startsOnDate || !validUntilDate) throw new ClientError("已簽署合約缺少生效日或到期日，不能核發證書", { status: 409, code: "INVALID_TRANSITION" });
-        if (input.startsOnDate && input.startsOnDate !== startsOnDate) throw new ClientError("證書生效日期必須與已簽署合約一致", { status: 409, code: "VALIDATION_ERROR" });
-        if (input.validUntilDate && input.validUntilDate !== validUntilDate) throw new ClientError("證書到期日期必須與已簽署合約一致", { status: 409, code: "VALIDATION_ERROR" });
-        if (validUntilDate < taipeiDateString()) throw new ClientError("合約已到期，不能直接核發新的有效證書", { status: 409, code: "INVALID_TRANSITION" });
       }
-      const resolvedStartsOn = currentCert ? (currentCert.startsOnDate || currentCert.issuedOnDate) : startsOnDate!;
-      const resolvedUntil = currentCert ? currentCert.validUntilDate : validUntilDate!;
+      const resolvedStartsOn = currentCert ? (currentCert.startsOnDate || currentCert.issuedOnDate) : (input.startsOnDate || input.issuedOnDate);
+      const resolvedUntil = currentCert ? currentCert.validUntilDate : (input.validUntilDate || "");
+      if (!resolvedUntil) throw new ClientError("請選擇證書到期日", { status: 400, code: "VALIDATION_ERROR" });
       const issues = validateCertificationDates(input.issuedOnDate, resolvedUntil);
       if (issues.length) throw new ClientError("證書日期不正確", { fieldErrors: issues });
       const renewal = mockRenewalPrior(state, app);
@@ -2576,7 +2931,10 @@ export async function createMockServices(): Promise<Services> {
         || app.organizationId === actor.organizationId;
       if (!canSee) throw new ClientError("沒有權限下載此文件", { status: 403 });
       const cert = state.data.certifications.find((row) => row.applicationId === applicationId);
-      if (kind === "site-review" && app.status !== "APPROVED" && !cert) {
+      if (kind === "site-review" && actor.role === UserRole.APPLICANT && !siteResultPublishedToApplicant(app.status)) {
+        throw new ClientError("查核結果尚未正式通過，不能下載");
+      }
+      if (kind === "site-review" && actor.role !== UserRole.APPLICANT && app.status !== "APPROVED" && app.status !== "FINAL_REVIEW") {
         throw new ClientError("查核通過後才可下載查核結果");
       }
       if (kind === "application" && app.status === "DRAFT") {
@@ -2593,11 +2951,8 @@ export async function createMockServices(): Promise<Services> {
       if (!item?.bodyHtml) throw new ClientError("尚未發證或沒有證書內容");
       const app = state.data.applications.find((row) => row.id === applicationId);
       if (!app) throw new ClientError("找不到案件");
-      const canSee =
-        actor.role === UserRole.ADMIN
-        || actor.role === UserRole.CASE_OFFICER
-        || app.organizationId === actor.organizationId;
-      if (!canSee) throw new ClientError("沒有權限下載此證書", { status: 403 });
+      const staff = actor.role === UserRole.ADMIN || actor.role === UserRole.CASE_OFFICER;
+      if (!staff) throw new ClientError("找不到證書", { status: 404, code: "NOT_FOUND" });
       const def = item.templateKey ? findCertificateTemplateDef(item.templateKey) : null;
       const title = def?.titleZh ?? "驗證許可證明書";
       const template = item.templateKey
@@ -2618,6 +2973,7 @@ export async function createMockServices(): Promise<Services> {
         annex: annex
           ? { organizationName: app.organizationNameSnapshot || state.data.organizations.find((org) => org.id === app.organizationId)?.organizationName || "", items: annex.items }
           : null,
+        wrapAnnex: productAnnexWrapsForIssue(item.issuedOnDate),
       });
       return { blob: new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" }), name: `${item.certificateNo}.pdf` };
     },
@@ -2659,7 +3015,13 @@ export async function createMockServices(): Promise<Services> {
     },
     async organizations(q) {
       if (!hasFeature(state.platform, requireActor(state).id, "users.manage")) throw new ClientError("這個帳號目前沒有此功能", { status: 403 });
-      return state.data.organizations.filter((org) => !q || org.organizationName.includes(q) || org.taxId.includes(q));
+      return state.data.organizations
+        .filter((org) => !q || org.organizationName.includes(q) || org.taxId.includes(q))
+        .map((org) => ({
+          ...org,
+          promoIntroZh: org.promoIntroZh ?? null,
+          promoIntroEn: org.promoIntroEn ?? null,
+        }));
     },
     async organizationProfile(lookup) {
       const actor = requireActor(state);
@@ -2694,6 +3056,8 @@ export async function createMockServices(): Promise<Services> {
           companyScale: org.companyScale ?? null,
           muslimTeam: normalizeMuslimTeam(org.muslimTeam),
           categoryStaff: normalizeCategoryStaffMap(org.categoryStaff),
+          promoIntroZh: org.promoIntroZh ?? null,
+          promoIntroEn: org.promoIntroEn ?? null,
           createdAt: org.createdAt,
           updatedAt: org.updatedAt,
         },
@@ -2705,7 +3069,7 @@ export async function createMockServices(): Promise<Services> {
           contractNo: row.contractNo,
           title: row.title,
           status: row.status,
-          hasPdf: Boolean(row.pdfFileId),
+          hasPdf: Boolean(row.pdfFileId || row.officialPdfFileId),
         })),
         certifications: state.data.certifications
           .filter((item) => apps.some((app) => app.id === item.applicationId))
@@ -2762,6 +3126,30 @@ export async function createMockServices(): Promise<Services> {
     },
     async confirmReconciliation(input) {
       const saved = confirmReconciliation(state.platform, requireActor(state), state.data, input);
+      await save();
+      return saved;
+    },
+    async saveAccountingContractDraft(input) {
+      const saved = saveAccountingContractDraft(state.platform, requireActor(state), state.data, input.paymentId, {
+        bodySnapshot: input.bodySnapshot,
+        expectedVersion: input.expectedVersion,
+      });
+      await save();
+      return saved;
+    },
+    async confirmAccountingContract(input) {
+      const saved = confirmAccountingContract(state.platform, requireActor(state), state.data, input.paymentId, {
+        bodySnapshot: input.bodySnapshot,
+        expectedVersion: input.expectedVersion,
+      });
+      await save();
+      return saved;
+    },
+    async sendAccountingNotice(input) {
+      const saved = sendAccountingNotice(state.platform, requireActor(state), input.paymentId, {
+        body: input.body,
+        subject: input.subject,
+      });
       await save();
       return saved;
     },
@@ -2887,6 +3275,8 @@ export async function createMockServices(): Promise<Services> {
               companyScale: "",
               muslimTeam: emptyMuslimTeam(),
               categoryStaff: {},
+              promoIntroZh: null,
+              promoIntroEn: null,
               createdAt: now,
               updatedAt: now,
             });
@@ -3343,6 +3733,26 @@ export async function createMockServices(): Promise<Services> {
       await save();
       return beginMockCourseQuiz(state, invite.enrollmentId, { drawCount: invite.drawCount, passCount: invite.passCountSnapshot });
     },
+    async completionRosterPrefill() {
+      requireActor(state);
+      return { members: [], sourceApplicationId: null, reason: "manual" as const };
+    },
+    async listHourProofs() {
+      const actor = requireActor(state);
+      if (actor.role !== UserRole.APPLICANT || !actor.organizationId) throw new ClientError("只有業者可查看時數證明", { status: 403 });
+      return [];
+    },
+    async hourProofDocument() {
+      throw new ClientError("找不到證明", { status: 404, code: "NOT_FOUND" });
+    },
+    async listQuizProofs() {
+      const actor = requireActor(state);
+      if (actor.role !== UserRole.APPLICANT || !actor.organizationId) throw new ClientError("只有業者可查看核發證明", { status: 403 });
+      return [];
+    },
+    async quizProofDocument() {
+      throw new ClientError("找不到證明", { status: 404, code: "NOT_FOUND" });
+    },
     async listCourseCompletionNominees(enrollmentId) {
       const actor = requireActor(state);
       const enrollment = state.data.enrollments.find((item) => item.id === enrollmentId && item.userId === actor.id);
@@ -3406,7 +3816,7 @@ export async function createMockServices(): Promise<Services> {
       const isOnline = delivery === "ONLINE";
       const existing = store.filter((row) => row.enrollmentId === enrollmentId);
       const issued = existing.filter((row) => row.certificateIssuedAt);
-      const issuedByEmail = new Map(issued.map((row) => [row.email.toLowerCase(), row]));
+      const issuedByPerson = new Map(issued.map((row) => [`${row.nameZh.trim()}|${row.email.toLowerCase()}`, row]));
       if (!isOnline && issued.length > 0) {
         throw new ClientError("這筆報名已寄出完課證明，不可再改名單");
       }
@@ -3426,14 +3836,14 @@ export async function createMockServices(): Promise<Services> {
             : `實體課程學員名單最多 ${maxNominees} 人`,
         );
       }
-      const incomingEmails = new Set(parsed.map((item) => item.email));
-      if (incomingEmails.size !== parsed.length) throw new ClientError("學員 Email 不可重複");
+      const incomingPeople = new Set(parsed.map((item) => `${item.nameZh.trim()}|${item.email}`));
+      if (incomingPeople.size !== parsed.length) throw new ClientError("同一人不可重複列入名單");
       for (const row of issued) {
-        if (!incomingEmails.has(row.email.toLowerCase())) {
+        if (!incomingPeople.has(`${row.nameZh.trim()}|${row.email.toLowerCase()}`)) {
           throw new ClientError(`已發證明的學員（${row.nameZh}）不可移除`);
         }
       }
-      if (isOnline && issued.length >= maxNominees && parsed.some((item) => !issuedByEmail.has(item.email))) {
+      if (isOnline && issued.length >= maxNominees && parsed.some((item) => !issuedByPerson.has(`${item.nameZh.trim()}|${item.email}`))) {
         throw new ClientError(`本帳號本課已滿 ${maxNominees} 人，不可再新增`);
       }
       if (!isOnline) {
@@ -3447,17 +3857,11 @@ export async function createMockServices(): Promise<Services> {
         }
       }
       const now = new Date();
-      const courseEnded = isCourseSessionEnded({
-        delivery,
-        selfPaced: Boolean((course as { selfPaced?: boolean }).selfPaced),
-        endsAt: course.endsAt,
-        nowIso: now.toISOString(),
-      });
       const keep = store.filter((row) => row.enrollmentId !== enrollmentId || Boolean(row.certificateIssuedAt));
       store.length = 0;
       store.push(...keep);
       const created = parsed
-        .filter((nominee) => !issuedByEmail.has(nominee.email))
+        .filter((nominee) => !issuedByPerson.has(`${nominee.nameZh.trim()}|${nominee.email}`))
         .map((nominee) => ({
           id: crypto.randomUUID(),
           enrollmentId,
@@ -3469,50 +3873,14 @@ export async function createMockServices(): Promise<Services> {
           jobTitle: nominee.jobTitle,
           phone: nominee.phone,
           email: nominee.email,
-          attended: courseEnded && isOnline,
-          attendedAt: courseEnded && isOnline ? now.toISOString() : null as string | null,
-          recognizedMinutes: courseEnded && isOnline ? (course.durationMinutes ?? 0) : 0,
-          certificateNo: courseEnded ? `MF-COURSE-MOCK-${crypto.randomUUID().slice(0, 8).toUpperCase()}` : null,
-          certificateIssuedAt: courseEnded ? now.toISOString() : null,
+          attended: false,
+          attendedAt: null as string | null,
+          recognizedMinutes: 0,
+          certificateNo: null,
+          certificateIssuedAt: null,
           createdAt: now.toISOString(),
         }));
       store.push(...created);
-      // 實體課結束送名單可附考題；線上完課證明不附考題（考試請另邀）。
-      if (courseEnded && !isOnline) {
-        state.data.quizMailInvites ??= [];
-        const policy = state.data.trainingPolicy ?? { courseQuizDrawCount: 10, courseQuizPassCount: 8 };
-        const drawCount = policy.courseQuizDrawCount ?? 10;
-        const passCount = policy.courseQuizPassCount ?? 8;
-        for (const nominee of created) {
-          const token = crypto.randomUUID().replaceAll("-", "");
-          state.data.quizMailInvites.push({
-            id: crypto.randomUUID(),
-            tokenHash: `mock-${token}`,
-            purpose: "ONLINE",
-            track: course.track ?? "BASIC",
-            wizardCardId: course.wizardCardId ?? "general",
-            organizationId: actor.organizationId!,
-            recipientEmail: nominee.email,
-            drawCount,
-            passCountSnapshot: passCount,
-            nameZh: null,
-            nameEn: null,
-            passed: null,
-            correctCount: null,
-            assembled: false,
-            certificateNo: null,
-            certificateIssuedAt: null,
-            expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-            enteredAt: null,
-            startedAt: null,
-            submittedAt: null,
-            createdById: actor.id,
-            createdAt: now.toISOString(),
-            drawnQuestionIds: [],
-            answers: null,
-          } as never);
-        }
-      }
       await save();
       const all = store
         .filter((row) => row.enrollmentId === enrollmentId)
@@ -3716,6 +4084,13 @@ export async function createMockServices(): Promise<Services> {
       const course = state.data.courses.find((item) => item.id === courseId);
       if (!course) throw new ClientError("找不到課程", { status: 404 });
       if ((course.delivery ?? "OFFLINE") !== "OFFLINE") throw new ClientError("只有線下課程可在學員資料表勾選出席");
+      const { offlineAttendanceGate } = await import("@mf/contracts");
+      const gate = offlineAttendanceGate({
+        startsAt: course.startsAt,
+        endsAt: course.endsAt,
+        nowIso: new Date().toISOString(),
+      });
+      if (!gate.canAttend) throw new ClientError(gate.message ?? "課程尚未開始，不能登錄出席");
       const publicStore = ((state.data as { coursePublicRegistrations?: Array<{
         id: string;
         courseId: string;
@@ -3731,10 +4106,10 @@ export async function createMockServices(): Promise<Services> {
       }> }).coursePublicRegistrations ?? []);
       const publicRow = publicStore.find((row) => row.id === nomineeId && row.courseId === courseId);
       if (publicRow) {
-        if (!publicRow.attended) {
+        if (!publicRow.attended || (gate.canRecognize && publicRow.recognizedMinutes <= 0)) {
           publicRow.attended = true;
-          publicRow.attendedAt = new Date().toISOString();
-          publicRow.recognizedMinutes = course.durationMinutes ?? 0;
+          publicRow.attendedAt = publicRow.attendedAt ?? new Date().toISOString();
+          publicRow.recognizedMinutes = gate.canRecognize ? (course.durationMinutes ?? 0) : 0;
           await save();
         }
         return {
@@ -3776,12 +4151,12 @@ export async function createMockServices(): Promise<Services> {
       const store = ((state.data as { courseCompletionNominees?: NomineeRow[] }).courseCompletionNominees ??= []);
       const nominee = store.find((row) => row.id === nomineeId && row.courseId === courseId);
       if (!nominee) throw new ClientError("找不到學員", { status: 404 });
-      if (!nominee.attended) {
+      if (!nominee.attended || (gate.canRecognize && (nominee.recognizedMinutes ?? 0) <= 0)) {
         const now = new Date().toISOString();
         nominee.attended = true;
-        nominee.attendedAt = now;
-        nominee.recognizedMinutes = course.durationMinutes;
-        if (!nominee.certificateIssuedAt) {
+        nominee.attendedAt = nominee.attendedAt ?? now;
+        nominee.recognizedMinutes = gate.canRecognize ? course.durationMinutes : 0;
+        if (gate.canRecognize && !nominee.certificateIssuedAt) {
           nominee.certificateNo = nominee.certificateNo ?? `MF-COURSE-MOCK-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
           nominee.certificateIssuedAt = now;
           state.data.quizMailInvites ??= [];
@@ -3833,14 +4208,84 @@ export async function createMockServices(): Promise<Services> {
         createdAt: nominee.createdAt,
       };
     },
+    async correctCourseNomineeAttendance(courseId, nomineeId, input) {
+      const actor = requireActor(state);
+      if (actor.role === UserRole.APPLICANT) throw new ClientError("沒有課程管理權限", { status: 403 });
+      if (!input.reason.trim()) throw new ClientError("請填寫更正原因");
+      const store = ((state.data as { courseCompletionNominees?: Array<{ id: string; courseId: string; attended?: boolean; attendedAt?: string | null; recognizedMinutes?: number }> }).courseCompletionNominees ?? []);
+      const nominee = store.find((row) => row.id === nomineeId && row.courseId === courseId);
+      if (!nominee) throw new ClientError("找不到學員", { status: 404 });
+      nominee.attended = false;
+      nominee.attendedAt = null;
+      nominee.recognizedMinutes = 0;
+      await save();
+      const full = ((state.data as { courseCompletionNominees?: Array<{
+        id: string;
+        enrollmentId: string;
+        courseId: string;
+        nameZh: string;
+        nameEn: string;
+        organizationUnit?: string;
+        jobTitle?: string;
+        phone?: string;
+        email: string;
+        attended?: boolean;
+        attendedAt?: string | null;
+        recognizedMinutes?: number;
+        certificateNo: string | null;
+        certificateIssuedAt: string | null;
+        createdAt: string;
+      }> }).courseCompletionNominees ?? []).find((row) => row.id === nomineeId && row.courseId === courseId)!;
+      return {
+        id: full.id,
+        enrollmentId: full.enrollmentId,
+        courseId: full.courseId,
+        nameZh: full.nameZh,
+        nameEn: full.nameEn,
+        organizationUnit: full.organizationUnit ?? "",
+        jobTitle: full.jobTitle ?? "",
+        phone: full.phone ?? "",
+        email: full.email,
+        attended: false,
+        attendedAt: null,
+        recognizedMinutes: 0,
+        certificateNo: full.certificateNo,
+        certificateIssuedAt: full.certificateIssuedAt,
+        createdAt: full.createdAt,
+      };
+    },
+    async previewCourseRosterQuizInvites(courseId, input) {
+      const roster = await this.courseRosterStats(courseId);
+      const emails = (input.emails?.length ? input.emails : roster.map((row) => row.email)).map((email) => email.trim().toLowerCase());
+      const pending = [];
+      const alreadySent = [];
+      const ineligible = [];
+      for (const email of emails) {
+        const person = roster.find((row) => row.email.toLowerCase() === email);
+        if (!person) {
+          ineligible.push({ email, nameZh: "", reason: "不在本梯次學員名單" });
+          continue;
+        }
+        if (person.delivery === "OFFLINE" && (!person.attended || person.recognizedMinutes <= 0)) {
+          ineligible.push({ email, nameZh: person.nameZh, reason: person.attended ? "已出席但尚未認列完課" : "尚未出席認列" });
+          continue;
+        }
+        const existing = (state.data.quizMailInvites ?? []).some((row) => row.recipientEmail.toLowerCase() === email && !row.paymentId);
+        if (existing && !input.resend) alreadySent.push({ email, nameZh: person.nameZh, reason: "已有有效邀請" });
+        else pending.push({ email, nameZh: person.nameZh });
+      }
+      return { courseId, pending, alreadySent, ineligible, resend: Boolean(input.resend) };
+    },
+    async sendCourseRosterQuizInvites(courseId, input) {
+      const preview = await this.previewCourseRosterQuizInvites(courseId, input);
+      const result = await this.sendQuizMailInvites({ emails: preview.pending.map((row) => row.email) });
+      return { sent: result.sent, failed: result.failed ?? 0, pending: preview.pending, alreadySent: preview.alreadySent, ineligible: preview.ineligible };
+    },
     async listQuizMailInvites(track) {
       const actor = requireActor(state);
       if (actor.role === UserRole.APPLICANT) {
         if (!actor.organizationId) throw new ClientError("這個帳號沒有所屬業者", { status: 403 });
-        const statuses = state.platform.payments
-          .filter((item) => item.organizationId === actor.organizationId && (item.kind ?? "VERIFICATION") === "VERIFICATION")
-          .map((item) => item.status ?? "PENDING");
-        if (!isServiceUnlocked(statuses)) return [];
+        if (!mockOrganizationPipelineUnlocked(state.platform, actor.organizationId)) return [];
       }
       const scope = resolveMockQuizMailScope(state, actor);
       state.data.quizMailInvites ??= [];
@@ -3848,17 +4293,29 @@ export async function createMockServices(): Promise<Services> {
         .filter((row) => {
           const purpose = row.purpose ?? "OFFLINE";
           if (track && (row.track ?? "BASIC") !== track) return false;
-          if (scope.purpose === "ONLINE") return purpose === "ONLINE" && row.organizationId === scope.organizationId;
-          return purpose === "OFFLINE";
+          if (scope.purpose === "ONLINE") {
+            if (purpose === "ONLINE" && row.organizationId === scope.organizationId) return true;
+            if (purpose === "OFFLINE" && row.paymentId) {
+              return state.platform.payments.some((item) => item.id === row.paymentId && item.organizationId === scope.organizationId);
+            }
+            return false;
+          }
+          return true;
         })
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-        .slice(0, 200)
+        .slice(0, 500)
         .map((row) => ({
           id: row.id,
           purpose: row.purpose ?? "OFFLINE",
           track: row.track ?? "BASIC",
           wizardCardId: row.wizardCardId ?? null,
+          applicationId: row.applicationId ?? null,
+          paymentId: row.paymentId ?? null,
           recipientEmail: row.recipientEmail,
+          rosterMemberId: row.rosterMemberId ?? null,
+          roleKey: row.roleKey ?? null,
+          requiredSeat: Boolean(row.requiredSeat),
+          attemptNo: row.attemptNo ?? 1,
           drawCount: row.drawCount,
           passCount: row.passCountSnapshot,
           nameZh: row.nameZh,
@@ -3874,51 +4331,185 @@ export async function createMockServices(): Promise<Services> {
           createdAt: row.createdAt,
         }));
     },
+    async savePaymentExamRoster(paymentId, input) {
+      const actor = requireActor(state);
+      if (actor.role === UserRole.APPLICANT) throw new ClientError("只有承辦可以補登本案應考名單", { status: 403 });
+      const payment = (state.platform.payments ?? []).find((row) => row.id === paymentId);
+      if (!payment) throw new ClientError("找不到驗證案件", { status: 404 });
+      const examRoster = (input.examRoster ?? []).map((member) => ({
+        name: member.name.trim(),
+        contact: member.contact?.trim() ?? "",
+        email: member.email.trim().toLowerCase(),
+      }));
+      if (examRoster.length < 1 || examRoster.length > 5) throw new ClientError("每一案件最多指定 5 名應考人員");
+      payment.applicantSnapshot = { ...(payment.applicantSnapshot ?? {}), examRoster } as typeof payment.applicantSnapshot;
+      return { paymentId, examRoster };
+    },
     async sendQuizMailInvites(input) {
       const actor = requireActor(state);
       const scope = resolveMockQuizMailScope(state, actor);
       const parsed = quizMailInviteSendSchema.parse(input);
-      const emails = [...new Set(parsed.emails.map((email) => email.trim().toLowerCase()).filter(Boolean))];
+      let emails = [...new Set((parsed.emails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean))];
+      if (actor.role !== UserRole.APPLICANT && (parsed.paymentId || parsed.applicationId)) {
+        throw new ClientError("正式驗證考試由業者依本案名單自行邀請", { status: 403 });
+      }
       state.data.courseQuestions ??= [];
+      const track = parsed.track ?? "BASIC";
+      const policy = state.data.trainingPolicy;
+      let wizardCardId: string;
+      let drawCount: number;
+      let passCount: number;
+      let boundPaymentId: string | null = parsed.paymentId ?? null;
+      let boundApplicationId: string | null = parsed.applicationId ?? null;
       if (scope.purpose === "ONLINE") {
-        if (emails.length > TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY) {
-          throw new ClientError(`每一驗證類別最多邀請 ${TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人`);
+        const paidCases = mockPaidExamCases(state, scope.organizationId!);
+        if (paidCases.length === 0) throw new ClientError("找不到已核帳方案的驗證類別，無法寄送驗證考試");
+        const selected = parsed.paymentId
+          ? paidCases.find((item) => item.paymentId === parsed.paymentId)
+          : parsed.applicationId
+            ? paidCases.find((item) => item.applicationId === parsed.applicationId)
+            : paidCases.length === 1 ? paidCases[0] : undefined;
+        if (!selected) {
+          throw new ClientError(paidCases.length > 1 ? "此帳號有多個已核帳案件，請依本案方案寄送驗證考試" : "驗證考試須綁定本案已核帳方案，不能改綁其他案件");
         }
-        const existing = (state.data.quizMailInvites ?? []).filter(
-          (row) => row.purpose === "ONLINE" && row.organizationId === scope.organizationId && row.track === (parsed.track ?? "BASIC") && row.wizardCardId === parsed.wizardCardId,
-        ).length;
-        if (existing + emails.length > TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY) {
-          throw new ClientError(`此類別測驗邀請將超過上限 ${TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人`);
+        const clientCard = parsed.wizardCardId?.trim() || "";
+        if (clientCard && clientCard !== selected.wizardCardId) {
+          throw new ClientError("驗證考試類別須依本案方案，不能自行更改");
+        }
+        wizardCardId = selected.wizardCardId;
+        boundPaymentId = selected.paymentId;
+        boundApplicationId = selected.applicationId;
+        ({ drawCount, passCount } = mockPolicyExamCounts(policy));
+        {
+          const block = officialExamBlockReason({
+            applicationStatus: selected.applicationStatus,
+            contractStatus: selected.contractStatus,
+          });
+          if (block) throw new ClientError(block);
+        }
+        const payment = (state.platform.payments ?? []).find((row) => row.id === selected.paymentId);
+        let roster = payment?.applicantSnapshot?.examRoster ?? [];
+        if (!roster.length) throw new ClientError("本案尚未指定應考名單，請人工核對後再邀請");
+        const rosterDup = duplicateRosterEmailIssues(roster, wizardCardId);
+        if (rosterDup.length) throw new ClientError(rosterDup[0]!.message);
+        const required = requiredRosterMembers(roster);
+        const extrasExisting = extraRosterMembers(roster);
+        const extrasIncoming = (parsed.extraInvitees ?? []).map((member) => ({
+          id: crypto.randomUUID(),
+          name: member.name.trim(),
+          contact: member.contact?.trim() ?? "",
+          email: member.email.trim().toLowerCase(),
+          roleKey: "extra" as const,
+          required: false,
+        }));
+        if (extrasIncoming.length) {
+          const quota = extraInviteQuota(required.length);
+          if (extrasExisting.length + extrasIncoming.length > quota) {
+            throw new ClientError(`本案加邀最多 ${quota} 人，必考人員不可被取代`);
+          }
+          roster = [...required, ...extrasExisting, ...extrasIncoming];
+          const extraDup = duplicateRosterEmailIssues(roster, wizardCardId);
+          if (extraDup.length) throw new ClientError(extraDup[0]!.message);
+          if (payment) payment.applicantSnapshot = { ...(payment.applicantSnapshot ?? {}), examRoster: roster } as typeof payment.applicantSnapshot;
+        }
+        const existingInvites = (state.data.quizMailInvites ?? []).filter((row) => row.paymentId === boundPaymentId && (row.track ?? "BASIC") === track);
+        const pendingPeople = roster.filter((member) => {
+          const rows = findInvitesForMember(existingInvites.map((row) => ({ ...row, recipientEmail: row.recipientEmail })), member, roster);
+          if (rows.some((row) => row.passed)) return false;
+          if (rows.some((row) => row.submittedAt)) return false;
+          return !rows.some((row) => !row.submittedAt && new Date(row.expiresAt).getTime() >= Date.now());
+        });
+        emails = pendingPeople.map((member) => member.email.trim().toLowerCase());
+        (parsed as { pendingPeople?: typeof pendingPeople }).pendingPeople = pendingPeople;
+        const alreadyInvited = roster.filter((member) => findInvitesForMember(existingInvites, member, roster).length > 0).length;
+        const newPeople = pendingPeople.filter((member) => findInvitesForMember(existingInvites, member, roster).length === 0).length;
+        if (alreadyInvited + newPeople > TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY) {
+          throw new ClientError(`本案測驗邀請將超過上限 ${TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人`);
+        }
+      } else {
+        if (!parsed.wizardCardId) throw new ClientError("請選擇驗證類別");
+        wizardCardId = parsed.wizardCardId;
+        if (parsed.paymentId || parsed.applicationId) {
+          throw new ClientError("正式驗證考試由業者依本案名單自行邀請", { status: 403 });
+        }
+        if (emails.length === 0) throw new ClientError("請至少填一個 Email");
+        if (mockIsVerificationExam(wizardCardId) && (parsed.paymentId || parsed.applicationId)) {
+          throw new ClientError("正式驗證考試由業者依本案名單自行邀請", { status: 403 });
+        } else {
+          drawCount = parsed.drawCount ?? policy.courseQuizDrawCount;
+          passCount = resolveInvitePassCount(
+            drawCount,
+            policy.courseQuizDrawCount,
+            policy.courseQuizPassCount,
+            parsed.passCount,
+          );
         }
       }
-      const bankCount = state.data.courseQuestions.filter((item) => item.isActive).length;
-      if (bankCount < parsed.drawCount) throw new ClientError(`一般課題庫至少需要 ${parsed.drawCount} 題才能寄出測驗連結`);
-      const passCount = resolveInvitePassCount(
-        parsed.drawCount,
-        state.data.trainingPolicy.courseQuizDrawCount,
-        state.data.trainingPolicy.courseQuizPassCount,
-        parsed.passCount,
-      );
+      if (scope.purpose === "ONLINE" && emails.length === 0) {
+        return {
+          sent: 0,
+          failed: 0,
+          purpose: "ONLINE" as const,
+          track,
+          wizardCardId,
+          paymentId: boundPaymentId,
+          applicationId: boundApplicationId,
+          drawCount,
+          passCount,
+          expiresAt: new Date().toISOString(),
+          items: [],
+        };
+      }
+      if (scope.purpose === "ONLINE") {
+        if (emails.length > TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY) {
+          throw new ClientError(`每一案件最多邀請 ${TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人`);
+        }
+        const existing = (state.data.quizMailInvites ?? []).filter(
+          (row) => row.purpose === "ONLINE"
+            && row.organizationId === scope.organizationId
+            && row.track === track
+            && (row.paymentId === boundPaymentId || (!row.paymentId && row.wizardCardId === wizardCardId && mockPaidExamCases(state, scope.organizationId!).filter((item) => item.wizardCardId === wizardCardId).length === 1)),
+        ).length;
+        if (existing + emails.length > TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY) {
+          throw new ClientError(`本案測驗邀請將超過上限 ${TRAINING_MAX_QUIZ_INVITES_PER_CATEGORY} 人`);
+        }
+      }
+      const bank = mockExamBank(state.data.courseQuestions as Array<{ isActive?: boolean; wizardCardId?: string | null; track?: string | null }>, { wizardCardId, track });
+      if (bank.length < drawCount) {
+        throw new ClientError(
+          mockIsVerificationExam(wizardCardId)
+            ? `「${wizardCardId}」驗證考試題庫不足：目前 ${bank.length} 題，需要 ${drawCount} 題。驗證考試只抽本案方案類別題，不以通識題補足。`
+            : `通識類題庫至少需要 ${drawCount} 題才能寄出測驗連結（目前 ${bank.length} 題）`,
+        );
+      }
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
       state.data.quizMailInvites ??= [];
       const items: Array<{ email: string; demoInviteUrl?: string }> = [];
       const offline = scope.purpose === "OFFLINE";
-      const track = parsed.track ?? "BASIC";
       const subject = offline ? `【教育訓練】${track === "ADVANCED" ? "進階" : "基礎"}線下測驗連結` : `【教育訓練】${track === "ADVANCED" ? "進階" : "基礎"}線上測驗連結`;
-      for (const email of emails) {
+      const sendTargets = (parsed as { pendingPeople?: Array<{ email: string; name?: string; id?: string; roleKey?: string; required?: boolean }> }).pendingPeople
+        ?? emails.map((email) => ({ email, name: "", id: undefined, roleKey: undefined, required: false }));
+      for (const target of sendTargets) {
+        const email = target.email.trim().toLowerCase();
         const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
         state.data.quizMailInvites.unshift({
           id: crypto.randomUUID(),
           token,
           purpose: scope.purpose,
           track,
-          wizardCardId: parsed.wizardCardId,
+          wizardCardId,
           organizationId: scope.organizationId,
+          applicationId: boundApplicationId,
+          paymentId: boundPaymentId,
           recipientEmail: email,
-          drawCount: parsed.drawCount,
+          rosterMemberId: target.id ?? null,
+          roleKey: target.roleKey ?? null,
+          requiredSeat: Boolean(target.required),
+          attemptNo: 1,
+          drawCount,
           passCountSnapshot: passCount,
           expiresAt,
-          nameZh: "",
+          nameZh: target.name ?? "",
           nameEn: "",
           drawnQuestionIds: [],
           answers: null,
@@ -3943,7 +4534,7 @@ export async function createMockServices(): Promise<Services> {
           applicationId: null,
           status: NotificationJobStatus.MOCKED,
           subject,
-          body: `您好：\n\n請開啟 ${inviteUrl} 參加測驗（隨機 ${parsed.drawCount} 題）。輸入本信箱並填中英文姓名即可作答，不必註冊。`,
+          body: `您好：\n\n請開啟 ${inviteUrl} 參加測驗（隨機 ${drawCount} 題）。輸入本信箱並填中英文姓名即可作答，不必註冊。`,
           attemptCount: 1,
           lastErrorCode: "MAIL_DRIVER_CONSOLE",
           createdAt: new Date().toISOString(),
@@ -3952,7 +4543,82 @@ export async function createMockServices(): Promise<Services> {
         items.push({ email, demoInviteUrl: inviteUrl });
       }
       await save();
-      return { sent: items.length, purpose: scope.purpose, track, wizardCardId: parsed.wizardCardId, drawCount: parsed.drawCount, passCount, expiresAt, items };
+      return { sent: items.length, failed: 0, purpose: scope.purpose, track, wizardCardId, paymentId: boundPaymentId, applicationId: boundApplicationId, drawCount, passCount, expiresAt, items };
+    },
+    async sendQuizMailRetakes(input) {
+      const actor = requireActor(state);
+      if (actor.role !== UserRole.APPLICANT) throw new ClientError("只有業者可以發送本案補考邀請", { status: 403 });
+      const parsed = quizMailRetakeSendSchema.parse(input);
+      const paidCases = mockPaidExamCases(state, actor.organizationId!);
+      const selected = paidCases.find((item) => item.paymentId === parsed.paymentId)
+        ?? paidCases.find((item) => item.applicationId && item.applicationId === parsed.applicationId);
+      const retakeBlock = officialExamBlockReason({
+        applicationStatus: selected?.applicationStatus,
+        contractStatus: selected?.contractStatus,
+      });
+      if (retakeBlock) throw new ClientError(retakeBlock);
+      const payment = (state.platform.payments ?? []).find((row) => row.id === parsed.paymentId);
+      const roster = payment?.applicantSnapshot?.examRoster ?? [];
+      const existingInvites = (state.data.quizMailInvites ?? []).filter((row) => row.paymentId === parsed.paymentId && (row.track ?? "BASIC") === (parsed.track ?? "BASIC"));
+      const requested = new Set(parsed.rosterMemberIds);
+      const requestedInvites = new Set(parsed.inviteIds);
+      const targets = roster.filter((member) => {
+        const rows = findInvitesForMember(existingInvites, member, roster);
+        const latest = [...rows].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+        const selected = (member.id && requested.has(member.id)) || (latest && requestedInvites.has(latest.id));
+        if (!selected) return false;
+        if (rows.some((row) => row.passed)) return false;
+        if (!rows.some((row) => row.submittedAt && !row.passed)) return false;
+        return !rows.some((row) => !row.submittedAt && new Date(row.expiresAt).getTime() >= Date.now());
+      });
+      if (!targets.length) {
+        return { sent: 0, failed: 0, purpose: "ONLINE" as const, track: parsed.track ?? "BASIC", wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? "", paymentId: parsed.paymentId, applicationId: parsed.applicationId ?? null, drawCount: 0, passCount: 0, expiresAt: new Date().toISOString(), items: [] };
+      }
+      const policy = state.data.trainingPolicy;
+      const track = parsed.track ?? "BASIC";
+      const { drawCount, passCount } = mockPolicyExamCounts(policy);
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      const items: Array<{ email: string; demoInviteUrl?: string }> = [];
+      state.data.quizMailInvites ??= [];
+      for (const member of targets) {
+        const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+        const prior = findInvitesForMember(existingInvites, member, roster);
+        state.data.quizMailInvites.unshift({
+          id: crypto.randomUUID(),
+          token,
+          purpose: "ONLINE",
+          track,
+          wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? null,
+          organizationId: actor.organizationId,
+          applicationId: parsed.applicationId ?? null,
+          paymentId: parsed.paymentId,
+          recipientEmail: member.email.trim().toLowerCase(),
+          rosterMemberId: member.id ?? null,
+          roleKey: member.roleKey ?? null,
+          requiredSeat: member.required !== false && member.roleKey !== "extra",
+          attemptNo: Math.max(0, ...prior.map((row) => row.attemptNo ?? 1)) + 1,
+          drawCount,
+          passCountSnapshot: passCount,
+          expiresAt,
+          nameZh: member.name,
+          nameEn: "",
+          drawnQuestionIds: [],
+          answers: null,
+          correctCount: 0,
+          passed: false,
+          assembled: false,
+          certificateNo: null,
+          certificateIssuedAt: null,
+          enteredAt: null,
+          startedAt: null,
+          submittedAt: null,
+          createdById: actor.id,
+          createdAt: new Date().toISOString(),
+        });
+        items.push({ email: member.email, demoInviteUrl: `/quiz/${encodeURIComponent(token)}` });
+      }
+      await save();
+      return { sent: items.length, failed: 0, purpose: "ONLINE" as const, track, wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? "", paymentId: parsed.paymentId, applicationId: parsed.applicationId ?? null, drawCount, passCount, expiresAt, items };
     },
     async setQuizMailAssembled(id, assembled) {
       const actor = requireActor(state);
@@ -3960,8 +4626,7 @@ export async function createMockServices(): Promise<Services> {
       state.data.quizMailInvites ??= [];
       const row = state.data.quizMailInvites.find((item) => item.id === id);
       if (!row) throw new ClientError("找不到測驗邀請", { status: 404 });
-      if (row.purpose !== scope.purpose) throw new ClientError("沒有這筆邀請的權限", { status: 403 });
-      if (scope.purpose === "ONLINE" && row.organizationId !== scope.organizationId) throw new ClientError("沒有這筆邀請的權限", { status: 403 });
+      if (scope.purpose === "ONLINE" && (row.purpose !== "ONLINE" || row.organizationId !== scope.organizationId)) throw new ClientError("沒有這筆邀請的權限", { status: 403 });
       row.assembled = assembled;
       await save();
       return {
@@ -3991,8 +4656,7 @@ export async function createMockServices(): Promise<Services> {
       state.data.quizMailInvites ??= [];
       const row = state.data.quizMailInvites.find((item) => item.id === id);
       if (!row) throw new ClientError("找不到測驗邀請", { status: 404 });
-      if (row.purpose !== scope.purpose) throw new ClientError("沒有這筆邀請的權限", { status: 403 });
-      if (scope.purpose === "ONLINE" && row.organizationId !== scope.organizationId) throw new ClientError("沒有這筆邀請的權限", { status: 403 });
+      if (scope.purpose === "ONLINE" && (row.purpose !== "ONLINE" || row.organizationId !== scope.organizationId)) throw new ClientError("沒有這筆邀請的權限", { status: 403 });
       if (!row.passed || !row.submittedAt) throw new ClientError("僅能對測驗通過者核發證書");
       if (row.certificateIssuedAt && row.certificateNo) throw new ClientError("這份測驗已核發證書");
       const track = row.track ?? "BASIC";
@@ -4086,6 +4750,13 @@ export async function createMockServices(): Promise<Services> {
       if (invite.submittedAt) throw new ClientError("這份測驗已交卷");
       if (Date.parse(invite.expiresAt) < Date.now()) throw new ClientError("測驗連結已過期");
       assertMockQuizMailEmail(invite.recipientEmail, parsed.email);
+      if (invite.rosterMemberId && invite.paymentId) {
+        const payment = (state.platform.payments ?? []).find((row) => row.id === invite.paymentId);
+        const member = (payment?.applicantSnapshot?.examRoster ?? []).find((row) => row.id === invite.rosterMemberId);
+        if (!member || member.email.trim().toLowerCase() !== invite.recipientEmail.trim().toLowerCase()) {
+          throw new ClientError("測驗連結已過期");
+        }
+      }
       state.data.courseQuestions ??= [];
       if (invite.startedAt) {
         const ordered = invite.drawnQuestionIds
@@ -4099,9 +4770,19 @@ export async function createMockServices(): Promise<Services> {
           questions: ordered.map((item) => ({ id: item.id, prompt: item.prompt, options: item.options, sortOrder: item.sortOrder })),
         };
       }
-      const bank = state.data.courseQuestions.filter((item) => item.isActive);
-      if (bank.length < invite.drawCount) throw new ClientError(`題庫不足（需要 ${invite.drawCount} 題）`);
-      const drawn = drawRandomQuestions(bank, invite.drawCount);
+      const examCardId = invite.wizardCardId?.trim() || TRAINING_GENERAL_CATEGORY_ID;
+      const bank = mockExamBank(
+        state.data.courseQuestions as Array<{ isActive?: boolean; wizardCardId?: string | null; track?: string | null }>,
+        { wizardCardId: examCardId, track: invite.track ?? "BASIC" },
+      );
+      if (bank.length < invite.drawCount) {
+        throw new ClientError(
+          mockIsVerificationExam(examCardId)
+            ? `驗證考試題庫不足：目前 ${bank.length} 題，需要 ${invite.drawCount} 題。驗證考試只抽本案方案類別題，不以通識題補足。`
+            : `題庫不足（需要 ${invite.drawCount} 題）`,
+        );
+      }
+      const drawn = drawRandomQuestions(bank as typeof state.data.courseQuestions, invite.drawCount);
       invite.nameZh = parsed.nameZh;
       invite.nameEn = parsed.nameEn;
       invite.enteredAt = invite.enteredAt ?? new Date().toISOString();
@@ -4123,6 +4804,13 @@ export async function createMockServices(): Promise<Services> {
       if (invite.submittedAt) throw new ClientError("這份測驗已交卷");
       if (!invite.startedAt) throw new ClientError("請先開始測驗");
       assertMockQuizMailEmail(invite.recipientEmail, parsed.email);
+      if (invite.rosterMemberId && invite.paymentId) {
+        const payment = (state.platform.payments ?? []).find((row) => row.id === invite.paymentId);
+        const member = (payment?.applicantSnapshot?.examRoster ?? []).find((row) => row.id === invite.rosterMemberId);
+        if (!member || member.email.trim().toLowerCase() !== invite.recipientEmail.trim().toLowerCase()) {
+          throw new ClientError("測驗連結已過期");
+        }
+      }
       if (parsed.answers.length !== invite.drawnQuestionIds.length || !invite.drawnQuestionIds.every((id) => parsed.answers.some((answer) => answer.questionId === id))) {
         throw new ClientError("請答完本次抽出的全部題目");
       }
@@ -4295,20 +4983,22 @@ export async function createMockServices(): Promise<Services> {
       return myContracts(state.platform, requireActor(state), state.data);
     },
     async contract(id) {
-      const row = contractOf(state.platform, requireActor(state), id);
+      const actor = requireActor(state);
+      const row = contractOf(state.platform, actor, id, state.data);
       const frozen = row.status === "SIGNED" || row.status === "RENEWED" || row.status === "NOT_RENEWED" || row.status === "PENDING_SEAL";
       let body = ensureContractHtml(row.body);
       if (!frozen) {
-        if (row.fill) body = applyContractTermDatesToBody(body, row.fill);
+        body = prepareBlankIssuedContractBody(body, row.contractNo, row.fill?.feeAmount);
         const payment = row.paymentId ? state.platform.payments.find((item) => item.id === row.paymentId) : null;
         const setting = state.platform.operationSetting;
-        body = applyContractRemittanceToBody(body, payment?.remittanceSnapshot ?? {
+        body = ensureIssuedContractRemittance(body, payment?.remittanceSnapshot ?? {
           bankName: setting?.remitBankName ?? "",
           branchName: setting?.remitBranchName ?? "",
           bankCode: setting?.remitBankCode ?? "",
           accountNo: setting?.remitAccountNo ?? "",
           accountName: setting?.remitAccountName ?? "",
         });
+        body = prepareBlankIssuedContractBody(body, row.contractNo, row.fill?.feeAmount);
       }
       const certificateValidUntil = row.applicationId
         ? state.data.certifications.find((item) => item.applicationId === row.applicationId)?.validUntilDate ?? null
@@ -4321,7 +5011,7 @@ export async function createMockServices(): Promise<Services> {
         expiresOn: resolveContractExpiresOn({ signedAt: row.signedAt, certificateValidUntil, plannedExpiresOn: row.fill?.expiresOn ?? null }),
         hasSignature: Boolean(row.signatureFileId),
         hasFace: Boolean(row.faceFileId),
-        hasPdf: Boolean(row.pdfFileId),
+          hasPdf: Boolean(row.pdfFileId || row.officialPdfFileId),
         contentRevision: row.contentRevision ?? 1,
         downloadedContentRevision: row.downloadedContentRevision ?? 0,
         sealReturns: (state.platform.sealReturns ?? []).filter((item) => item.contractId === row.id),
@@ -4337,7 +5027,7 @@ export async function createMockServices(): Promise<Services> {
     },
     async confirmContractSeal(id, input) {
       const actor = requireActor(state);
-      const saved = confirmContractSeal(state.platform, actor, id, input.expectedVersion);
+      const saved = await confirmContractSeal(state.platform, actor, state.data, id, input.expectedVersion);
       state.data.auditLogs.unshift({ id: crypto.randomUUID(), actorId: actor.id, action: "CONTRACT_SEAL_CONFIRM", entityType: "ContractRecord", entityId: id, requestId: crypto.randomUUID(), safeChanges: { contractNo: saved.contractNo, status: "SIGNED" }, createdAt: new Date().toISOString() });
       await save();
       return saved;
@@ -4512,32 +5202,9 @@ export async function createMockServices(): Promise<Services> {
     async issuePreparedContract(id, input) {
       const actor = requireActor(state);
       if (!hasFeature(state.platform, actor.id, "contracts.issue")) throw new ClientError("這個帳號目前沒有此功能", { status: 403 });
-      const parsed = issuePreparedContractSchema.parse(input);
-      const row = state.platform.contracts.find((item) => item.id === id);
-      if (!row) throw new ClientError("找不到合約", { status: 404, code: "NOT_FOUND" });
-      if (row.status !== "PREPARED") throw new ClientError("這份合約不是待確認效期狀態，不能再發出", { status: 409, code: "INVALID_TRANSITION" });
-      if (!row.applicationId) throw new ClientError("這份合約尚未對應申請，不能發出", { status: 409, code: "INVALID_TRANSITION" });
-      const app = state.data.applications.find((item) => item.id === row.applicationId);
-      if (!app || app.status !== ApplicationStatus.APPROVED) throw new ClientError("申請核定後才能確認效期並發出合約", { status: 409, code: "INVALID_TRANSITION" });
-      const dateIssue = contractTermDateIssue({ ...parsed, required: true });
-      if (dateIssue) throw new ClientError(dateIssue, { status: 400, code: "VALIDATION_ERROR" });
-      if (row.version !== parsed.expectedVersion) throw new ClientError("合約已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
-      const previous = contractFillSnapshotSchema.safeParse(row.fill);
-      if (!previous.success) throw new ClientError("這份合約缺少填寫內容，請先修改後再發出", { status: 400, code: "VALIDATION_ERROR" });
-      const fill = { ...previous.data, issuedOn: parsed.issuedOn, startsOn: parsed.startsOn, expiresOn: parsed.expiresOn };
-      const org = state.data.organizations.find((item) => item.id === row.organizationId);
-      row.fill = fill;
-      row.body = applyContractTermDatesToBody(refillContractBodyFields(row.body, {
-        organizationName: org?.organizationName ?? row.organizationName,
-        taxId: org?.taxId ?? "",
-        contractNo: row.contractNo,
-        ...fill,
-      }), fill);
-      row.status = "ISSUED";
-      row.contentRevision = (row.contentRevision ?? 1) + 1;
-      row.version += 1;
-      await save();
-      return (await services.contract(id));
+      void id;
+      void input;
+      throw new ClientError("空白合約在核帳後即可下載。正式效期於確認用印後寫入，不必再確認效期發出。", { status: 409, code: "INVALID_TRANSITION" });
     },
     async contractTermMismatches() {
       requireActor(state);
@@ -4614,10 +5281,7 @@ export async function createMockServices(): Promise<Services> {
     async basicTrainingStatus() {
       const actor = requireActor(state);
       if (actor.role === UserRole.APPLICANT && actor.organizationId) {
-        const statuses = state.platform.payments
-          .filter((item) => item.organizationId === actor.organizationId && (item.kind ?? "VERIFICATION") === "VERIFICATION")
-          .map((item) => item.status ?? "PENDING");
-        if (!isServiceUnlocked(statuses)) {
+        if (!mockOrganizationPipelineUnlocked(state.platform, actor.organizationId)) {
           const policy = await desk().trainingPolicy();
           return {
             policy,
@@ -4657,6 +5321,10 @@ export async function createMockServices(): Promise<Services> {
       return result;
     },
     async downloadBasicModuleMaterial(moduleId) {
+      const actor = requireActor(state);
+      if (actor.role === UserRole.APPLICANT) {
+        assertMockServiceUnlocked(state.platform, actor, "請先完成方案付款、核帳與通知發送後，才能觀看驗證須知");
+      }
       return desk().downloadBasicModuleMaterial(moduleId);
     },
     async trainingPolicy() {
@@ -4811,6 +5479,8 @@ export async function createMockServices(): Promise<Services> {
           companyScale: "中型（示範）",
           muslimTeam: [],
           categoryStaff: {},
+          promoIntroZh: null,
+          promoIntroEn: null,
           createdAt: now,
           updatedAt: now,
         });
@@ -5024,6 +5694,7 @@ export async function createMockServices(): Promise<Services> {
       ApplicationStatus.SUBMITTED,
       ApplicationStatus.INITIAL_REVIEW,
       ApplicationStatus.NEED_SUPPLEMENT,
+      ApplicationStatus.SUPPLEMENT_REVIEW,
       ApplicationStatus.SECOND_REVIEW,
       ApplicationStatus.FINAL_REVIEW,
     ]);
@@ -5055,7 +5726,13 @@ export async function createMockServices(): Promise<Services> {
     if (existing) return toDetail(state, id, actor);
     const app = state.data.applications.find((item) => item.id === id);
     if (!app || !canViewApplication(actor, app)) throw new ClientError("找不到案件", { status: 404 });
-    if (action === ApplicationAction.SUBMIT) assertCanApply(state.data, actor, state.platform);
+    if (action === ApplicationAction.SUBMIT) {
+      assertCanApply(state.data, actor, {
+        ...state.platform,
+        payments: (state.platform.payments ?? []).map((row) => presentPayment(row, state.platform, state.data)),
+      });
+      assertMockDraftUnlocked(state, actor, app, "請等本案通知發送成功後，才能送出驗證申請");
+    }
     const decision = resolveTransition({ action, status: app.status, resumeStatus: app.resumeStatus, role: actor.role, isAssignee: app.assignedToId === actor.id, isSiteReviewer: app.siteReviewerId === actor.id, hasAssignee: Boolean(app.assignedToId) });
     if (!decision.ok) throw new ClientError(decision.message, { code: "INVALID_TRANSITION" });
     if (app.version !== expectedVersion) throw new ClientError("資料已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
@@ -5067,16 +5744,7 @@ export async function createMockServices(): Promise<Services> {
     const active = state.data.attachments.filter((item) => item.applicationId === id && !item.removedAt && !item.capturedOnSite);
     const issues = validateSubmit(content(app), definition, active.map((item) => item.requirementKey));
     if (issues.length) throw new ClientError("還不能送件", { fieldErrors: issues, code: "VALIDATION_ERROR" });
-    let assigneeName: string | undefined;
-    if (action === ApplicationAction.SUBMIT || !app.assignedToId) {
-      const assignee = pickLeastLoadedReviewerMock("applications.initial_review");
-      if (assignee) {
-        app.assignedToId = assignee.id;
-        assigneeName = assignee.displayName;
-      } else if (action === ApplicationAction.SUBMIT) {
-        app.assignedToId = null;
-      }
-    }
+    const assigneeName: string | undefined = undefined;
     const now = new Date().toISOString();
     const submissionId = crypto.randomUUID();
     state.data.submissions.push({ id: submissionId, applicationId: id, revision: state.data.submissions.filter((item) => item.applicationId === id).length + 1, submittedById: actor.id, submittedAt: now, formVersionId: version.id, payloadSnapshot: snapshotPayload(content(app), version.id), attachmentIdsSnapshot: active.map((item) => item.id) });

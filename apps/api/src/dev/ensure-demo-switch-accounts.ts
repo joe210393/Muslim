@@ -18,10 +18,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getEnv, repoRoot } from "../config/env";
 import { ensureDemoSwitchStaffAccounts } from "./ensure-demo-switch-staff";
+import { demoPdfBytes } from "./demo-pdf";
 
 function pdfBytes(label: string) {
-  const body = Buffer.from(`%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%% ${label}\n`, "utf8");
-  return body;
+  return demoPdfBytes(label);
 }
 
 function applicantTaxId(n: number) {

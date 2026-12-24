@@ -4,6 +4,13 @@
 
 | 日期 | 變更 | 處理 |
 |---|---|---|
+| 2026-12-22 | 複審檢查表增加手寫註記、逐項簽名版本與操作代碼 | 無新 DB 欄。寫入既有 `site_checks` JSON：`noteInkDataUrl`、`signedItemVersion`、`_site_review_ops`。歷史定稿不回寫、不補簽 |
+| 2026-12-22 | 完課學員保存時數證明原檔 | migration `20261222151000_course_hour_proof_file`。`proof_file_id`、`proof_original_name`、`proof_category_id`、`proof_category_label`。歷史缺檔保持空值，不重寄、不重新編號 |
+| 2026-12-22 | 正式測驗邀請保存個人證明原檔 | migration `20261222160000_quiz_mail_proof_file`。`quiz_mail_invites.proof_file_id`、`proof_original_name`。歷史缺檔保持空值；可驗證的寄件原檔才回補，不重寄、不重新編號、不補造 |
+| 2026-12-22 | 申請列表帶出正式通過時間 | 無新 DB 欄。`officialPassedAt` 取本案 `APPROVE` 事件時間 |
+| 2026-12-22 | 測驗邀請增加應考人員識別與考次 | migration `20261222083000_quiz_mail_roster_member`。`quiz_mail_invites.roster_member_id`、`role_key`、`required_seat`、`attempt_no`。舊邀請可空，仍可用信箱對歷史名單 |
+| 2026-12-22 | 選方案增加重試代碼；快照標記必考來源 | 同 migration。`payment_records.client_request_id`，同一業者同一代碼只建一案。新案 `applicant_snapshot.examRosterSource=staff-roles`，必考名單由方案角色產生。舊案不回寫 |
+| 2026-12-21 | 付款快照增加本案應考名單 | 無新 DB 欄。寫入既有 `applicant_snapshot.examRoster`。選方案寫入；歷史缺名單可由承辦補登。已發出邀請不回寫歷史未綁案件。2026-12-22 起新案改由方案角色產生 |
 | 2026-12-21 | 申請類別建立後不可改 | 無新 DB 欄。`Application.categoryId` 依選方案綁定；草稿與補件都拒絕改類別。審查不能把申請類別勾成要求補件 |
 | 2026-12-20 | 合約填寫快照增加生效日與到期日 | 無新 DB 欄。寫入既有 `fill_snapshot` 的 `startsOn`、`expiresOn`；`issuedOn` 仍為發出日。尚未簽約可改，儲存時同步全文發出日期。已簽約不回寫 |
 | 2026-12-20 | 合約狀態新增未核簽約；證書新增產品附件快照 | migration `20261220230000_pending_seal_and_product_annex`。`PENDING_SEAL`、`product_annex`。業者上傳後先未核簽約，承辦確認用印才已簽約。既有已簽約不回寫。產品證書發證時保存中英文品項清單 |

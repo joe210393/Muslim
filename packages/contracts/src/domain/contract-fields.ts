@@ -104,6 +104,30 @@ export function isContractCheckboxField(key: string): boolean {
   return CONTRACT_FIELD_DEFS.some((item) => item.key === key && "kind" in item && item.kind === "checkbox");
 }
 
+const CONTRACT_DATE_FIELD_KEYS = new Set(["issuedOn", "signYear", "signMonth", "signDay"]);
+
+export function isContractDateField(key: string): boolean {
+  return CONTRACT_DATE_FIELD_KEYS.has(key);
+}
+
+/** 黃底欄可見文字若只是英文 key 或 {{key}}，視為未填。 */
+export function isUnresolvedContractFieldText(key: string, text: string | null | undefined): boolean {
+  const value = (text ?? "").replace(/\u00a0/g, " ").trim();
+  if (!value) return true;
+  if (value === key) return true;
+  if (value === `{{${key}}}`) return true;
+  return false;
+}
+
+/**
+ * 空白約未填欄的顯示文字。
+ * 日期欄用全形空白占位，避免 PDF／預覽露出 issuedOn、signYear 這類 key。
+ */
+export function blankContractFieldDisplay(key: string): string {
+  if (key === "signYear" || key === "signMonth" || key === "signDay") return "　";
+  return "";
+}
+
 /** 發出合約表單上的驗證項目勾選（不含旅宿四項，旅宿另列）。 */
 export const CONTRACT_CATEGORY_CHECKBOXES = [
   { key: "checkHalalKitchen", label: "Halal廚房" },

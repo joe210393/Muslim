@@ -86,7 +86,6 @@ export function CategoryStaffFields({
           <div className="pw-box">
             <h3>
               4. 廚房／餐廳必填
-              <span className="pw-badge">廚房／餐廳必填</span>
             </h3>
             <h4>{kitchenLabel}主管資料</h4>
             <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
