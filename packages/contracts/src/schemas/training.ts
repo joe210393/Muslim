@@ -171,6 +171,17 @@ export const quizMailRetakeSendSchema = z.object({
   inviteIds: z.array(z.string().uuid()).max(5).optional().default([]),
 });
 
+/** 業者逐人複製本案正式測驗連結。後端依付款與人員識別核對，不接受只靠 Email。 */
+export const quizMailCopyLinkSchema = z.object({
+  paymentId: z.string().uuid(),
+  applicationId: z.string().uuid().optional(),
+  track: trainingTrackSchema.default("BASIC"),
+  rosterMemberId: z.string().min(1).max(80).optional(),
+  inviteId: z.string().uuid().optional(),
+  /** 舊案名單沒有人員識別時，僅在本案名單內唯一對上該人。 */
+  rosterEmail: z.string().trim().email().max(320).optional(),
+}).refine((value) => Boolean(value.rosterMemberId || value.inviteId || value.rosterEmail), "請指定本案應考人員");
+
 export const courseRosterQuizInviteSchema = z.object({
   emails: z.array(z.string().trim().email().max(320)).max(200).optional().default([]),
   resend: z.boolean().optional().default(false),

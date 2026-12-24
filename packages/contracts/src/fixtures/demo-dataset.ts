@@ -262,6 +262,7 @@ export type DemoDataset = {
   quizMailInvites: {
     id: string;
     token: string;
+    copyToken?: string;
     purpose: "OFFLINE" | "ONLINE";
     track: "BASIC" | "ADVANCED";
     wizardCardId?: string | null;

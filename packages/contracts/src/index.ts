@@ -45,6 +45,7 @@ export * from "./domain/plan-selection-wizard";
 export * from "./domain/exam-roster";
 export * from "./domain/hour-proof";
 export * from "./domain/quiz-proof";
+export * from "./domain/quiz-mail-copy";
 export * from "./domain/application-category-cards";
 export * from "./domain/renewal-journey";
 export * from "./domain/surveys";

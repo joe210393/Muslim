@@ -135,6 +135,9 @@ import {
   planWizardCardNeedsLodgingStaff,
   normalizeRosterEmail,
   quizMailRetakeSendSchema,
+  quizMailCopyLinkSchema,
+  quizCopyLinkAction,
+  latestOpenQuizCopyInvite,
   certificationValidity,
   consecutiveValidityFromEnd,
   renewalCertificateStartIssue,
@@ -903,7 +906,7 @@ function mockQuizMailStatus(row: DemoDataset["quizMailInvites"][number]) {
 
 function findMockQuizMail(state: State, token: string) {
   state.data.quizMailInvites ??= [];
-  return state.data.quizMailInvites.find((item) => item.token === token);
+  return state.data.quizMailInvites.find((item) => item.token === token || item.copyToken === token);
 }
 
 function assertMockQuizMailEmail(inviteEmail: string, inputEmail: string) {
@@ -4619,6 +4622,101 @@ export async function createMockServices(): Promise<Services> {
       }
       await save();
       return { sent: items.length, failed: 0, purpose: "ONLINE" as const, track, wizardCardId: payment?.applicantSnapshot?.wizardCardId ?? "", paymentId: parsed.paymentId, applicationId: parsed.applicationId ?? null, drawCount, passCount, expiresAt, items };
+    },
+    async copyQuizMailLink(input) {
+      const actor = requireActor(state);
+      if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+        throw new ClientError("只有業者可以複製本案測驗連結", { status: 403 });
+      }
+      const parsed = quizMailCopyLinkSchema.parse(input);
+      const paidCases = mockPaidExamCases(state, actor.organizationId);
+      const selected = paidCases.find((item) => item.paymentId === parsed.paymentId)
+        ?? paidCases.find((item) => item.applicationId && item.applicationId === parsed.applicationId);
+      if (!selected) throw new ClientError("驗證考試須綁定本案已核帳方案，不能改綁其他案件");
+      const block = officialExamBlockReason({
+        applicationStatus: selected.applicationStatus,
+        contractStatus: selected.contractStatus,
+      });
+      if (block) throw new ClientError(block);
+      const payment = (state.platform.payments ?? []).find((row) => row.id === parsed.paymentId);
+      if (!payment || payment.organizationId !== actor.organizationId) {
+        throw new ClientError("沒有這筆邀請的權限", { status: 403 });
+      }
+      const roster = payment.applicantSnapshot?.examRoster ?? [];
+      if (!roster.length) throw new ClientError("本案尚未指定應考名單，請人工核對後再邀請");
+      state.data.quizMailInvites ??= [];
+      const existingInvites = state.data.quizMailInvites.filter((row) => row.paymentId === parsed.paymentId && (row.track ?? "BASIC") === (parsed.track ?? "BASIC"));
+      const member = parsed.rosterMemberId ? roster.find((row) => row.id === parsed.rosterMemberId) : undefined;
+      const legacyInvite = !member && parsed.inviteId ? existingInvites.find((row) => row.id === parsed.inviteId) : undefined;
+      const emailMatches = !parsed.rosterMemberId && parsed.rosterEmail
+        ? roster.filter((row) => row.email.trim().toLowerCase() === parsed.rosterEmail!.trim().toLowerCase())
+        : [];
+      const resolvedMember = member
+        ?? (legacyInvite ? roster.find((row) => findInvitesForMember([legacyInvite], row, roster).length > 0) : undefined)
+        ?? (emailMatches.length === 1 ? emailMatches[0] : undefined);
+      if (!resolvedMember) throw new ClientError("只能複製本案應考人員的測驗連結");
+      const rows = findInvitesForMember(existingInvites, resolvedMember, roster);
+      const action = quizCopyLinkAction(rows);
+      if (action.kind === "blocked") throw new ClientError(action.reason);
+      const origin = typeof window !== "undefined" ? window.location.origin : "";
+      if (action.kind === "copy") {
+        const invite = latestOpenQuizCopyInvite(rows);
+        if (!invite) throw new ClientError("目前沒有可複製的測驗連結");
+        if (!invite.token) {
+          invite.copyToken = invite.copyToken ?? `q1.${invite.id}.${Math.floor(Date.parse(invite.expiresAt) / 1000)}.mock`;
+        }
+        const token = invite.token || invite.copyToken!;
+        return {
+          created: false,
+          attemptNo: invite.attemptNo ?? 1,
+          expiresAt: invite.expiresAt,
+          inviteUrl: `${origin}/quiz/${encodeURIComponent(token)}`,
+        };
+      }
+      const policy = state.data.trainingPolicy;
+      const track = parsed.track ?? "BASIC";
+      const { drawCount, passCount } = mockPolicyExamCounts(policy);
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+      state.data.quizMailInvites.unshift({
+        id: crypto.randomUUID(),
+        token,
+        purpose: "ONLINE",
+        track,
+        wizardCardId: selected.wizardCardId,
+        organizationId: actor.organizationId,
+        applicationId: selected.applicationId,
+        paymentId: selected.paymentId,
+        recipientEmail: resolvedMember.email.trim().toLowerCase(),
+        rosterMemberId: resolvedMember.id ?? null,
+        roleKey: resolvedMember.roleKey ?? null,
+        requiredSeat: resolvedMember.required !== false && resolvedMember.roleKey !== "extra",
+        attemptNo: action.attemptNo,
+        drawCount,
+        passCountSnapshot: passCount,
+        expiresAt,
+        nameZh: resolvedMember.name,
+        nameEn: "",
+        drawnQuestionIds: [],
+        answers: null,
+        correctCount: 0,
+        passed: false,
+        assembled: false,
+        certificateNo: null,
+        certificateIssuedAt: null,
+        enteredAt: null,
+        startedAt: null,
+        submittedAt: null,
+        createdById: actor.id,
+        createdAt: new Date().toISOString(),
+      });
+      await save();
+      return {
+        created: true,
+        attemptNo: action.attemptNo,
+        expiresAt,
+        inviteUrl: `${origin}/quiz/${encodeURIComponent(token)}`,
+      };
     },
     async setQuizMailAssembled(id, assembled) {
       const actor = requireActor(state);

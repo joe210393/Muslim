@@ -328,6 +328,9 @@ export function createHttpServices(): Services {
     async sendQuizMailRetakes(input) {
       return (await request("POST", "/training/quiz-mail/retake", input)).data as Awaited<ReturnType<Services["sendQuizMailRetakes"]>>;
     },
+    async copyQuizMailLink(input) {
+      return (await request("POST", "/training/quiz-mail/copy-link", input)).data as Awaited<ReturnType<Services["copyQuizMailLink"]>>;
+    },
     async savePaymentExamRoster(paymentId, input) {
       return (await request("PUT", `/admin/payments/${paymentId}/exam-roster`, input)).data as Awaited<ReturnType<Services["savePaymentExamRoster"]>>;
     },

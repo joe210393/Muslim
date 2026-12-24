@@ -20,6 +20,7 @@ import {
   examRosterWriteSchema,
   quizMailInviteSendSchema,
   quizMailRetakeSendSchema,
+  quizMailCopyLinkSchema,
   quizMailStartSchema,
   quizMailSubmitSchema,
   watchProgressSchema,
@@ -410,6 +411,9 @@ export function createApp() {
   }));
   api.post("/training/quiz-mail/retake", route(async (req, res) => {
     ok(res, req, await quizMail.sendQuizMailRetakes(await requireActor(req), quizMailRetakeSendSchema.parse(req.body)));
+  }));
+  api.post("/training/quiz-mail/copy-link", route(async (req, res) => {
+    ok(res, req, await quizMail.copyQuizMailLink(await requireActor(req), quizMailCopyLinkSchema.parse(req.body)));
   }));
   api.patch("/training/quiz-mail/:id/assembled", route(async (req, res) => {
     ok(res, req, await quizMail.setQuizMailAssembled(await requireActor(req), String(req.params.id), req.body));

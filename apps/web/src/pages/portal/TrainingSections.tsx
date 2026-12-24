@@ -8,6 +8,7 @@ import {
   extraInviteQuota,
   extraRosterMembers,
   findInvitesForMember,
+  quizCopyLinkAction,
   requiredRosterMembers,
   courseDeliveryLabels,
   courseDisplayStatus,
@@ -566,6 +567,11 @@ export function CourseQuizPage({
   const [extraName, setExtraName] = useState("");
   const [extraEmail, setExtraEmail] = useState("");
   const [extraContact, setExtraContact] = useState("");
+  const [manualCopyUrl, setManualCopyUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setManualCopyUrl(null);
+  }, [paymentId, session.user?.id, track, requestedPaymentId, requestedApplicationId]);
+  useEffect(() => () => setManualCopyUrl(null), []);
   useEffect(() => {
     if (!initializedFromQuery.current) {
       const fromQuery = paidCases.find((item) => item.paymentId === requestedPaymentId)
@@ -668,12 +674,14 @@ export function CourseQuizPage({
           <p className="text-sm text-[var(--danger)]">本案尚未指定應考名單，請人工核對後再邀請，不能以空名單視為全部通過。</p>
         ) : null}
         {!loadingSelection && selectedRoster.length > 0 ? (
-          <DataTable columns={["角色", "姓名", "Email", "必考", "邀請狀態", "成績", "補考"]}>
+          <DataTable columns={["角色", "姓名", "Email", "必考", "邀請狀態", "成績", "測驗連結", "補考"]}>
             {selectedRoster.map((member) => {
               const invites = findInvitesForMember(visibleRows, member, selectedRoster);
               const invite = [...invites].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
               const status = !invite ? "未邀請" : invite.submittedAt ? (invite.passed ? "已通過" : "未通過") : "已邀請";
               const canRetake = failedMembers.some((row) => (row.id && row.id === member.id) || (!row.id && row.email === member.email && row.name === member.name));
+              const copyAction = quizCopyLinkAction(invites);
+              const copyBusyKey = `copy-${member.id ?? invite?.id ?? member.email}`;
               return (
                 <tr key={member.id ?? `${member.roleKey ?? "legacy"}-${member.name}-${member.email}`} className={tableRowClass}>
                   <td className="p-3">{examRosterRoleLabel(member.roleKey, selectedCase?.wizardCardId)}</td>
@@ -682,6 +690,45 @@ export function CourseQuizPage({
                   <td className="p-3">{member.required === false || member.roleKey === "extra" ? "加邀" : "必考"}</td>
                   <td className="p-3">{status}{invite?.attemptNo && invite.attemptNo > 1 ? `（第 ${invite.attemptNo} 次）` : ""}</td>
                   <td className="p-3">{invite?.submittedAt ? `${invite.correctCount}` : "—"}</td>
+                  <td className="p-3">
+                    {copyAction.kind === "blocked" || !selectedCase ? "—" : (
+                      <Button
+                        disabled={busyId === copyBusyKey || loadingSelection}
+                        aria-label={`複製 ${member.name} 的測驗連結`}
+                        onClick={async () => {
+                          if (!selectedCase) return;
+                          setBusyId(copyBusyKey);
+                          try {
+                            const result = await services.copyQuizMailLink({
+                              paymentId: selectedCase.paymentId,
+                              applicationId: selectedCase.applicationId ?? selectedApplication?.id,
+                              track,
+                              rosterMemberId: member.id,
+                              inviteId: !member.id ? invite?.id : undefined,
+                              rosterEmail: !member.id ? member.email : undefined,
+                            });
+                            setError(null);
+                            try {
+                              await navigator.clipboard.writeText(result.inviteUrl);
+                              setManualCopyUrl(null);
+                              setMessage("已複製測驗連結");
+                            } catch {
+                              setManualCopyUrl(result.inviteUrl);
+                              setMessage("請手動選取這次測驗連結");
+                            }
+                            await invalidateWorkspaceDesk(client);
+                          } catch (reason) {
+                            setManualCopyUrl(null);
+                            setError(reason instanceof ClientError ? reason.message : "無法複製測驗連結");
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                      >
+                        複製測驗連結
+                      </Button>
+                    )}
+                  </td>
                   <td className="p-3">
                     {canRetake ? (
                       <Button
@@ -775,6 +822,11 @@ export function CourseQuizPage({
           <TextInput type="number" value={effectivePass} readOnly disabled />
         </Field>
         <NoticeText notice={message} />
+        {manualCopyUrl ? (
+          <Field label="請手動選取這次測驗連結">
+            <TextInput value={manualCopyUrl} readOnly onFocus={(event) => event.currentTarget.select()} />
+          </Field>
+        ) : null}
         {error ? <ErrorText message={error} /> : null}
         {casesReady && paidCases.length === 0 ? <p className="text-sm text-[var(--muted)]">{requestedBlock ?? onlyBlockedReason ?? "現場查核正式通過後，才會開放本案正式驗證考試。"}</p> : null}
       </Card>

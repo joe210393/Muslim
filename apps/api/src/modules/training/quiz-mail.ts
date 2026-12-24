@@ -14,16 +14,20 @@ import {
   quizMailEnterSchema,
   quizMailInviteSendSchema,
   quizMailRetakeSendSchema,
+  quizMailCopyLinkSchema,
   examRosterRoleLabel,
   extraInviteQuota,
   extraRosterMembers,
   findInvitesForMember,
   requiredRosterMembers,
+  rosterHasStableIds,
   normalizeRosterEmail,
   type ExamRosterMember,
   officialExamBlockReason,
   quizMailStartSchema,
   quizMailSubmitSchema,
+  quizCopyLinkAction,
+  latestOpenQuizCopyInvite,
   quizPassedByCount,
   resolveInvitePassCount,
   scoreBasicQuiz,
@@ -54,6 +58,13 @@ import { assertServiceUnlocked, organizationServiceUnlocked } from "../payments/
 import { assertRosterEmailsUnique } from "./roster-sync";
 import { deliverNotification } from "../notifications/mailer";
 import { renderTrainingProofPdf } from "./training-proof-pdf";
+import {
+  assertQuizCopySiteUrl,
+  isQuizCopyToken,
+  issueQuizCopyToken,
+  quizCopyExpiryMatches,
+  readQuizCopyToken,
+} from "./quiz-mail-copy-token";
 
 function quizProofStorage(): StorageAdapter {
   return createStorage(path.resolve(repoRoot(), getEnv().UPLOAD_ROOT));
@@ -152,8 +163,26 @@ function presentInvite(row: {
 }
 
 async function loadInviteByToken(token: string) {
+  if (isQuizCopyToken(token)) {
+    const parsed = readQuizCopyToken(token, getEnv().SESSION_SECRET);
+    if (!parsed) return null;
+    const invite = await prisma.quizMailInvite.findUnique({ where: { id: parsed.inviteId } });
+    if (!invite || !quizCopyExpiryMatches(invite.expiresAt, parsed.exp)) return null;
+    return invite;
+  }
   const tokenHash = await sha256Hex(token);
   return prisma.quizMailInvite.findUnique({ where: { tokenHash } });
+}
+
+function quizCopyInviteUrl(invite: { id: string; expiresAt: Date }) {
+  const env = getEnv();
+  let site: string;
+  try {
+    site = assertQuizCopySiteUrl(publicSiteBaseUrl(env), env.APP_ENV);
+  } catch (reason) {
+    throw new ApiError(500, ErrorCodes.VALIDATION_ERROR, reason instanceof Error ? reason.message : "測驗連結必須使用正式網站網址");
+  }
+  return `${site}/quiz/${encodeURIComponent(issueQuizCopyToken(invite.id, invite.expiresAt, env.SESSION_SECRET))}`;
 }
 
 async function assertOfficialExamInviteStillOpen(invite: {
@@ -739,6 +768,144 @@ export async function sendQuizMailRetakes(actor: SessionActor, body: unknown) {
     paymentId: boundCase.examCase.paymentId,
     applicationId: boundCase.examCase.applicationId ?? undefined,
   }, { retakeTargets: targets });
+}
+
+/** 業者逐人取得本案正式測驗連結。不寄信、不把權杖放進清單。 */
+export async function copyQuizMailLink(actor: SessionActor, body: unknown) {
+  if (actor.role !== UserRole.APPLICANT || !actor.organizationId) {
+    throw new ApiError(403, ErrorCodes.FORBIDDEN, "只有業者可以複製本案測驗連結");
+  }
+  await assertServiceUnlocked(actor, "請先完成方案付款與核帳後，才能邀請學員測驗");
+  const input = quizMailCopyLinkSchema.parse(body);
+  const paidCases = await loadOrganizationPaidExamCases(actor.organizationId);
+  const boundCase = resolveApplicantExamCase({
+    paidCases,
+    clientPaymentId: input.paymentId,
+    clientApplicationId: input.applicationId,
+  });
+  if (!boundCase.ok) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, boundCase.message);
+  const inviteBlock = officialExamBlockReason({
+    applicationStatus: boundCase.examCase.applicationStatus,
+    contractStatus: boundCase.examCase.contractStatus,
+  });
+  if (inviteBlock) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, inviteBlock);
+
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM payment_records WHERE id = ${boundCase.examCase.paymentId}::uuid FOR UPDATE`;
+    const payment = await tx.paymentRecord.findUnique({ where: { id: boundCase.examCase.paymentId } });
+    if (!payment || payment.organizationId !== actor.organizationId) {
+      throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有這筆邀請的權限");
+    }
+    const roster = examRosterFromSnapshot(payment.applicantSnapshot);
+    if (!roster.length) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "本案尚未指定應考名單，請人工核對後再邀請");
+    assertRosterEmailsUnique(roster, boundCase.examCase.wizardCardId);
+    const existingInvites = await tx.quizMailInvite.findMany({
+      where: { paymentId: boundCase.examCase.paymentId, track: input.track },
+      orderBy: { createdAt: "desc" },
+    });
+    const stableIds = rosterHasStableIds(roster);
+    if (stableIds && !input.rosterMemberId) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "請指定本案應考人員");
+    }
+    const member = input.rosterMemberId ? roster.find((row) => row.id === input.rosterMemberId) : undefined;
+    const legacyInvite = !member && input.inviteId ? existingInvites.find((row) => row.id === input.inviteId) : undefined;
+    const emailMatches = !stableIds && input.rosterEmail
+      ? roster.filter((row) => normalizeRosterEmail(row.email) === normalizeRosterEmail(input.rosterEmail!))
+      : [];
+    const resolvedMember = member
+      ?? (legacyInvite ? roster.find((row) => findInvitesForMember([legacyInvite], row, roster).length > 0) : undefined)
+      ?? (emailMatches.length === 1 ? emailMatches[0] : undefined);
+    if (!resolvedMember) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "只能複製本案應考人員的測驗連結");
+    if (stableIds && resolvedMember.id !== input.rosterMemberId) {
+      throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "只能複製本案應考人員的測驗連結");
+    }
+    const rows = findInvitesForMember(existingInvites, resolvedMember, roster);
+    const action = quizCopyLinkAction(rows);
+    if (action.kind === "blocked") throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, action.reason);
+    if (action.kind === "copy") {
+      const invite = latestOpenQuizCopyInvite(rows);
+      if (!invite) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "目前沒有可複製的測驗連結");
+      if (invite.organizationId && invite.organizationId !== actor.organizationId) {
+        throw new ApiError(403, ErrorCodes.FORBIDDEN, "沒有這筆邀請的權限");
+      }
+      if (invite.recipientEmail && normalizeRosterEmail(resolvedMember.email) !== normalizeRosterEmail(invite.recipientEmail)) {
+        throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "測驗連結已過期");
+      }
+      return { invite, created: false };
+    }
+
+    const policy = await tx.trainingPolicy.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!policy) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, "尚未設定測驗門檻");
+    const drawCount = policy.courseQuizDrawCount;
+    const passCount = Math.max(1, Math.min(drawCount, policy.courseQuizPassCount));
+    const bankCount = await tx.courseQuestion.count({
+      where: examBankWhere(input.track, boundCase.examCase.wizardCardId),
+    });
+    assertBankCount({
+      wizardCardId: boundCase.examCase.wizardCardId,
+      track: input.track,
+      bankCount,
+      drawCount,
+    });
+    const alreadyInvited = roster.filter((row) => findInvitesForMember(existingInvites, row, roster).length > 0).length;
+    const newPeople = rows.length === 0 ? 1 : 0;
+    const quotaError = applicantCaseInviteQuotaError({
+      existing: alreadyInvited,
+      incoming: newPeople,
+      caseLabel: boundCase.examCase.caseNo ?? undefined,
+      trackLabel: trainingTrackLabels[input.track].label,
+    });
+    if (quotaError) throw new ApiError(400, ErrorCodes.VALIDATION_ERROR, quotaError);
+
+    const token = randomBytes(32).toString("base64url");
+    const tokenHash = await sha256Hex(token);
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const invite = await tx.quizMailInvite.create({
+      data: {
+        tokenHash,
+        purpose: QuizMailPurpose.ONLINE,
+        track: input.track,
+        wizardCardId: boundCase.examCase.wizardCardId,
+        organizationId: actor.organizationId,
+        applicationId: boundCase.examCase.applicationId,
+        paymentId: boundCase.examCase.paymentId,
+        recipientEmail: resolvedMember.email.trim().toLowerCase(),
+        rosterMemberId: resolvedMember.id ?? null,
+        roleKey: resolvedMember.roleKey ?? null,
+        requiredSeat: Boolean(resolvedMember.required),
+        attemptNo: action.attemptNo,
+        nameZh: resolvedMember.name ?? "",
+        drawCount,
+        passCountSnapshot: passCount,
+        expiresAt,
+        createdById: actor.id,
+      },
+    });
+    return { invite, created: true };
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: result.created ? "QUIZ_MAIL_COPY_CREATE" : "QUIZ_MAIL_COPY_LINK",
+      entityType: "QuizMailInvite",
+      entityId: result.invite.id,
+      requestId: randomUUID(),
+      safeChanges: {
+        paymentId: boundCase.examCase.paymentId,
+        track: input.track,
+        attemptNo: result.invite.attemptNo,
+        created: result.created,
+      },
+    },
+  });
+
+  return {
+    created: result.created,
+    attemptNo: result.invite.attemptNo,
+    expiresAt: result.invite.expiresAt.toISOString(),
+    inviteUrl: quizCopyInviteUrl(result.invite),
+  };
 }
 
 async function courseInviteStillValid(row: { recipientEmail: string; passed: boolean; submittedAt: Date | null; expiresAt: Date; tokenHash: string }) {
