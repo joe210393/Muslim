@@ -67,6 +67,7 @@ export * from "./domain/second-review-checklists";
 export * from "./domain/site-review-collab";
 export * from "./domain/certificate-eligibility";
 export * from "./domain/portal-progress";
+export * from "./domain/case-info-copy";
 export * from "./domain/learning-report-gaps";
 export * from "./domain/product-contract-names";
 export * from "./domain/product-pricing";

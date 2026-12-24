@@ -111,6 +111,13 @@ import {
   issuableApplicationLabel,
   contractSealPositionsSchema,
   operationSettingWriteSchema,
+  caseInfoCopyWriteSchema,
+  CASE_INFO_COPY_DEFAULTS,
+  CASE_INFO_COPY_SLOTS,
+  isCaseInfoCopyKey,
+  normalizeCaseInfoCopyOverrides,
+  resolveCaseInfoCopies,
+  validateCaseInfoCopyText,
   systemConnectionWriteSchema,
   normalizeSealLayout,
   stampOwnerSealsOnPdf,
@@ -251,6 +258,11 @@ export type PlatformState = {
     version: number;
   };
   mailTemplates?: Array<{ key: string; subject: string; body: string; version: number; updatedAt: string }>;
+  caseInfoCopy?: {
+    copies: Record<string, string>;
+    version: number;
+    updatedAt: string;
+  };
 };
 
 type Actor = DemoDataset["users"][number];
@@ -883,6 +895,62 @@ export function saveOperationSetting(platform: PlatformState, actor: Actor, raw:
   current.version += 1;
   current.updatedAt = new Date().toISOString();
   return readOperationSetting(platform);
+}
+
+function ensureCaseInfoCopy(platform: PlatformState) {
+  platform.caseInfoCopy ??= { copies: {}, version: 1, updatedAt: new Date().toISOString() };
+  platform.caseInfoCopy.copies ??= {};
+  platform.caseInfoCopy.version ??= 1;
+  return platform.caseInfoCopy;
+}
+
+export function readCaseInfoCopy(platform: PlatformState) {
+  const row = ensureCaseInfoCopy(platform);
+  return { version: row.version, copies: resolveCaseInfoCopies(row.copies) };
+}
+
+export function readAdminCaseInfoCopy(platform: PlatformState, actor: Actor) {
+  assertFeature(platform, actor, "applications.decide");
+  const row = ensureCaseInfoCopy(platform);
+  const overrides = normalizeCaseInfoCopyOverrides(row.copies);
+  return {
+    version: row.version,
+    copies: resolveCaseInfoCopies(overrides),
+    overrides,
+    slots: CASE_INFO_COPY_SLOTS.map((slot) => ({
+      key: slot.key,
+      page: slot.page,
+      label: slot.label,
+      scenario: slot.scenario,
+      defaultText: slot.defaultText,
+      requiredVars: [...slot.requiredVars],
+      maxLength: slot.maxLength,
+    })),
+  };
+}
+
+export function saveCaseInfoCopy(platform: PlatformState, actor: Actor, raw: unknown) {
+  assertFeature(platform, actor, "applications.decide");
+  let input;
+  try {
+    input = caseInfoCopyWriteSchema.parse(raw);
+  } catch (error) {
+    if (error instanceof ZodError) throw new ClientError(error.issues[0]?.message ?? "設定不正確", { status: 400, code: "VALIDATION_ERROR" });
+    throw error;
+  }
+  if (!isCaseInfoCopyKey(input.key)) throw new ClientError("沒有這個文案情境", { status: 400, code: "VALIDATION_ERROR" });
+  const issue = validateCaseInfoCopyText(input.key, input.text);
+  if (issue) throw new ClientError(issue, { status: 400, code: "VALIDATION_ERROR" });
+  const current = ensureCaseInfoCopy(platform);
+  if (current.version !== input.expectedVersion) throw new ClientError("設定已被更新，請重新載入", { status: 409, code: "VERSION_CONFLICT" });
+  const overrides = normalizeCaseInfoCopyOverrides(current.copies);
+  const nextText = input.text.replace(/\r\n/g, "\n").trim();
+  if (nextText === CASE_INFO_COPY_DEFAULTS[input.key]) delete overrides[input.key];
+  else overrides[input.key] = nextText;
+  current.copies = overrides;
+  current.version += 1;
+  current.updatedAt = new Date().toISOString();
+  return readAdminCaseInfoCopy(platform, actor);
 }
 
 function ensureSystemConnection(platform: PlatformState) {

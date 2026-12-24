@@ -7,6 +7,7 @@ const ITEMS = [
   { href: "/admin/contracts/seals", label: "大小章", anyOf: ["contracts.issue"] },
   { href: "/admin/certificates/templates", label: "證書範本", anyOf: ["applications.decide"] },
   { href: "/admin/payments/plans", label: "方案管理", anyOf: ["payments.manage"] },
+  { href: "/admin/case-info-copy", label: "案件資訊框文字管理", anyOf: ["applications.decide"] },
 ] as const;
 
 /** 僅範本管理區使用的既有頁面快捷。 */

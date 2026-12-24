@@ -879,6 +879,15 @@ export function createHttpServices(): Services {
     async saveOperationSetting(input) {
       return (await request("PATCH", "/admin/operation-settings", input)).data as Awaited<ReturnType<Services["saveOperationSetting"]>>;
     },
+    async caseInfoCopy() {
+      return (await request("GET", "/case-info-copy")).data as Awaited<ReturnType<Services["caseInfoCopy"]>>;
+    },
+    async adminCaseInfoCopy() {
+      return (await request("GET", "/admin/case-info-copy")).data as Awaited<ReturnType<Services["adminCaseInfoCopy"]>>;
+    },
+    async saveCaseInfoCopy(input) {
+      return (await request("PATCH", "/admin/case-info-copy", input)).data as Awaited<ReturnType<Services["saveCaseInfoCopy"]>>;
+    },
     async systemConnection() {
       return (await request("GET", "/admin/system-connection")).data as Awaited<ReturnType<Services["systemConnection"]>>;
     },

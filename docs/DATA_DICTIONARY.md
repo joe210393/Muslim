@@ -219,6 +219,8 @@
 | OperationSetting | 收款帳號 | remitAccountNo | remit_account_no | string；最多 40 字，只能數字與 - | 否 | 否 | 否 | 中 | 有 payments.manage 可改 |
 | OperationSetting | 收款戶名 | remitAccountName | remit_account_name | string；最多 120 字 | 否 | 否 | 否 | 低 | 有 payments.manage 可改 |
 | OperationSetting | 承辦輪派索引 | officerRoundRobinIndex | officer_round_robin_index | int；啟用中 CASE_OFFICER ≥2 人時，核帳成功遞增取下一位 | 否 | server 寫入 | 否 | 低 | 核帳交易內更新；單人時不依賴此欄 |
+| CaseInfoCopySetting | 資訊框覆寫 | copies | copies | json；只存已改過的情境。未設定或無效值沿用現行原文。金額、狀態、時間、姓名、缺項數字、補件意見與未成立原因仍由系統帶入 | 否 | 否 | 否 | 低 | 有 applications.decide 可改；不寫入案件、不觸發寄信 |
+| CaseInfoCopySetting | 編輯版本 | version | version | int；不符回 409 | 否 | 是 | 否 | 低 | server 遞增 |
 | SystemConnection | 客服開關 | supportEnabled | support_enabled | boolean；打開且有連結時，前台右下角顯示客服按鈕。前台客服按鈕只看這裡 | 否 | 否 | 否 | 低 | 有 users.manage，在管理／設定修改 |
 | SystemConnection | 客服按鈕文字 | supportLabel | support_label | string；1–40 字 | 否 | 否 | 否 | 低 | 有 users.manage，在管理／設定修改 |
 | SystemConnection | 客服連結 | supportUrl | support_url | string；站內路徑或 https 網址。空字串時前台不顯示客服按鈕 | 否 | 否 | 否 | 低 | 有 users.manage，在管理／設定修改 |

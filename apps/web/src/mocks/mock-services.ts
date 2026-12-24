@@ -221,6 +221,9 @@ import {
   ensureEditorial,
   ensureOperationSetting,
   readOperationSetting,
+  readCaseInfoCopy,
+  readAdminCaseInfoCopy,
+  saveCaseInfoCopy,
   readSystemConnection,
   saveSystemConnection,
   saveOperationSetting,
@@ -5263,6 +5266,18 @@ export async function createMockServices(): Promise<Services> {
     async operationSetting() {
       requireActor(state);
       return readOperationSetting(state.platform);
+    },
+    async caseInfoCopy() {
+      requireActor(state);
+      return readCaseInfoCopy(state.platform);
+    },
+    async adminCaseInfoCopy() {
+      return readAdminCaseInfoCopy(state.platform, requireActor(state));
+    },
+    async saveCaseInfoCopy(input) {
+      const saved = saveCaseInfoCopy(state.platform, requireActor(state), input);
+      await save();
+      return saved;
     },
     async systemConnection() {
       requireActor(state);

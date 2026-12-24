@@ -1,5 +1,6 @@
 /** 未學習回報缺項。只整理既有案件事實，不新增門檻。 */
 
+import { CASE_INFO_COPY_DEFAULTS, renderCaseInfoCopy, type CaseInfoCopyMap } from "./case-info-copy";
 import { examRosterRoleLabel } from "./exam-roster";
 
 export type LearningInviteHint = {
@@ -78,9 +79,11 @@ export function learningReportGapLines(input: {
   promoIntroZh?: string | null;
   promoIntroEn?: string | null;
   now?: number;
+  copy?: Partial<CaseInfoCopyMap> | null;
 }): string[] {
   if (input.loading) return ["正在讀取本案回報條件"];
   if (input.loadFailed) return ["無法讀取本案回報條件，請稍後再試"];
+  const copy = input.copy ?? CASE_INFO_COPY_DEFAULTS;
   const lines: string[] = [];
   const required = requiredPeople(input.roster);
   const examRequired = required.length || Math.max(0, input.examRequired ?? 0);
@@ -96,28 +99,31 @@ export function learningReportGapLines(input: {
         continue;
       }
       const who = personLabel(person, input.cardId);
-      if (status === "not-invited") unfinished.push(`${who} 尚未發送邀請，請由上方名單發送測驗邀請。`);
-      else if (status === "invited-unanswered") unfinished.push(`${who} 已邀請尚未作答。`);
-      else if (status === "retake-pending") unfinished.push(`${who} 補考待答，請由上方名單查看補考邀請。`);
-      else unfinished.push(`${who} 未通過，請由上方名單發送補考邀請。`);
+      if (status === "not-invited") unfinished.push(renderCaseInfoCopy(copy, "learning.gapNotInvited", { person: who }));
+      else if (status === "invited-unanswered") unfinished.push(renderCaseInfoCopy(copy, "learning.gapUnanswered", { person: who }));
+      else if (status === "retake-pending") unfinished.push(renderCaseInfoCopy(copy, "learning.gapRetake", { person: who }));
+      else unfinished.push(renderCaseInfoCopy(copy, "learning.gapFailed", { person: who }));
     }
   } else if ((input.examPassed ?? 0) < examRequired) {
-    unfinished.push("必考人員尚未全部通過，請由上方名單確認邀請與成績。");
+    unfinished.push(renderCaseInfoCopy(copy, "learning.gapExamPending"));
     passed = Math.max(0, input.examPassed ?? 0);
   } else {
     passed = Math.max(0, input.examPassed ?? 0);
   }
   if (examRequired > 0 && passed < examRequired) {
-    lines.push(`必考已通過 ${passed}／${examRequired}。${unfinished[0] ?? ""}`.trim());
+    lines.push(`${renderCaseInfoCopy(copy, "learning.gapPassed", { passed, required: examRequired })}${unfinished[0] ?? ""}`.trim());
     lines.push(...unfinished.slice(1));
   }
   const photos = input.promoPhotoCount;
+  const photoRequired = 4;
   if (typeof photos === "number") {
-    if (photos < 4) lines.push(`宣傳照片已上傳 ${photos}／4，還差 ${4 - photos} 張`);
+    if (photos < photoRequired) {
+      lines.push(renderCaseInfoCopy(copy, "learning.gapPhotos", { uploaded: photos, required: photoRequired, missing: photoRequired - photos }));
+    }
   }
   const zh = trimText(input.promoIntroZh);
   const en = trimText(input.promoIntroEn);
-  if (zh.length < 1 || zh.length > 300) lines.push("尚未填寫中文簡介");
-  if (en.length < 1 || en.length > 300) lines.push("尚未填寫英文簡介");
+  if (zh.length < 1 || zh.length > 300) lines.push(renderCaseInfoCopy(copy, "learning.gapIntroZh"));
+  if (en.length < 1 || en.length > 300) lines.push(renderCaseInfoCopy(copy, "learning.gapIntroEn"));
   return lines;
 }

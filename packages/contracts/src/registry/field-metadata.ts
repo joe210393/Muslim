@@ -231,6 +231,8 @@ export const fieldMetadata: FieldMeta[] = [
   row("OperationSetting", "收款帳號", "remitAccountNo", "remit_account_no", "string", "否", "否", "否", "空字串", "最多 40 字，只能數字與 -", "中", "有 payments.manage 可改"),
   row("OperationSetting", "收款戶名", "remitAccountName", "remit_account_name", "string", "否", "否", "否", "空字串", "最多 120 字", "低", "有 payments.manage 可改"),
   row("OperationSetting", "承辦輪派索引", "officerRoundRobinIndex", "officer_round_robin_index", "int", "否", "server 寫入", "否", "0", "啟用中 CASE_OFFICER ≥2 人時，核帳成功遞增取下一位", "低", "核帳交易內更新；單人時不依賴此欄"),
+  row("CaseInfoCopySetting", "資訊框覆寫", "copies", "copies", "json", "否", "否", "否", "{}", "只存已改過的情境。未設定或無效值沿用現行原文。金額、狀態、時間、姓名、缺項數字、補件意見與未成立原因仍由系統帶入", "低", "有 applications.decide 可改；不寫入案件、不觸發寄信"),
+  row("CaseInfoCopySetting", "編輯版本", "version", "version", "int", "否", "是", "否", "1", "不符回 409", "低", "server 遞增"),
   row("SystemConnection", "客服開關", "supportEnabled", "support_enabled", "boolean", "否", "否", "否", "false", "打開且有連結時，前台右下角顯示客服按鈕。前台客服按鈕只看這裡", "低", "有 users.manage，在管理／設定修改"),
   row("SystemConnection", "客服按鈕文字", "supportLabel", "support_label", "string", "否", "否", "否", "客服", "1–40 字", "低", "有 users.manage，在管理／設定修改"),
   row("SystemConnection", "客服連結", "supportUrl", "support_url", "string", "否", "否", "否", "空字串", "站內路徑或 https 網址。空字串時前台不顯示客服按鈕", "低", "有 users.manage，在管理／設定修改"),

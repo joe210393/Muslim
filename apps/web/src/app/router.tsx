@@ -4,6 +4,7 @@ import { useSession } from "../app/session";
 import { FeatureGuard, Guard, Shell } from "../components/shell/Shell";
 import { AdminApplicationDetail, AdminApplicationList, AdminCertificateIssuePage, AdminCertificatesPage, AdminHome, AuditPage, CourseFormPage, EnrollmentAdminPage, ImportsPage, OrganizationsPage, UsersPage } from "../pages/admin/AdminPages";
 import { CertificateTemplatesPage } from "../pages/admin/CertificateTemplatesPage";
+import { CaseInfoCopyPage } from "../pages/admin/CaseInfoCopyPage";
 import { CategoryFormsPage } from "../pages/admin/CategoryFormsPage";
 import { firstTemplateHref } from "../pages/admin/TemplateShortcutBar";
 import { SystemSettingsPage } from "../pages/admin/SystemSettingsPage";
@@ -136,6 +137,7 @@ export const router = createBrowserRouter([
         { path: "/admin/certificates", element: <AdminCertificatesPage /> },
         { path: "/admin/certificates/issued", element: <AdminCertificatesPage /> },
         { path: "/admin/certificates/templates", element: <CertificateTemplatesPage /> },
+        { path: "/admin/case-info-copy", element: <CaseInfoCopyPage /> },
         { path: "/admin/certificates/:applicationId", element: <AdminCertificateIssuePage /> },
       ] },
       { element: <FeatureGuard anyOf={["contracts.issue"]} />, children: [

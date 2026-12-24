@@ -42,6 +42,7 @@ import { invalidateWorkspaceDesk } from "../../lib/workspace-badges";
 import { ClientError, type ContractItem } from "../../services/types";
 import { ApplicationPreview } from "./PortalPages";
 import { PortalReviewResultPanel } from "./PortalWorkPanels";
+import { useCaseInfoCopy } from "./use-case-info-copy";
 import "../../styles/case-overview.css";
 
 const SHORT_STATUS = ["確認中", "已付款", "已送件", "已初審", "已通過", "待續約"] as const;
@@ -1113,6 +1114,7 @@ export function PortalCaseCard({
 export function usePortalCaseDocuments() {
   const services = useServices();
   const queryClient = useQueryClient();
+  const copy = useCaseInfoCopy();
   const [pdfPreview, setPdfPreview] = useState<PdfPreview | null>(null);
   const [htmlPreview, setHtmlPreview] = useState<HtmlPreview | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -1237,7 +1239,7 @@ export function usePortalCaseDocuments() {
             ) : siteResultPublishedToApplicant(htmlPreview.detail.status) ? (
               <PortalReviewResultPanel applicationId={htmlPreview.detail.id} />
             ) : (
-              <p className="text-sm">本案查核結果尚未正式公布。</p>
+              <p className="text-sm whitespace-pre-wrap">{copy.text("reviewResult.unpublished")}</p>
             )}
           </div>
         </Modal>

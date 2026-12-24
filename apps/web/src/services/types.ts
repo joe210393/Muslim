@@ -497,6 +497,22 @@ export type Services = {
   adminContracts: () => Promise<ContractItem[]>;
   operationSetting: () => Promise<OperationSetting>;
   saveOperationSetting: (input: OperationSettingWrite) => Promise<OperationSetting>;
+  caseInfoCopy: () => Promise<{ version: number; copies: import("@mf/contracts").CaseInfoCopyMap }>;
+  adminCaseInfoCopy: () => Promise<{
+    version: number;
+    copies: import("@mf/contracts").CaseInfoCopyMap;
+    overrides: Partial<import("@mf/contracts").CaseInfoCopyMap>;
+    slots: Array<{
+      key: import("@mf/contracts").CaseInfoCopyKey;
+      page: import("@mf/contracts").CaseInfoCopyPage;
+      label: string;
+      scenario: string;
+      defaultText: string;
+      requiredVars: string[];
+      maxLength: number;
+    }>;
+  }>;
+  saveCaseInfoCopy: (input: { key: string; text: string; expectedVersion: number }) => Promise<Awaited<ReturnType<Services["adminCaseInfoCopy"]>>>;
   systemConnection: () => Promise<SystemConnection>;
   saveSystemConnection: (input: SystemConnectionWrite) => Promise<SystemConnection>;
   issuableOrganizations: () => Promise<Array<{

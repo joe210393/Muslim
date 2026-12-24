@@ -69,6 +69,7 @@ import {
   paymentRecordWriteSchema,
   mailSendSchema,
   mailTemplateWriteSchema,
+  caseInfoCopyWriteSchema,
 } from "@mf/contracts";
 import { getEnv, publicSiteBaseUrl, repoRoot } from "./config/env";
 import { prisma } from "@mf/db/server";
@@ -97,6 +98,7 @@ import * as contracts from "./modules/platform/contracts";
 import * as contractSeals from "./modules/platform/contract-seals";
 import * as organizationDocuments from "./modules/platform/organization-documents";
 import * as operationSettings from "./modules/platform/operation-settings";
+import * as caseInfoCopy from "./modules/platform/case-info-copy";
 import * as systemConnection from "./modules/platform/system-connection";
 import * as certificates from "./modules/platform/certificates";
 import * as reports from "./modules/reports/service";
@@ -1145,6 +1147,17 @@ export function createApp() {
     ok(res, req, await operationSettings.getOperationSetting());
   }));
   api.patch("/admin/operation-settings", route(async (req, res) => ok(res, req, await operationSettings.saveOperationSetting(await requireActor(req), req.body))));
+  api.get("/case-info-copy", route(async (req, res) => {
+    await requireActor(req);
+    ok(res, req, await caseInfoCopy.getCaseInfoCopy());
+  }));
+  api.get("/admin/case-info-copy", route(async (req, res) => {
+    ok(res, req, await caseInfoCopy.getAdminCaseInfoCopy(await requireActor(req)));
+  }));
+  api.patch("/admin/case-info-copy", route(async (req, res) => {
+    caseInfoCopyWriteSchema.parse(req.body);
+    ok(res, req, await caseInfoCopy.saveCaseInfoCopy(await requireActor(req), req.body));
+  }));
   api.get("/contract-seals", route(async (req, res) => ok(res, req, await contractSeals.getContractSeals(await requireActor(req)))));
   api.get("/contract-seals/media/:kind", route(async (req, res) => {
     await requireActor(req);

@@ -1215,6 +1215,16 @@ model OperationSetting {
   @@map("operation_settings")
 }
 
+/** 全站一筆：業者案件資訊框固定標題與說明。只存覆寫，缺漏時沿用程式預設原文。不寫入案件、不觸發寄信。 */
+model CaseInfoCopySetting {
+  id        String   @id @default("default") @db.VarChar(32)
+  copies    Json     @default("{}")
+  version   Int      @default(1)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("case_info_copy_settings")
+}
+
 /** 全站一筆：客服連結、郵件伺服器與金鑰。密碼與金鑰只供寄信和金流使用，API 不回傳內容。 */
 model SystemConnection {
   id               String  @id @default("default") @db.VarChar(32)

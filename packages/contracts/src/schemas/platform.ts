@@ -376,5 +376,12 @@ export type FeatureToggle = z.infer<typeof featureToggleSchema>;
 export type IntegrationWrite = z.infer<typeof integrationWriteSchema>;
 export type SystemConnection = z.infer<typeof systemConnectionSchema>;
 export type SystemConnectionWrite = z.infer<typeof systemConnectionWriteSchema>;
+export const caseInfoCopyWriteSchema = z.object({
+  key: z.string().trim().min(1).max(80),
+  text: z.string().max(2000),
+  expectedVersion: z.number().int().positive(),
+});
+
 export type OperationSetting = z.infer<typeof operationSettingSchema>;
 export type OperationSettingWrite = z.infer<typeof operationSettingWriteSchema>;
+export type CaseInfoCopyWrite = z.infer<typeof caseInfoCopyWriteSchema>;

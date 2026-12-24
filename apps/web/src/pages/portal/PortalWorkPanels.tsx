@@ -3,8 +3,6 @@
  * 驗證歷程仍用完整案件卡；這裡不重畫單位、費用、合約、申請表歷程。
  */
 import {
-  CERTIFICATE_MAILING_NOTICE,
-  LEARNING_GUIDANCE,
   OrganizationDocumentKind,
   SECOND_REVIEW_FORMS,
   SECOND_REVIEW_META_KEYS,
@@ -34,6 +32,7 @@ import { formatSiteReviewSchedule } from "@mf/contracts";
 import { ClientError } from "../../services/types";
 import type { PortalCaseBundle } from "./PortalCaseCard";
 import { CourseQuizPage } from "./TrainingSections";
+import { useCaseInfoCopy } from "./use-case-info-copy";
 
 function inspectionDateOf(item: ApplicationDetail) {
   return item.siteChecks.find((check) => check.key === SECOND_REVIEW_META_KEYS.inspectionDate)?.note?.trim() || null;
@@ -48,6 +47,7 @@ function publishedPassLabel(item: ApplicationDetail) {
 export function PortalReviewResultPanel({ applicationId }: { applicationId: string }) {
   const services = useServices();
   const session = useSession();
+  const copy = useCaseInfoCopy();
   const detail = useQuery({
     queryKey: ["application", applicationId, session.user?.id],
     queryFn: () => services.application(applicationId),
@@ -64,7 +64,7 @@ export function PortalReviewResultPanel({ applicationId }: { applicationId: stri
   }
   const item = detail.data;
   if (!siteResultPublishedToApplicant(item.status)) {
-    return <p className="text-sm">本案查核結果尚未正式公布。</p>;
+    return <p className="text-sm whitespace-pre-wrap">{copy.text("reviewResult.unpublished")}</p>;
   }
   const publicEvents = publishedReviewResultComments(events.data ?? []);
   const officialItems = SECOND_REVIEW_FORMS.flatMap((form) => form.items);
@@ -77,14 +77,14 @@ export function PortalReviewResultPanel({ applicationId }: { applicationId: stri
   return (
     <div className="space-y-3">
       <Card className="space-y-2">
-        <h2 className="font-medium">本次查核結論</h2>
-        <p className="text-sm">合格與否：{publishedPassLabel(item)}</p>
-        <p className="text-sm">查核日期：{inspectionDateOf(item) || (item.siteReviewScheduledAt ? formatTaipei(item.siteReviewScheduledAt) : "—")}</p>
-        <p className="text-sm">預約複審人員：{item.siteReviewerName?.trim() || "尚未指定"}</p>
-        {signerNames.length ? <p className="text-sm">簽署紀錄：{signerNames.join("、")}</p> : null}
+        <h2 className="font-medium whitespace-pre-wrap">{copy.text("reviewResult.title")}</h2>
+        <p className="text-sm">{copy.text("reviewResult.passLabel")}：{publishedPassLabel(item)}</p>
+        <p className="text-sm">{copy.text("reviewResult.dateLabel")}：{inspectionDateOf(item) || (item.siteReviewScheduledAt ? formatTaipei(item.siteReviewScheduledAt) : "—")}</p>
+        <p className="text-sm">{copy.text("reviewResult.reviewerLabel")}：{item.siteReviewerName?.trim() || copy.text("reviewResult.unassigned")}</p>
+        {signerNames.length ? <p className="text-sm">{copy.text("reviewResult.signLabel")}：{signerNames.join("、")}</p> : null}
         {publicEvents.length ? publicEvents.map((event) => (
-          <p key={event.id} className="text-sm">公開意見：{event.publicComment}</p>
-        )) : <p className="text-sm text-[var(--muted)]">本次沒有公開意見。</p>}
+          <p key={event.id} className="text-sm whitespace-pre-wrap">{copy.text("reviewResult.commentLabel")}：{event.publicComment}</p>
+        )) : <p className="text-sm text-[var(--muted)] whitespace-pre-wrap">{copy.text("reviewResult.noComment")}</p>}
       </Card>
       {checks.map((check) => {
         const official = officialItems.find((entry) => entry.id === check.key);
@@ -147,6 +147,7 @@ export function PortalLearningPanel({
   const courses = useQuery({ queryKey: ["courses", "public"], queryFn: () => services.courses("public"), refetchOnMount: "always" });
   const organization = useQuery({ queryKey: ["organization", userId], queryFn: () => services.organization(), refetchOnMount: "always" });
   const documents = useQuery({ queryKey: ["organization-documents", userId], queryFn: () => services.organizationDocuments(), refetchOnMount: "always" });
+  const copy = useCaseInfoCopy();
   const invites = useQuery({
     queryKey: ["portal-quiz-mail", "BASIC", userId, application?.id, payment?.id],
     queryFn: () => services.listQuizMailInvites("BASIC"),
@@ -182,7 +183,7 @@ export function PortalLearningPanel({
       window.clearTimeout(second);
     };
   }, [application?.id, payment?.id, searchParams]);
-  if (!application || !payment) return <p className="text-sm">本案尚未對應申請與付款，不能辦理未學習。</p>;
+  if (!application || !payment) return <p className="text-sm whitespace-pre-wrap">{copy.text("learning.unmapped")}</p>;
   const applicationId = application.id;
   const live = detail.data ?? application;
   const boundCourses = (courses.data ?? []).filter((course) => {
@@ -217,6 +218,7 @@ export function PortalLearningPanel({
     promoPhotoCount,
     promoIntroZh: organization.data?.promoIntroZh,
     promoIntroEn: organization.data?.promoIntroEn,
+    copy: copy.copies,
   });
   const extraBlockers = loadingFacts || loadFailed
     ? []
@@ -238,7 +240,7 @@ export function PortalLearningPanel({
   return (
     <div className="space-y-3" id={`case-exam-${applicationId}`} tabIndex={-1}>
       {showPassedGuide ? (
-        <p className="text-sm leading-6">{LEARNING_GUIDANCE}</p>
+        <p className="text-sm leading-6 whitespace-pre-wrap">{copy.text("learning.guidance")}</p>
       ) : null}
       {courses.isError ? <p className="text-sm">無法載入本案課程</p> : null}
       {courses.isSuccess && boundCourses.length > 0 ? (
@@ -263,11 +265,11 @@ export function PortalLearningPanel({
         returnTo={origin}
       />
       <div className="space-y-2">
-        <h2 className="font-medium">回報完成</h2>
+        <h2 className="font-medium whitespace-pre-wrap">{copy.text("learning.reportHeading")}</h2>
         {!canReport && live.certificateIssued !== true && !live.learningReportedAt ? (
           <div id={`learn-gap-${applicationId}`} tabIndex={-1} className="space-y-1">
-            <p className="text-sm font-medium">尚不能回報</p>
-            {reportGaps.map((line) => <p key={line} className="text-sm">{line}</p>)}
+            <p className="text-sm font-medium whitespace-pre-wrap">{copy.text("learning.cannotReport")}</p>
+            {reportGaps.map((line) => <p key={line} className="text-sm whitespace-pre-wrap">{line}</p>)}
           </div>
         ) : null}
         {live.certificateIssued !== true && !live.learningReportedAt ? (
@@ -298,7 +300,7 @@ export function PortalLearningPanel({
             </button>
           </div>
         ) : null}
-        {live.learningReportedAt ? <p className="text-sm">已回報學習完成</p> : null}
+        {live.learningReportedAt ? <p className="text-sm whitespace-pre-wrap">{copy.text("learning.reported")}</p> : null}
       </div>
     </div>
   );
@@ -307,6 +309,7 @@ export function PortalLearningPanel({
 export function PortalSecondReviewPanel({ applicationId }: { applicationId: string }) {
   const services = useServices();
   const session = useSession();
+  const copy = useCaseInfoCopy();
   const detail = useQuery({
     queryKey: ["application", applicationId, session.user?.id],
     queryFn: () => services.application(applicationId),
@@ -322,12 +325,12 @@ export function PortalSecondReviewPanel({ applicationId }: { applicationId: stri
   const item = detail.data;
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">複審通知</h2>
-      <p className="text-sm">預約查核：{item.siteReviewScheduledAt ? formatSiteReviewSchedule(item.siteReviewScheduledAt) : "尚未排程"}</p>
-      <p className="text-sm">複審人員：{item.siteReviewerName?.trim() || "尚未指定"}</p>
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("secondReview.title")}</h2>
+      <p className="text-sm">{copy.text("secondReview.scheduleLabel")}：{item.siteReviewScheduledAt ? formatSiteReviewSchedule(item.siteReviewScheduledAt) : copy.text("secondReview.unscheduled")}</p>
+      <p className="text-sm">{copy.text("secondReview.reviewerLabel")}：{item.siteReviewerName?.trim() || copy.text("secondReview.unassigned")}</p>
       {(events.data ?? []).filter((event) => event.action === "PASS_INITIAL" || (event.publicComment ?? "").includes("預約") || (event.publicComment ?? "").includes("取消")).length > 0 ? (
         <div className="space-y-1">
-          <p className="text-sm text-[var(--muted)]">初次通知與異動紀錄</p>
+          <p className="text-sm text-[var(--muted)] whitespace-pre-wrap">{copy.text("secondReview.history")}</p>
           {(events.data ?? [])
             .filter((event) => event.action === "PASS_INITIAL" || (event.publicComment ?? "").includes("預約") || (event.publicComment ?? "").includes("取消"))
             .map((event) => (
@@ -340,37 +343,40 @@ export function PortalSecondReviewPanel({ applicationId }: { applicationId: stri
 }
 
 export function PortalUnpaidPanel({ bundle }: { bundle: PortalCaseBundle }) {
+  const copy = useCaseInfoCopy();
   const payment = bundle.payment;
-  if (!payment) return <p className="text-sm">本案沒有可處理的付款。</p>;
+  if (!payment) return <p className="text-sm whitespace-pre-wrap">{copy.text("unpaid.missing")}</p>;
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">本案繳費</h2>
-      <p className="text-sm">金額：{payment.amount === 0 ? "免費" : formatTwd(payment.amount)}</p>
-      <p className="text-sm">付款狀態：{paymentStatusLabels[payment.status]?.label ?? payment.status}</p>
-      {payment.dueAt ? <p className="text-sm">繳費期限：{formatTaipei(payment.dueAt)}</p> : null}
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("unpaid.title")}</h2>
+      <p className="text-sm">{copy.text("unpaid.amountLabel")}：{payment.amount === 0 ? copy.text("unpaid.free") : formatTwd(payment.amount)}</p>
+      <p className="text-sm">{copy.text("unpaid.statusLabel")}：{paymentStatusLabels[payment.status]?.label ?? payment.status}</p>
+      {payment.dueAt ? <p className="text-sm">{copy.text("unpaid.dueLabel")}：{formatTaipei(payment.dueAt)}</p> : null}
     </Card>
   );
 }
 
 export function PortalDraftPanel({ bundle }: { bundle: PortalCaseBundle }) {
+  const copy = useCaseInfoCopy();
   const application = bundle.application;
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">本案申請</h2>
-      <p className="text-sm">{application ? `目前進度：${application.status === "DRAFT" ? "草稿，尚未送件" : (applicantCaseProgressLabel(application) ?? applicationStatusLabels[application.status]?.label ?? "審查中")}` : "尚未建立申請"}</p>
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("draft.title")}</h2>
+      <p className="text-sm whitespace-pre-wrap">{application ? (application.status === "DRAFT" ? copy.text("draft.draftProgress") : copy.text("draft.progress", { progress: applicantCaseProgressLabel(application) ?? applicationStatusLabels[application.status]?.label ?? "審查中" })) : copy.text("draft.notCreated")}</p>
     </Card>
   );
 }
 
 export function PortalUnsignedPanel({ bundle }: { bundle: PortalCaseBundle }) {
+  const copy = useCaseInfoCopy();
   const contract = bundle.contract;
-  if (!contract) return <p className="text-sm">本案還沒有可簽署合約。</p>;
+  if (!contract) return <p className="text-sm whitespace-pre-wrap">{copy.text("unsigned.missing")}</p>;
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">本案合約</h2>
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("unsigned.title")}</h2>
       <p className="text-sm">{contract.contractNo} · {portalContractStatusLabel(contract.status)}</p>
       {contract.status === "ISSUED" && contract.downloadedContentRevision !== contract.contentRevision ? (
-        <p className="text-sm">請先下載這一版</p>
+        <p className="text-sm whitespace-pre-wrap">{copy.text("unsigned.downloadFirst")}</p>
       ) : null}
     </Card>
   );
@@ -379,6 +385,7 @@ export function PortalUnsignedPanel({ bundle }: { bundle: PortalCaseBundle }) {
 export function PortalSupplementPanel({ applicationId }: { applicationId: string }) {
   const services = useServices();
   const session = useSession();
+  const copy = useCaseInfoCopy();
   const detail = useQuery({ queryKey: ["application", applicationId, session.user?.id], queryFn: () => services.application(applicationId), refetchOnMount: "always" });
   const events = useQuery({ queryKey: ["events", applicationId, session.user?.id], queryFn: () => services.events(applicationId), refetchOnMount: "always" });
   if (detail.isLoading || events.isLoading) return <p>載入中…</p>;
@@ -404,32 +411,34 @@ export function PortalSupplementPanel({ applicationId }: { applicationId: string
   });
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">本案補件</h2>
-      {siteComment ? <p className="text-sm">{siteComment}</p> : null}
-      {visibleReviews.length === 0 && !siteComment ? <p className="text-sm">請依公開意見修正後重新送件。</p> : visibleReviews.map((item) => (
-        <p key={item.key} className="text-sm">{applicantVisiblePublicComment(item.publicComment) || item.key}</p>
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("supplement.title")}</h2>
+      {siteComment ? <p className="text-sm whitespace-pre-wrap">{siteComment}</p> : null}
+      {visibleReviews.length === 0 && !siteComment ? <p className="text-sm whitespace-pre-wrap">{copy.text("supplement.guidance")}</p> : visibleReviews.map((item) => (
+        <p key={item.key} className="text-sm whitespace-pre-wrap">{applicantVisiblePublicComment(item.publicComment) || item.key}</p>
       ))}
     </Card>
   );
 }
 
 export function PortalCertifiedPanel({ bundle }: { bundle: PortalCaseBundle }) {
+  const copy = useCaseInfoCopy();
   const issued = bundle.application?.certificateIssued === true || Boolean(bundle.application?.certificateNo);
-  if (!issued) return <p className="text-sm">本案尚未核發驗證證書。</p>;
+  if (!issued) return <p className="text-sm whitespace-pre-wrap">{copy.text("certified.notIssued")}</p>;
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">核發證書</h2>
-      <p className="text-sm">{CERTIFICATE_MAILING_NOTICE}</p>
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("certified.title")}</h2>
+      <p className="text-sm whitespace-pre-wrap">{copy.text("certified.mailed")}</p>
     </Card>
   );
 }
 
 export function PortalVoidPanel({ bundle }: { bundle: PortalCaseBundle }) {
+  const copy = useCaseInfoCopy();
   const payment = bundle.payment;
   return (
     <Card className="space-y-2">
-      <h2 className="font-medium">未成立原因</h2>
-      <p className="text-sm">{payment?.voidReason?.trim() || "未填寫公開原因"}</p>
+      <h2 className="font-medium whitespace-pre-wrap">{copy.text("void.title")}</h2>
+      <p className="text-sm whitespace-pre-wrap">{payment?.voidReason?.trim() || copy.text("void.missing")}</p>
     </Card>
   );
 }
